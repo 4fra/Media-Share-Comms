@@ -39,12 +39,16 @@ ENV PORT=3000
 ENV HOST=0.0.0.0
 ENV MEDIA_STORAGE_DIR=/app/storage
 
-# Install ffmpeg and yt-dlp from Debian GPG-verified repositories
+# Install ffmpeg and latest yt-dlp[default] in an isolated virtualenv (Debian apt yt-dlp is outdated)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
       ffmpeg \
-      yt-dlp \
+      python3 \
+      python3-venv \
+ && python3 -m venv /opt/yt-dlp \
+ && /opt/yt-dlp/bin/pip install --no-cache-dir --upgrade pip "yt-dlp[default]" \
+ && ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp \
  && ffmpeg -version >/dev/null \
  && yt-dlp --version \
  && rm -rf /var/lib/apt/lists/*

@@ -36,17 +36,21 @@ following files as **read-only**:
 ## 3. Cross-Worker Integration Points
 
 ### A. `server-core` <-> `media-pipeline`
-1. **Authentication:** `registerAuthModule` runs before `registerMediaModule` in `apps/server/src/app.ts` and assigns `ctx.auth.authenticateRequest`. `media-pipeline` calls `await ctx.auth.authenticateRequest(request)` to identify the caller and never queries `sessions` directly.
-2. **Queue Trigger:** After `media-pipeline` inserts a processed `media_items` row and a `queue_entries` row (`status = 'queued'`), it emits:
+1. **Authentication & First Admin Rule:** `registerAuthModule` runs before `registerMediaModule` in `apps/server/src/app.ts` and assigns `ctx.auth.authenticateRequest`. `media-pipeline` calls `await ctx.auth.authenticateRequest(request)` to identify the caller and never queries `sessions` directly. If `ADMIN_USERNAME`/`ADMIN_PASSWORD` were not set during seed (so no `admin` exists yet in `users`), `POST /api/auth/register` must promote the first registered user to `role = 'admin'` inside a transaction.
+2. **Processing Status & Queue Trigger:** While `media-pipeline` downloads/transcodes/sanitizes a submission, it emits live status updates (`processing` / `ready` / `failed`):
+   ```ts
+   ctx.events.emit("media:status", { type: "media:status", jobId, roomId, submittedByUserId, status, stage, ... });
+   ```
+   After inserting the processed `media_items` row and `queue_entries` row (`status = 'queued'`), it emits:
    ```ts
    ctx.events.emit("media:enqueued", { roomId, queueEntryId });
    ```
-   `server-core` (`src/modules/ws`) listens to `"media:enqueued"`, reloads the room queue, broadcasts `queue:state`, and starts the `playback:prepare` -> `playback:start` schedule if the room is currently idle.
+   `server-core` (`src/modules/ws`) forwards `"media:status"` to room clients and reacts to `"media:enqueued"` by broadcasting `queue:state` and starting `playback:prepare` -> `playback:start` if the room is idle.
 
 ### B. `tauri-native` <-> `client-ui`
-1. `client-ui` imports ONLY `nativeBridge` and its exported types from `apps/client/src/services/nativeBridge.ts`.
+1. `client-ui` imports ONLY `nativeBridge` and its exported types (`OverlayPosition`, `UpdateCheckResult`, `TrayActionEvent`, `OverlayCommandEvent`) from `apps/client/src/services/nativeBridge.ts`.
 2. `client-ui` never imports `@tauri-apps/*` directly so it remains testable in a standard browser via `vite dev` as well as inside Tauri.
-3. `tauri-native` implements all `NativeBridge` methods using `@tauri-apps/api`, `@tauri-apps/plugin-autostart`, `@tauri-apps/plugin-updater`, and custom Rust commands in `src-tauri/src/commands.rs`, keeping safe browser fallbacks when `isTauriRuntime()` is `false`.
+3. **Two-way Tray & Overlay Sync:** `tauri-native` implements both outbound calls (`setPresenceInTray`, `setVolumeInTray`, `sendOverlayCommand`, `showOverlay`, `hideOverlay`, autostart, updater) AND inbound listeners (`onTrayAction` for Tray -> Main UI mute/AFK/update actions; `onOverlayCommand` for Main -> Overlay `prepare`/`start`/`stop`/`set_audio`), preserving browser `BroadcastChannel` fallbacks when `isTauriRuntime()` is `false`.
 
 ### C. Shared Contract (`@media-share/shared`)
 - Every REST request/response and WebSocket payload MUST be validated using the Zod schemas exported from `@media-share/shared`.

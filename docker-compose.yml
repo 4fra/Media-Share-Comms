@@ -36,6 +36,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       DATABASE_URL: postgresql://${POSTGRES_USER:-mediashare}:${POSTGRES_PASSWORD:-mediashare_dev_password}@postgres:5432/${POSTGRES_DB:-mediashare}
       SERVER_JOIN_PASSWORD: ${SERVER_JOIN_PASSWORD:-change_me_server_join_password}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       MEDIA_STORAGE_DIR: /app/storage
       MEDIA_MAX_STORAGE_BYTES: ${MEDIA_MAX_STORAGE_BYTES:-2147483648}

@@ -53,6 +53,21 @@ export const queueEntryStatusSchema = z.enum([
 ]);
 export type QueueEntryStatus = z.infer<typeof queueEntryStatusSchema>;
 
+export const mediaProcessingStatusSchema = z.enum([
+  "processing",
+  "ready",
+  "failed",
+]);
+export type MediaProcessingStatus = z.infer<typeof mediaProcessingStatusSchema>;
+
+export const mediaProcessingStageSchema = z.enum([
+  "downloading",
+  "transcoding",
+  "sanitizing",
+  "enqueued",
+]);
+export type MediaProcessingStage = z.infer<typeof mediaProcessingStageSchema>;
+
 export const apiErrorSchema = z.object({
   error: z.object({
     code: z.string().min(1),

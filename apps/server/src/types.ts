@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { UserPublic } from "@media-share/shared";
+import type { UserPublic, WsServerMediaStatus } from "@media-share/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppEnv } from "./config/env.js";
 import type { AppDatabase } from "./db/index.js";
@@ -20,6 +20,7 @@ export interface ServerAuthBridge {
 }
 
 export interface ServerInternalEvents {
+  "media:status": WsServerMediaStatus;
   "media:enqueued": { roomId: string; queueEntryId: string };
   "media:deleted": { mediaItemId: string };
 }

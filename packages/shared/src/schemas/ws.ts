@@ -8,6 +8,8 @@ import {
   activePresenceStatusSchema,
   isoDateStringSchema,
   mediaKindSchema,
+  mediaProcessingStageSchema,
+  mediaProcessingStatusSchema,
   presenceStatusSchema,
   roomPasswordSchema,
   usernameSchema,
@@ -178,6 +180,21 @@ export const wsServerSyncPongSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerMediaStatusSchema = z.object({
+  type: z.literal("media:status"),
+  jobId: uuidSchema,
+  roomId: uuidSchema,
+  submittedByUserId: uuidSchema,
+  status: mediaProcessingStatusSchema,
+  stage: mediaProcessingStageSchema.optional(),
+  title: z.string().min(1).max(255).optional(),
+  mediaItemId: uuidSchema.optional(),
+  queueEntryId: uuidSchema.optional(),
+  errorMessage: z.string().max(500).optional(),
+  serverTimeMs: epochMsSchema,
+});
+export type WsServerMediaStatus = z.infer<typeof wsServerMediaStatusSchema>;
+
 export const wsServerClientUpdateAvailableSchema = z.object({
   type: z.literal("client:update_available"),
   version: z.string().min(1).max(32),
@@ -197,6 +214,7 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerPlaybackSkipSchema,
   wsServerPlaybackClearSchema,
   wsServerSyncPongSchema,
+  wsServerMediaStatusSchema,
   wsServerClientUpdateAvailableSchema,
 ]);
 export type ServerWsMessage = z.infer<typeof serverWsMessageSchema>;

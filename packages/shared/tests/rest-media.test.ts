@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_FILE_SIZE_BYTES,
   enqueueImageMediaRequestSchema,
+  enqueueJobResponseSchema,
   enqueueMediaRequestSchema,
   enqueueVideoLinkRequestSchema,
   enqueueVideoMediaRequestSchema,
@@ -181,5 +182,40 @@ describe("Link preview, enqueue, and history schemas", () => {
     expect(roomHistoryQuerySchema.safeParse({ limit: "200" }).success).toBe(false);
     expect(getMediaParamsSchema.safeParse({ mediaId: MEDIA_ID }).success).toBe(true);
     expect(getMediaParamsSchema.safeParse({ mediaId: "bad" }).success).toBe(false);
+  });
+
+  it("validates async media processing job statuses (processing/ready/failed)", () => {
+    expect(
+      enqueueJobResponseSchema.safeParse({
+        job: {
+          jobId: MEDIA_ID,
+          roomId: ROOM_ID,
+          status: "processing",
+          stage: "transcoding",
+          title: "Cool clip",
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      enqueueJobResponseSchema.safeParse({
+        job: {
+          jobId: MEDIA_ID,
+          roomId: ROOM_ID,
+          status: "failed",
+          errorMessage: "yt-dlp failed to fetch clip",
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      enqueueJobResponseSchema.safeParse({
+        job: {
+          jobId: MEDIA_ID,
+          roomId: ROOM_ID,
+          status: "unknown_status",
+        },
+      }).success,
+    ).toBe(false);
   });
 });

@@ -15,6 +15,8 @@ import { allowedMediaUrlSchema } from "../validators.js";
 import {
   isoDateStringSchema,
   mediaKindSchema,
+  mediaProcessingStageSchema,
+  mediaProcessingStatusSchema,
   mediaSourceSchema,
   queueEntryStatusSchema,
   usernameSchema,
@@ -251,6 +253,23 @@ export const enqueueMediaResponseSchema = z.object({
   queueEntry: queueEntrySchema,
 });
 export type EnqueueMediaResponse = z.infer<typeof enqueueMediaResponseSchema>;
+
+export const mediaJobStatusSchema = z.object({
+  jobId: uuidSchema,
+  roomId: uuidSchema,
+  status: mediaProcessingStatusSchema,
+  stage: mediaProcessingStageSchema.optional(),
+  title: z.string().min(1).max(255).optional(),
+  mediaItem: mediaItemSummarySchema.optional(),
+  queueEntry: queueEntrySchema.optional(),
+  errorMessage: z.string().max(500).optional(),
+});
+export type MediaJobStatus = z.infer<typeof mediaJobStatusSchema>;
+
+export const enqueueJobResponseSchema = z.object({
+  job: mediaJobStatusSchema,
+});
+export type EnqueueJobResponse = z.infer<typeof enqueueJobResponseSchema>;
 
 export const uploadMediaResponseSchema = enqueueMediaResponseSchema;
 export type UploadMediaResponse = z.infer<typeof uploadMediaResponseSchema>;

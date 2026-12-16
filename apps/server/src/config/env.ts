@@ -25,6 +25,21 @@ export const envSchema = z.object({
     .string()
     .min(4, "SERVER_JOIN_PASSWORD must be at least 4 characters")
     .max(128),
+  /** Optional bootstrap admin credentials; if omitted, first registered user becomes admin. */
+  ADMIN_USERNAME: z
+    .string()
+    .trim()
+    .min(3)
+    .max(24)
+    .regex(/^[a-zA-Z0-9_-]+$/)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
+  ADMIN_PASSWORD: z
+    .string()
+    .min(8)
+    .max(128)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   MEDIA_STORAGE_DIR: z.string().min(1).default("./storage"),
   MEDIA_MAX_STORAGE_BYTES: z.coerce
@@ -47,6 +62,14 @@ export const envSchema = z.object({
         .filter(Boolean),
     ),
   CLIENT_LATEST_VERSION: z.string().min(1).default("0.1.0"),
+}).superRefine((val, ctx) => {
+  if (Boolean(val.ADMIN_USERNAME) !== Boolean(val.ADMIN_PASSWORD)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["ADMIN_PASSWORD"],
+      message: "ADMIN_USERNAME and ADMIN_PASSWORD must both be set or both omitted",
+    });
+  }
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
