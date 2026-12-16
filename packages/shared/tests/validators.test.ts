@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import {
+  ALLOWED_MEDIA_DOMAINS,
+  DEFAULT_ROOM_NAME,
+  MAX_FILE_SIZE_BYTES,
+  MAX_IMAGE_DISPLAY_SEC,
+  MAX_QUEUE_PER_USER,
+  MAX_VIDEO_DURATION_SEC,
+  MEDIA_MAX_STORAGE_BYTES,
+  MEDIA_RETENTION_HOURS,
+  MIN_IMAGE_DISPLAY_SEC,
+  allowedMediaUrlSchema,
+  detectMediaProvider,
+  isAllowedMediaUrl,
+} from "../src/index.js";
+
+describe("shared system constants", () => {
+  it("matches specification limits", () => {
+    expect(MAX_FILE_SIZE_BYTES).toBe(50 * 1024 * 1024);
+    expect(MAX_VIDEO_DURATION_SEC).toBe(60);
+    expect(MIN_IMAGE_DISPLAY_SEC).toBe(3);
+    expect(MAX_IMAGE_DISPLAY_SEC).toBe(15);
+    expect(MAX_QUEUE_PER_USER).toBe(3);
+    expect(MEDIA_RETENTION_HOURS).toBe(24);
+    expect(MEDIA_MAX_STORAGE_BYTES).toBe(2 * 1024 * 1024 * 1024);
+    expect(DEFAULT_ROOM_NAME).toBe("Główny");
+    expect(ALLOWED_MEDIA_DOMAINS).toEqual(
+      expect.arrayContaining(["youtube.com", "youtu.be", "tiktok.com", "reddit.com", "facebook.com"]),
+    );
+  });
+});
+
+describe("allowedMediaUrlSchema & domain detection", () => {
+  const validUrls: Array<[string, "youtube" | "tiktok" | "reddit" | "facebook"]> = [
+    ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube"],
+    ["https://youtu.be/dQw4w9WgXcQ?t=42", "youtube"],
+    ["https://m.youtube.com/shorts/abc123", "youtube"],
+    ["https://www.tiktok.com/@creator/video/123456789", "tiktok"],
+    ["https://vm.tiktok.com/ZM8abc123/", "tiktok"],
+    ["https://www.reddit.com/r/videos/comments/abc123/test/", "reddit"],
+    ["https://old.reddit.com/r/funny/comments/xyz/", "reddit"],
+    ["https://v.redd.it/abcdef12345", "reddit"],
+    ["https://www.facebook.com/watch/?v=1234567890", "facebook"],
+    ["https://fb.watch/abc123XYZ/", "facebook"],
+  ];
+
+  it.each(validUrls)("accepts allowed provider URL %s as %s", (url, expectedProvider) => {
+    expect(detectMediaProvider(url)).toBe(expectedProvider);
+    expect(isAllowedMediaUrl(url)).toBe(true);
+    expect(allowedMediaUrlSchema.safeParse(url).success).toBe(true);
+  });
+
+  const rejectedUrls = [
+    "",
+    "not-a-url",
+    "file:///etc/passwd",
+    "javascript:alert(1)",
+    "ftp://youtube.com/video.mp4",
+    "http://localhost/video",
+    "http://127.0.0.1/video",
+    "http://192.168.1.10/video",
+    "http://169.254.169.254/latest/meta-data/",
+    "https://evil-youtube.com/watch?v=123",
+    "https://youtube.com.evil.org/watch?v=123",
+    "https://user:pass@www.youtube.com/watch?v=123",
+    "https://www.youtube.com:8443/watch?v=123",
+    "https://vimeo.com/123456",
+    "https://example.com/clip.mp4",
+  ];
+
+  it.each(rejectedUrls)("rejects unsafe or disallowed URL: %s", (url) => {
+    expect(detectMediaProvider(url)).toBeNull();
+    expect(isAllowedMediaUrl(url)).toBe(false);
+    expect(allowedMediaUrlSchema.safeParse(url).success).toBe(false);
+  });
+});

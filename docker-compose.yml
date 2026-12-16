@@ -1,0 +1,111 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mediashare}
+      POSTGRES_USER: ${POSTGRES_USER:-mediashare}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mediashare_dev_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - db_internal
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-mediashare} -d ${POSTGRES_DB:-mediashare}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      HOST: 0.0.0.0
+      PORT: 3000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mediashare}:${POSTGRES_PASSWORD:-mediashare_dev_password}@postgres:5432/${POSTGRES_DB:-mediashare}
+      SERVER_JOIN_PASSWORD: ${SERVER_JOIN_PASSWORD:-change_me_server_join_password}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+      MEDIA_STORAGE_DIR: /app/storage
+      MEDIA_MAX_STORAGE_BYTES: ${MEDIA_MAX_STORAGE_BYTES:-2147483648}
+      MEDIA_RETENTION_HOURS: ${MEDIA_RETENTION_HOURS:-24}
+      CORS_ORIGIN: ${CORS_ORIGIN:-tauri://localhost,http://localhost:1420}
+      CLIENT_LATEST_VERSION: ${CLIENT_LATEST_VERSION:-0.1.0}
+      TMPDIR: /tmp
+      XDG_CACHE_HOME: /tmp/.cache
+    ports:
+      # Bound to loopback only for local healthchecks and local development
+      - "127.0.0.1:${SERVER_LOCAL_PORT:-3000}:3000"
+    volumes:
+      - media_storage:/app/storage
+    networks:
+      - db_internal
+      - app_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # Phase 1 (PC self-hosting): Cloudflare Tunnel — automatic HTTPS/WSS, no router port forwarding
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-replace_with_cloudflare_tunnel_token}
+    networks:
+      - app_net
+
+  # Phase 2 (External VPS): Caddy reverse proxy — automatic Let's Encrypt HTTPS/WSS
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["vps"]
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-mediashare.example.com}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - app_net
+
+networks:
+  # Isolated internal network for PostgreSQL (no internet, no host ports)
+  db_internal:
+    internal: true
+  # Application network shared with server, cloudflared, and caddy (server needs outbound internet for yt-dlp)
+  app_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  media_storage:
+  caddy_data:
+  caddy_config:

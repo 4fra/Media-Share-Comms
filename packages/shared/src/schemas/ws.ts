@@ -1,0 +1,202 @@
+import { z } from "zod";
+import {
+  MAX_VIDEO_DURATION_SEC,
+  MIN_VIDEO_DURATION_SEC,
+} from "../constants.js";
+import { userPublicSchema } from "./auth.js";
+import {
+  activePresenceStatusSchema,
+  isoDateStringSchema,
+  mediaKindSchema,
+  presenceStatusSchema,
+  roomPasswordSchema,
+  usernameSchema,
+  uuidSchema,
+} from "./common.js";
+import { mediaSenderSchema, queueEntrySchema } from "./media.js";
+import { roomMemberSchema, roomSummarySchema } from "./rooms.js";
+
+const epochMsSchema = z.number().int().nonnegative();
+
+// ============================================================================
+// Client -> Server WebSocket Events (discriminated union on `type`)
+// ============================================================================
+
+export const wsClientAuthSchema = z.object({
+  type: z.literal("auth"),
+  token: z.string().min(16),
+  clientVersion: z.string().min(1).max(32).optional(),
+});
+
+export const wsClientJoinRoomSchema = z.object({
+  type: z.literal("room:join"),
+  roomId: uuidSchema,
+  password: roomPasswordSchema.optional(),
+});
+
+export const wsClientLeaveRoomSchema = z.object({
+  type: z.literal("room:leave"),
+  roomId: uuidSchema,
+});
+
+export const wsClientSetPresenceSchema = z.object({
+  type: z.literal("presence:set"),
+  status: activePresenceStatusSchema,
+});
+
+export const wsClientSyncPingSchema = z.object({
+  type: z.literal("sync:ping"),
+  clientTimeMs: epochMsSchema,
+});
+
+export const wsClientModSkipSchema = z.object({
+  type: z.literal("mod:skip"),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema.optional(),
+});
+
+export const wsClientModClearQueueSchema = z.object({
+  type: z.literal("mod:clear_queue"),
+  roomId: uuidSchema,
+});
+
+export const wsClientModKickSchema = z.object({
+  type: z.literal("mod:kick"),
+  roomId: uuidSchema,
+  targetUserId: uuidSchema,
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const wsClientModBanSchema = z.object({
+  type: z.literal("mod:ban"),
+  roomId: uuidSchema,
+  targetUserId: uuidSchema,
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const clientWsMessageSchema = z.discriminatedUnion("type", [
+  wsClientAuthSchema,
+  wsClientJoinRoomSchema,
+  wsClientLeaveRoomSchema,
+  wsClientSetPresenceSchema,
+  wsClientSyncPingSchema,
+  wsClientModSkipSchema,
+  wsClientModClearQueueSchema,
+  wsClientModKickSchema,
+  wsClientModBanSchema,
+]);
+export type ClientWsMessage = z.infer<typeof clientWsMessageSchema>;
+
+// ============================================================================
+// Server -> Client WebSocket Events (discriminated union on `type`)
+// ============================================================================
+
+export const playbackPayloadFieldsSchema = z.object({
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+  clipId: uuidSchema,
+  mediaUrl: z.string().min(1),
+  mediaType: mediaKindSchema,
+  title: z.string().min(1).max(255),
+  durationMs: z
+    .number()
+    .int()
+    .min(MIN_VIDEO_DURATION_SEC * 1000)
+    .max(MAX_VIDEO_DURATION_SEC * 1000),
+  sender: mediaSenderSchema,
+  serverTimeMs: epochMsSchema,
+  startAtMs: epochMsSchema,
+});
+export type PlaybackPayload = z.infer<typeof playbackPayloadFieldsSchema>;
+
+export const wsServerAuthOkSchema = z.object({
+  type: z.literal("auth:ok"),
+  user: userPublicSchema,
+  defaultRoomId: uuidSchema,
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerErrorSchema = z.object({
+  type: z.literal("error"),
+  code: z.string().min(1),
+  message: z.string().min(1),
+});
+
+export const wsServerPresenceUpdateSchema = z.object({
+  type: z.literal("presence:update"),
+  userId: uuidSchema,
+  username: usernameSchema,
+  status: presenceStatusSchema,
+  roomId: uuidSchema.nullable(),
+  /** True when clients should display the retro MSN/GG online toast notification. */
+  notifyToast: z.boolean(),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerRoomStateSchema = z.object({
+  type: z.literal("room:state"),
+  room: roomSummarySchema,
+  members: z.array(roomMemberSchema),
+  queue: z.array(queueEntrySchema),
+  nowPlaying: playbackPayloadFieldsSchema.nullable(),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerQueueStateSchema = z.object({
+  type: z.literal("queue:state"),
+  roomId: uuidSchema,
+  queue: z.array(queueEntrySchema),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerPlaybackPrepareSchema = playbackPayloadFieldsSchema.extend({
+  type: z.literal("playback:prepare"),
+});
+
+export const wsServerPlaybackStartSchema = playbackPayloadFieldsSchema.extend({
+  type: z.literal("playback:start"),
+});
+
+export const wsServerPlaybackSkipSchema = z.object({
+  type: z.literal("playback:skip"),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+  skippedBy: mediaSenderSchema,
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerPlaybackClearSchema = z.object({
+  type: z.literal("playback:clear"),
+  roomId: uuidSchema,
+  clearedBy: mediaSenderSchema,
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerSyncPongSchema = z.object({
+  type: z.literal("sync:pong"),
+  clientTimeMs: epochMsSchema,
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerClientUpdateAvailableSchema = z.object({
+  type: z.literal("client:update_available"),
+  version: z.string().min(1).max(32),
+  notes: z.string().max(4000).optional(),
+  mandatory: z.boolean(),
+  publishedAt: isoDateStringSchema,
+});
+
+export const serverWsMessageSchema = z.discriminatedUnion("type", [
+  wsServerAuthOkSchema,
+  wsServerErrorSchema,
+  wsServerPresenceUpdateSchema,
+  wsServerRoomStateSchema,
+  wsServerQueueStateSchema,
+  wsServerPlaybackPrepareSchema,
+  wsServerPlaybackStartSchema,
+  wsServerPlaybackSkipSchema,
+  wsServerPlaybackClearSchema,
+  wsServerSyncPongSchema,
+  wsServerClientUpdateAvailableSchema,
+]);
+export type ServerWsMessage = z.infer<typeof serverWsMessageSchema>;

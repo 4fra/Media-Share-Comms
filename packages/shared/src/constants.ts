@@ -1,0 +1,67 @@
+export const MAX_FILE_SIZE_MB = 50;
+export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+
+export const MIN_VIDEO_DURATION_SEC = 1;
+export const MAX_VIDEO_DURATION_SEC = 60;
+export const MIN_ROOM_CLIP_LIMIT_SEC = 5;
+
+export const MIN_IMAGE_DISPLAY_SEC = 3;
+export const MAX_IMAGE_DISPLAY_SEC = 15;
+export const DEFAULT_IMAGE_DISPLAY_SEC = 5;
+
+export const MAX_QUEUE_PER_USER = 3;
+
+export const MEDIA_RETENTION_HOURS = 24;
+export const MEDIA_MAX_STORAGE_GB = 2;
+export const MEDIA_MAX_STORAGE_BYTES = MEDIA_MAX_STORAGE_GB * 1024 * 1024 * 1024;
+
+export const DEFAULT_ROOM_NAME = "Główny";
+export const DEFAULT_ROOM_SLUG = "glowny";
+
+export const PREBUFFER_LEAD_MS = 2000;
+export const ROOM_HISTORY_DEFAULT_LIMIT = 25;
+export const ROOM_HISTORY_MAX_LIMIT = 100;
+
+export const ALLOWED_MEDIA_PROVIDERS = [
+  "youtube",
+  "tiktok",
+  "reddit",
+  "facebook",
+] as const;
+
+export type MediaProvider = (typeof ALLOWED_MEDIA_PROVIDERS)[number];
+
+/**
+ * Root domains permitted for server-side yt-dlp fetching.
+ * Subdomains of these roots (e.g. www.youtube.com, m.tiktok.com, old.reddit.com)
+ * are allowed; arbitrary domains, IPs, localhost, and custom ports are rejected.
+ */
+export const ALLOWED_MEDIA_DOMAIN_MAP: Record<MediaProvider, readonly string[]> = {
+  youtube: ["youtube.com", "youtu.be"],
+  tiktok: ["tiktok.com"],
+  reddit: ["reddit.com", "redd.it", "v.redd.it"],
+  facebook: ["facebook.com", "fb.watch"],
+} as const;
+
+export const ALLOWED_MEDIA_DOMAINS: readonly string[] = Object.values(
+  ALLOWED_MEDIA_DOMAIN_MAP,
+).flat();
+
+export const ALLOWED_VIDEO_MIME_TYPES = [
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-matroska",
+] as const;
+
+export const ALLOWED_IMAGE_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+] as const;
+
+export const ALLOWED_UPLOAD_MIME_TYPES = [
+  ...ALLOWED_VIDEO_MIME_TYPES,
+  ...ALLOWED_IMAGE_MIME_TYPES,
+] as const;

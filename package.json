@@ -1,0 +1,28 @@
+{
+  "name": "media-share-comms",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Synchronized retro desktop media share application for friends",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "eslint .",
+    "db:generate": "pnpm --filter @media-share/server db:generate",
+    "db:migrate": "pnpm --filter @media-share/server db:migrate",
+    "db:seed": "pnpm --filter @media-share/server db:seed"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.35.0",
+    "eslint": "^9.35.0",
+    "globals": "^16.4.0",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.44.0",
+    "vitest": "^3.2.4"
+  }
+}

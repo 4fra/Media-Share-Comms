@@ -1,0 +1,24 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$PUBLIC_DOMAIN} {
+	encode gzip zstd
+
+	# Allow 50 MB media uploads plus multipart framing overhead
+	request_body {
+		max_size 55MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	reverse_proxy server:3000 {
+		# WebSockets and streaming media downloads work transparently in Caddy v2
+		flush_interval -1
+	}
+}
