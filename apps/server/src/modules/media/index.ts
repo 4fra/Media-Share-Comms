@@ -1,22 +1,102 @@
 import type { FastifyInstance } from "fastify";
 import type { ServerModuleContext } from "../../types.js";
+import { ensureStorageDirectories } from "./magicBytes.js";
+import {
+  createDrizzleMediaRepository,
+  type MediaRepository,
+} from "./repository.js";
+import {
+  DEFAULT_RETENTION_INTERVAL_MS,
+  scheduleRetentionWorker,
+  type RetentionStore,
+} from "./retention.js";
+import { defaultProcessRunner, type MediaProcessRunner } from "./runner.js";
+import { registerMediaRoutes } from "./routes.js";
+import { MediaPipelineService } from "./service.js";
+import { defaultDnsLookup, type DnsLookupFn } from "./ssrf.js";
+
+export interface RegisterMediaModuleDeps {
+  repository?: MediaRepository;
+  retentionStore?: RetentionStore;
+  runner?: MediaProcessRunner;
+  dnsLookup?: DnsLookupFn;
+  retentionIntervalMs?: number;
+  scheduleRetention?: boolean;
+  now?: () => Date;
+}
+
+export interface RegisteredMediaModule {
+  service: MediaPipelineService;
+}
 
 /**
- * Media Pipeline & Retention Module (Stage 2 owner: `media-pipeline`).
+ * Registers all Media Pipeline routes and periodic retention worker with
+ * injectable dependencies for clean testing without host ffmpeg/yt-dlp.
+ */
+export async function registerMediaModuleWithDeps(
+  app: FastifyInstance,
+  ctx: ServerModuleContext,
+  deps: RegisterMediaModuleDeps = {},
+): Promise<RegisteredMediaModule> {
+  await ensureStorageDirectories(ctx.env.MEDIA_STORAGE_DIR);
+
+  const repository = deps.repository ?? createDrizzleMediaRepository(ctx.db);
+  const runner = deps.runner ?? defaultProcessRunner;
+  const dnsLookup = deps.dnsLookup ?? defaultDnsLookup;
+
+  const service = new MediaPipelineService({
+    repository,
+    runner,
+    dnsLookup,
+    events: ctx.events,
+    storageDir: ctx.env.MEDIA_STORAGE_DIR,
+    retentionHours: ctx.env.MEDIA_RETENTION_HOURS,
+    logger: app.log,
+    now: deps.now,
+  });
+
+  registerMediaRoutes(app, ctx, service);
+
+  if (deps.scheduleRetention !== false) {
+    scheduleRetentionWorker({
+      app,
+      db: deps.retentionStore ?? ctx.db,
+      storageDir: ctx.env.MEDIA_STORAGE_DIR,
+      maxStorageBytes: ctx.env.MEDIA_MAX_STORAGE_BYTES,
+      events: ctx.events,
+      intervalMs: deps.retentionIntervalMs ?? DEFAULT_RETENTION_INTERVAL_MS,
+      logger: app.log,
+      now: deps.now,
+    });
+  }
+
+  return { service };
+}
+
+/**
+ * Media Pipeline & Retention Module (`media-pipeline`).
  *
- * Planned routes:
- * - POST /api/media/upload          (multipart <= 50 MB, magic-bytes check, ffmpeg/image sanitize)
+ * Routes:
  * - POST /api/media/preview-link    (SSRF-safe yt-dlp metadata/preview lookup)
- * - POST /api/media/enqueue         (link section download <= 60s or image/GIF 3-15s)
- * - GET  /api/rooms/:roomId/history (recent room clips & queue history)
- * - GET  /api/media/:mediaId        (stream processed safe media asset)
+ * - POST /api/media/upload          (multipart <= 50 MB, magic-bytes check, ffmpeg transcode/sanitize)
+ * - POST /api/media/enqueue         (link section download <= 60s or replay existing upload)
+ * - GET  /api/rooms/:roomId/history (recent room clips & queue history with cursor pagination)
+ * - GET  /api/media/:mediaId        (Range-capable authenticated media streaming)
  *
  * Background task:
  * - Periodic retention cleaner enforcing 24h TTL and 2 GB max disk quota.
  */
 export async function registerMediaModule(
-  _app: FastifyInstance,
-  _ctx: ServerModuleContext,
+  app: FastifyInstance,
+  ctx: ServerModuleContext,
 ): Promise<void> {
-  // Stage 1 skeleton: media pipeline will be implemented by `media-pipeline` in Stage 2.
+  await registerMediaModuleWithDeps(app, ctx);
 }
+
+export * from "./limits.js";
+export * from "./magicBytes.js";
+export * from "./repository.js";
+export * from "./retention.js";
+export * from "./runner.js";
+export * from "./service.js";
+export * from "./ssrf.js";

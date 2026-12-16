@@ -1,0 +1,847 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, stat } from "node:fs/promises";
+import path from "node:path";
+import {
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
+  MAX_QUEUE_PER_USER,
+  enqueueJobResponseSchema,
+  enqueueMediaResponseSchema,
+  linkPreviewResponseSchema,
+  roomHistoryResponseSchema,
+  uploadMediaFieldsSchema,
+  uploadMediaResponseSchema,
+  wsServerMediaStatusSchema,
+  type EnqueueJobResponse,
+  type EnqueueMediaResponse,
+  type LinkPreviewResponse,
+  type MediaSender,
+  type RoomHistoryResponse,
+  type UploadMediaResponse,
+  type WsServerMediaStatus,
+} from "@media-share/shared";
+import type { FastifyBaseLogger } from "fastify";
+import type { ServerEventBus } from "../../types.js";
+import {
+  MediaHttpError,
+  MediaValidationError,
+  clampVideoDurationMs,
+  clampVideoTrimRange,
+  computePreviewDefaultRange,
+  resolveImageDisplaySec,
+  sanitizePublicErrorMessage,
+  sanitizeTitle,
+} from "./limits.js";
+import {
+  StoragePathError,
+  detectMediaFileMagicBytes,
+  ensureStorageDirectories,
+  generateSafeMediaFilename,
+  resolveSafeStoragePath,
+  safeUnlink,
+} from "./magicBytes.js";
+import {
+  toMediaItemSummary,
+  toQueueEntryDto,
+  type MediaRepository,
+  type RoomAccessRecord,
+} from "./repository.js";
+import {
+  downloadLinkSection,
+  fetchLinkMetadata,
+  probeMediaDurationSec,
+  sanitizeImageOrGif,
+  transcodeVideoToWebm,
+  type MediaProcessRunner,
+} from "./runner.js";
+import {
+  assertSafeMediaUrl,
+  parseTimestampSecFromUrl,
+  type DnsLookupFn,
+  type SafeMediaUrl,
+} from "./ssrf.js";
+
+export interface MediaPipelineServiceDeps {
+  repository: MediaRepository;
+  runner: MediaProcessRunner;
+  dnsLookup: DnsLookupFn;
+  events: ServerEventBus;
+  storageDir: string;
+  retentionHours: number;
+  logger?: FastifyBaseLogger;
+  now?: () => Date;
+}
+
+export interface ProcessUploadInput {
+  user: MediaSender;
+  roomId: string;
+  tempFilePath: string;
+  originalFileName: string;
+  sizeBytes: number;
+  title?: string;
+  startSec?: number;
+  endSec?: number;
+  displaySec?: number;
+}
+
+export interface EnqueueLinkInput {
+  user: MediaSender;
+  roomId: string;
+  url: string;
+  startSec: number;
+  endSec: number;
+  title?: string;
+}
+
+export interface StreamableMediaAsset {
+  filePath: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export class MediaPipelineService {
+  private readonly repository: MediaRepository;
+  private readonly runner: MediaProcessRunner;
+  private readonly dnsLookup: DnsLookupFn;
+  private readonly events: ServerEventBus;
+  private readonly storageDir: string;
+  private readonly retentionHours: number;
+  private readonly logger?: FastifyBaseLogger;
+  private readonly now: () => Date;
+  private readonly inFlightByRoomUser = new Map<string, number>();
+  private readonly backgroundJobs = new Set<Promise<void>>();
+
+  constructor(deps: MediaPipelineServiceDeps) {
+    this.repository = deps.repository;
+    this.runner = deps.runner;
+    this.dnsLookup = deps.dnsLookup;
+    this.events = deps.events;
+    this.storageDir = deps.storageDir;
+    this.retentionHours = deps.retentionHours;
+    this.logger = deps.logger;
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  /**
+   * Awaits all currently running background link processing jobs (useful for
+   * graceful shutdown or deterministic unit tests).
+   */
+  async waitForBackgroundJobs(): Promise<void> {
+    while (this.backgroundJobs.size > 0) {
+      await Promise.allSettled([...this.backgroundJobs]);
+    }
+  }
+
+  private emitMediaStatus(
+    payload: Omit<WsServerMediaStatus, "type" | "serverTimeMs">,
+  ): void {
+    const validated = wsServerMediaStatusSchema.parse({
+      type: "media:status",
+      serverTimeMs: this.now().getTime(),
+      ...payload,
+    });
+    this.events.emit("media:status", validated);
+  }
+
+  private async assertRoomAccess(
+    roomId: string,
+    userId: string,
+  ): Promise<RoomAccessRecord> {
+    const room = await this.repository.getRoomById(roomId);
+    if (!room) {
+      throw new MediaHttpError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+
+    const isBanned = await this.repository.isUserBannedFromRoom(roomId, userId);
+    if (isBanned) {
+      throw new MediaHttpError(
+        403,
+        "ROOM_BANNED",
+        "You are banned from this room",
+      );
+    }
+
+    const isMember = await this.repository.isUserMemberOfRoom(roomId, userId);
+    if (!isMember) {
+      throw new MediaHttpError(
+        403,
+        "NOT_ROOM_MEMBER",
+        "You must be a member of this room to access its media",
+      );
+    }
+
+    return room;
+  }
+
+  private async reserveQueueSlot(
+    roomId: string,
+    userId: string,
+  ): Promise<() => void> {
+    const dbActiveCount = await this.repository.countActiveQueueEntriesForUser(
+      roomId,
+      userId,
+    );
+    const key = `${roomId}:${userId}`;
+    const inFlight = this.inFlightByRoomUser.get(key) ?? 0;
+
+    if (dbActiveCount + inFlight >= MAX_QUEUE_PER_USER) {
+      throw new MediaHttpError(
+        429,
+        "QUEUE_LIMIT_REACHED",
+        `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
+      );
+    }
+
+    this.inFlightByRoomUser.set(key, inFlight + 1);
+    let released = false;
+
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const current = this.inFlightByRoomUser.get(key) ?? 0;
+      if (current <= 1) {
+        this.inFlightByRoomUser.delete(key);
+      } else {
+        this.inFlightByRoomUser.set(key, current - 1);
+      }
+    };
+  }
+
+  async previewLink(rawUrl: string): Promise<LinkPreviewResponse> {
+    const safeUrl = await assertSafeMediaUrl(rawUrl, this.dnsLookup);
+    const metadata = await fetchLinkMetadata(this.runner, safeUrl);
+    const urlStartSec = parseTimestampSecFromUrl(safeUrl.href);
+    const { defaultStartSec, defaultEndSec } = computePreviewDefaultRange(
+      metadata.durationSec,
+      urlStartSec,
+    );
+
+    return linkPreviewResponseSchema.parse({
+      url: safeUrl.href,
+      provider: safeUrl.provider,
+      title: metadata.title,
+      durationSec: metadata.durationSec,
+      thumbnailUrl: metadata.thumbnailUrl,
+      previewStreamUrl: null,
+      defaultStartSec,
+      defaultEndSec,
+    });
+  }
+
+  async processUploadedFile(
+    input: ProcessUploadInput,
+  ): Promise<UploadMediaResponse> {
+    let releaseSlot: (() => void) | null = null;
+    let outputFullPath: string | null = null;
+    let statusContext: {
+      jobId: string;
+      roomId: string;
+      submittedByUserId: string;
+      title: string;
+    } | null = null;
+
+    try {
+      if (input.sizeBytes <= 0) {
+        throw new MediaValidationError("Uploaded file cannot be empty");
+      }
+      if (input.sizeBytes > MAX_FILE_SIZE_BYTES) {
+        throw new MediaHttpError(
+          413,
+          "FILE_TOO_LARGE",
+          `Uploaded file exceeds the maximum limit of ${MAX_FILE_SIZE_MB} MB`,
+        );
+      }
+
+      // Strictly detect format from file magic bytes, ignoring client MIME/extension
+      const detected = await detectMediaFileMagicBytes(input.tempFilePath);
+      if (!detected) {
+        throw new MediaHttpError(
+          415,
+          "UNSUPPORTED_MEDIA_TYPE",
+          "Unsupported file format. Only MP4, MOV, WebM, MKV, JPEG, PNG, WebP, and GIF files are allowed",
+        );
+      }
+
+      const room = await this.assertRoomAccess(input.roomId, input.user.id);
+
+      const safeFileName = sanitizeTitle(
+        input.originalFileName,
+        `upload.${detected.extension}`,
+      );
+      const fallbackTitle =
+        path.parse(safeFileName).name.trim() || "Uploaded media";
+      const title = sanitizeTitle(input.title, fallbackTitle);
+
+      let videoTrim: ReturnType<typeof clampVideoTrimRange> | null = null;
+      let imageDisplaySec: number | null = null;
+
+      if (detected.kind === "video") {
+        const probedDurationSec = await probeMediaDurationSec(
+          this.runner,
+          input.tempFilePath,
+        );
+        videoTrim = clampVideoTrimRange({
+          startSec: input.startSec,
+          endSec: input.endSec,
+          sourceDurationSec: probedDurationSec,
+          roomMaxClipSec: room.maxClipSec,
+        });
+
+        const fieldsCheck = uploadMediaFieldsSchema.safeParse({
+          roomId: input.roomId,
+          fileName: safeFileName,
+          mimeType: detected.mimeType,
+          sizeBytes: input.sizeBytes,
+          title,
+          ...(input.startSec !== undefined && input.endSec !== undefined
+            ? { startSec: videoTrim.startSec, endSec: videoTrim.endSec }
+            : {}),
+        });
+        if (!fieldsCheck.success) {
+          throw new MediaValidationError(
+            fieldsCheck.error.issues[0]?.message ?? "Invalid upload parameters",
+            fieldsCheck.error.flatten(),
+          );
+        }
+      } else {
+        if (input.startSec !== undefined || input.endSec !== undefined) {
+          throw new MediaValidationError(
+            "Images and GIFs use displaySec instead of startSec/endSec",
+          );
+        }
+        imageDisplaySec = resolveImageDisplaySec(input.displaySec);
+
+        const fieldsCheck = uploadMediaFieldsSchema.safeParse({
+          roomId: input.roomId,
+          fileName: safeFileName,
+          mimeType: detected.mimeType,
+          sizeBytes: input.sizeBytes,
+          title,
+          displaySec: imageDisplaySec,
+        });
+        if (!fieldsCheck.success) {
+          throw new MediaValidationError(
+            fieldsCheck.error.issues[0]?.message ?? "Invalid upload parameters",
+            fieldsCheck.error.flatten(),
+          );
+        }
+      }
+
+      releaseSlot = await this.reserveQueueSlot(input.roomId, input.user.id);
+      await ensureStorageDirectories(this.storageDir);
+
+      const jobId = randomUUID();
+      statusContext = {
+        jobId,
+        roomId: input.roomId,
+        submittedByUserId: input.user.id,
+        title,
+      };
+
+      const outputExtension =
+        detected.kind === "video"
+          ? "webm"
+          : detected.kind === "gif"
+            ? "gif"
+            : "webp";
+      const outputMimeType =
+        detected.kind === "video"
+          ? "video/webm"
+          : detected.kind === "gif"
+            ? "image/gif"
+            : "image/webp";
+
+      const outputFilename = generateSafeMediaFilename(outputExtension);
+      outputFullPath = resolveSafeStoragePath(this.storageDir, outputFilename);
+
+      if (detected.kind === "video" && videoTrim !== null) {
+        this.emitMediaStatus({
+          jobId,
+          roomId: input.roomId,
+          submittedByUserId: input.user.id,
+          status: "processing",
+          stage: "transcoding",
+          title,
+        });
+
+        await transcodeVideoToWebm(
+          this.runner,
+          input.tempFilePath,
+          outputFullPath,
+          {
+            startSec: videoTrim.startSec,
+            durationSec: videoTrim.durationSec,
+          },
+        );
+      } else {
+        this.emitMediaStatus({
+          jobId,
+          roomId: input.roomId,
+          submittedByUserId: input.user.id,
+          status: "processing",
+          stage: "sanitizing",
+          title,
+        });
+
+        await sanitizeImageOrGif(
+          this.runner,
+          input.tempFilePath,
+          outputFullPath,
+          detected.kind === "gif" ? "gif" : "image",
+        );
+      }
+
+      const outStat = await stat(outputFullPath);
+      if (outStat.size <= 0) {
+        throw new MediaHttpError(
+          502,
+          "MEDIA_PROCESSING_FAILED",
+          "Processed media file is empty",
+        );
+      }
+      if (outStat.size > MAX_FILE_SIZE_BYTES) {
+        throw new MediaHttpError(
+          413,
+          "FILE_TOO_LARGE",
+          `Processed media exceeds the maximum limit of ${MAX_FILE_SIZE_MB} MB`,
+        );
+      }
+
+      let durationMs: number;
+      if (detected.kind === "video" && videoTrim !== null) {
+        const finalDurationSec = await probeMediaDurationSec(
+          this.runner,
+          outputFullPath,
+        );
+        durationMs = clampVideoDurationMs(
+          finalDurationSec ?? videoTrim.durationSec,
+          room.maxClipSec,
+        );
+      } else {
+        durationMs = Math.round((imageDisplaySec ?? 5) * 1000);
+      }
+
+      const now = this.now();
+      const expiresAt = new Date(
+        now.getTime() + this.retentionHours * 60 * 60 * 1000,
+      );
+
+      const { mediaItem, queueEntry } =
+        await this.repository.createMediaAndEnqueue({
+          roomId: input.roomId,
+          userId: input.user.id,
+          kind: detected.kind,
+          source: "upload",
+          sourceUrl: null,
+          title,
+          filePath: outputFilename,
+          mimeType: outputMimeType,
+          sizeBytes: outStat.size,
+          durationMs,
+          expiresAt,
+        });
+
+      releaseSlot();
+      releaseSlot = null;
+
+      this.emitMediaStatus({
+        jobId,
+        roomId: input.roomId,
+        submittedByUserId: input.user.id,
+        status: "ready",
+        stage: "enqueued",
+        title,
+        mediaItemId: mediaItem.id,
+        queueEntryId: queueEntry.id,
+      });
+
+      this.events.emit("media:enqueued", {
+        roomId: input.roomId,
+        queueEntryId: queueEntry.id,
+      });
+
+      return uploadMediaResponseSchema.parse({
+        mediaItem: toMediaItemSummary(mediaItem, input.user),
+        queueEntry: toQueueEntryDto(queueEntry, mediaItem, input.user),
+      });
+    } catch (err) {
+      if (outputFullPath) {
+        await safeUnlink(outputFullPath).catch(() => undefined);
+      }
+      if (statusContext) {
+        this.emitMediaStatus({
+          jobId: statusContext.jobId,
+          roomId: statusContext.roomId,
+          submittedByUserId: statusContext.submittedByUserId,
+          status: "failed",
+          title: statusContext.title,
+          errorMessage: sanitizePublicErrorMessage(err),
+        });
+      }
+      throw err;
+    } finally {
+      releaseSlot?.();
+      await safeUnlink(input.tempFilePath).catch(() => undefined);
+    }
+  }
+
+  async enqueueExistingUpload(input: {
+    roomId: string;
+    mediaItemId: string;
+    user: MediaSender;
+  }): Promise<EnqueueMediaResponse> {
+    await this.assertRoomAccess(input.roomId, input.user.id);
+
+    const record = await this.repository.getMediaItemWithSender(
+      input.mediaItemId,
+    );
+    if (
+      !record ||
+      record.media.roomId !== input.roomId ||
+      record.media.deletedAt !== null ||
+      record.media.expiresAt.getTime() <= this.now().getTime()
+    ) {
+      throw new MediaHttpError(
+        404,
+        "MEDIA_NOT_FOUND",
+        "Media item not found or expired",
+      );
+    }
+
+    const releaseSlot = await this.reserveQueueSlot(
+      input.roomId,
+      input.user.id,
+    );
+
+    try {
+      const { queueEntry } = await this.repository.enqueueExistingMedia({
+        roomId: input.roomId,
+        mediaItemId: record.media.id,
+        submittedByUserId: input.user.id,
+      });
+
+      releaseSlot();
+
+      const jobId = randomUUID();
+      this.emitMediaStatus({
+        jobId,
+        roomId: input.roomId,
+        submittedByUserId: input.user.id,
+        status: "ready",
+        stage: "enqueued",
+        title: record.media.title,
+        mediaItemId: record.media.id,
+        queueEntryId: queueEntry.id,
+      });
+
+      this.events.emit("media:enqueued", {
+        roomId: input.roomId,
+        queueEntryId: queueEntry.id,
+      });
+
+      return enqueueMediaResponseSchema.parse({
+        mediaItem: toMediaItemSummary(record.media, record.sender),
+        queueEntry: toQueueEntryDto(queueEntry, record.media, record.sender),
+      });
+    } finally {
+      releaseSlot();
+    }
+  }
+
+  async enqueueLink(input: EnqueueLinkInput): Promise<EnqueueJobResponse> {
+    const safeUrl = await assertSafeMediaUrl(input.url, this.dnsLookup);
+    const room = await this.assertRoomAccess(input.roomId, input.user.id);
+
+    const clamped = clampVideoTrimRange({
+      startSec: input.startSec,
+      endSec: input.endSec,
+      roomMaxClipSec: room.maxClipSec,
+    });
+
+    const releaseSlot = await this.reserveQueueSlot(
+      input.roomId,
+      input.user.id,
+    );
+
+    const jobId = randomUUID();
+    const title = sanitizeTitle(input.title, safeUrl.hostname);
+
+    this.emitMediaStatus({
+      jobId,
+      roomId: input.roomId,
+      submittedByUserId: input.user.id,
+      status: "processing",
+      stage: "downloading",
+      title,
+    });
+
+    const jobPromise = this.runLinkProcessingJob({
+      jobId,
+      roomId: input.roomId,
+      roomMaxClipSec: room.maxClipSec,
+      safeUrl,
+      startSec: clamped.startSec,
+      endSec: clamped.endSec,
+      durationSec: clamped.durationSec,
+      title,
+      user: input.user,
+      releaseSlot,
+    }).finally(() => {
+      this.backgroundJobs.delete(jobPromise);
+    });
+
+    this.backgroundJobs.add(jobPromise);
+
+    return enqueueJobResponseSchema.parse({
+      job: {
+        jobId,
+        roomId: input.roomId,
+        status: "processing",
+        stage: "downloading",
+        title,
+      },
+    });
+  }
+
+  private async runLinkProcessingJob(params: {
+    jobId: string;
+    roomId: string;
+    roomMaxClipSec: number;
+    safeUrl: SafeMediaUrl;
+    startSec: number;
+    endSec: number;
+    durationSec: number;
+    title: string;
+    user: MediaSender;
+    releaseSlot: () => void;
+  }): Promise<void> {
+    let jobTmpDir: string | null = null;
+    let outputFullPath: string | null = null;
+
+    try {
+      const { tmpRoot } = await ensureStorageDirectories(this.storageDir);
+      jobTmpDir = path.join(tmpRoot, `job-${params.jobId}`);
+      await mkdir(jobTmpDir, { recursive: true });
+
+      const downloadedPath = await downloadLinkSection(
+        this.runner,
+        params.safeUrl,
+        params.startSec,
+        params.endSec,
+        jobTmpDir,
+      );
+
+      const dlStat = await stat(downloadedPath);
+      if (dlStat.size <= 0) {
+        throw new MediaHttpError(
+          502,
+          "MEDIA_PROCESSING_FAILED",
+          "Downloaded media file is empty",
+        );
+      }
+      if (dlStat.size > MAX_FILE_SIZE_BYTES) {
+        throw new MediaHttpError(
+          413,
+          "FILE_TOO_LARGE",
+          `Remote media exceeds the ${MAX_FILE_SIZE_MB} MB file size limit`,
+        );
+      }
+
+      this.emitMediaStatus({
+        jobId: params.jobId,
+        roomId: params.roomId,
+        submittedByUserId: params.user.id,
+        status: "processing",
+        stage: "transcoding",
+        title: params.title,
+      });
+
+      const outputFilename = generateSafeMediaFilename("webm");
+      outputFullPath = resolveSafeStoragePath(this.storageDir, outputFilename);
+
+      await transcodeVideoToWebm(this.runner, downloadedPath, outputFullPath, {
+        durationSec: params.durationSec,
+      });
+
+      const outStat = await stat(outputFullPath);
+      if (outStat.size <= 0) {
+        throw new MediaHttpError(
+          502,
+          "MEDIA_PROCESSING_FAILED",
+          "Transcoded media file is empty",
+        );
+      }
+      if (outStat.size > MAX_FILE_SIZE_BYTES) {
+        throw new MediaHttpError(
+          413,
+          "FILE_TOO_LARGE",
+          `Transcoded media exceeds the ${MAX_FILE_SIZE_MB} MB file size limit`,
+        );
+      }
+
+      const probedDurationSec = await probeMediaDurationSec(
+        this.runner,
+        outputFullPath,
+      );
+      const durationMs = clampVideoDurationMs(
+        probedDurationSec ?? params.durationSec,
+        params.roomMaxClipSec,
+      );
+
+      const now = this.now();
+      const expiresAt = new Date(
+        now.getTime() + this.retentionHours * 60 * 60 * 1000,
+      );
+
+      const { mediaItem, queueEntry } =
+        await this.repository.createMediaAndEnqueue({
+          roomId: params.roomId,
+          userId: params.user.id,
+          kind: "video",
+          source: "link",
+          sourceUrl: params.safeUrl.href,
+          title: params.title,
+          filePath: outputFilename,
+          mimeType: "video/webm",
+          sizeBytes: outStat.size,
+          durationMs,
+          expiresAt,
+        });
+
+      params.releaseSlot();
+
+      this.emitMediaStatus({
+        jobId: params.jobId,
+        roomId: params.roomId,
+        submittedByUserId: params.user.id,
+        status: "ready",
+        stage: "enqueued",
+        title: params.title,
+        mediaItemId: mediaItem.id,
+        queueEntryId: queueEntry.id,
+      });
+
+      this.events.emit("media:enqueued", {
+        roomId: params.roomId,
+        queueEntryId: queueEntry.id,
+      });
+    } catch (err) {
+      this.logger?.warn(
+        { err, jobId: params.jobId, roomId: params.roomId },
+        "Link media processing job failed",
+      );
+      if (outputFullPath) {
+        await safeUnlink(outputFullPath).catch(() => undefined);
+      }
+      this.emitMediaStatus({
+        jobId: params.jobId,
+        roomId: params.roomId,
+        submittedByUserId: params.user.id,
+        status: "failed",
+        title: params.title,
+        errorMessage: sanitizePublicErrorMessage(err),
+      });
+    } finally {
+      params.releaseSlot();
+      if (jobTmpDir) {
+        await rm(jobTmpDir, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+      }
+    }
+  }
+
+  async getRoomHistory(input: {
+    roomId: string;
+    userId: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<RoomHistoryResponse> {
+    await this.assertRoomAccess(input.roomId, input.userId);
+
+    const cursorDate = input.cursor ? new Date(input.cursor) : undefined;
+    const { rows, hasMore } = await this.repository.getRoomHistory({
+      roomId: input.roomId,
+      limit: input.limit,
+      cursor: cursorDate,
+      now: this.now(),
+    });
+
+    const items = rows.map((row) =>
+      toQueueEntryDto(row.queueEntry, row.media, row.sender),
+    );
+    const lastRow = rows[rows.length - 1];
+    const nextCursor =
+      hasMore && lastRow ? lastRow.queueEntry.createdAt.toISOString() : null;
+
+    return roomHistoryResponseSchema.parse({
+      roomId: input.roomId,
+      items,
+      nextCursor,
+    });
+  }
+
+  async resolveMediaForStreaming(input: {
+    mediaId: string;
+    userId: string;
+  }): Promise<StreamableMediaAsset> {
+    const record = await this.repository.getMediaItemWithSender(input.mediaId);
+    if (
+      !record ||
+      record.media.deletedAt !== null ||
+      record.media.expiresAt.getTime() <= this.now().getTime()
+    ) {
+      throw new MediaHttpError(
+        404,
+        "MEDIA_NOT_FOUND",
+        "Media item not found or expired",
+      );
+    }
+
+    await this.assertRoomAccess(record.media.roomId, input.userId);
+
+    let resolvedPath: string;
+    try {
+      resolvedPath = resolveSafeStoragePath(
+        this.storageDir,
+        record.media.filePath,
+      );
+    } catch (err) {
+      if (err instanceof StoragePathError) {
+        throw new MediaHttpError(
+          404,
+          "MEDIA_NOT_FOUND",
+          "Media asset is unavailable",
+        );
+      }
+      throw err;
+    }
+
+    let fileStat;
+    try {
+      fileStat = await stat(resolvedPath);
+    } catch {
+      throw new MediaHttpError(
+        404,
+        "MEDIA_NOT_FOUND",
+        "Media file is unavailable",
+      );
+    }
+
+    if (!fileStat.isFile()) {
+      throw new MediaHttpError(
+        404,
+        "MEDIA_NOT_FOUND",
+        "Media file is unavailable",
+      );
+    }
+
+    return {
+      filePath: resolvedPath,
+      mimeType: record.media.mimeType,
+      sizeBytes: fileStat.size,
+    };
+  }
+}

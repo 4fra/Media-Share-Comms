@@ -1,0 +1,513 @@
+import {
+  apiErrorSchema,
+  authResponseSchema,
+  banUserRequestSchema,
+  changeServerPasswordRequestSchema,
+  changeServerPasswordResponseSchema,
+  createRoomRequestSchema,
+  createRoomResponseSchema,
+  enqueueImageMediaRequestSchema,
+  enqueueJobResponseSchema,
+  enqueueMediaResponseSchema,
+  enqueueVideoLinkRequestSchema,
+  enqueueVideoMediaRequestSchema,
+  joinRoomRequestSchema,
+  joinRoomResponseSchema,
+  kickUserRequestSchema,
+  linkPreviewRequestSchema,
+  linkPreviewResponseSchema,
+  listRoomsResponseSchema,
+  loginRequestSchema,
+  logoutResponseSchema,
+  meResponseSchema,
+  moderationActionResponseSchema,
+  registerRequestSchema,
+  roomHistoryResponseSchema,
+  skipClipRequestSchema,
+  updateRoomSettingsRequestSchema,
+  updateRoomSettingsResponseSchema,
+  uploadMediaResponseSchema,
+} from "@media-share/shared";
+import type {
+  AuthResponse,
+  BanUserRequest,
+  ChangeServerPasswordRequest,
+  ChangeServerPasswordResponse,
+  CreateRoomRequest,
+  CreateRoomResponse,
+  EnqueueImageMediaRequest,
+  EnqueueMediaResponse,
+  EnqueueVideoLinkRequest,
+  EnqueueVideoMediaRequest,
+  JoinRoomRequest,
+  JoinRoomResponse,
+  KickUserRequest,
+  LinkPreviewRequest,
+  LinkPreviewResponse,
+  ListRoomsResponse,
+  LoginRequest,
+  LogoutResponse,
+  MediaItemSummary,
+  MediaJobStatus,
+  MeResponse,
+  ModerationActionResponse,
+  QueueEntry,
+  RegisterRequest,
+  RoomHistoryResponse,
+  SkipClipRequest,
+  UpdateRoomSettingsRequest,
+  UpdateRoomSettingsResponse,
+  UploadMediaResponse,
+} from "@media-share/shared";
+import { normalizeServerBaseUrl } from "./storage";
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export type EnqueueLinkResult =
+  | { kind: "job"; job: MediaJobStatus }
+  | { kind: "enqueued"; mediaItem: MediaItemSummary; queueEntry: QueueEntry };
+
+export interface UploadLocalMediaParams {
+  file: File;
+  roomId: string;
+  title?: string;
+  startSec?: number;
+  endSec?: number;
+  displaySec?: number;
+}
+
+interface ParseableSchema<T> {
+  safeParse(data: unknown): { success: true; data: T } | { success: false };
+}
+
+function buildApiUrl(baseUrl: string, path: string): string {
+  const normalized = normalizeServerBaseUrl(baseUrl);
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  return `${normalized}${cleanPath}`;
+}
+
+async function parseErrorResponse(response: Response): Promise<ApiClientError> {
+  try {
+    const raw: unknown = await response.json();
+    const parsed = apiErrorSchema.safeParse(raw);
+    if (parsed.success) {
+      return new ApiClientError(
+        response.status,
+        parsed.data.error.code,
+        parsed.data.error.message,
+        parsed.data.error.details,
+      );
+    }
+  } catch {
+    // Response body is not JSON; fall back to HTTP status text.
+  }
+
+  return new ApiClientError(
+    response.status,
+    `HTTP_${response.status}`,
+    response.statusText || `Błąd serwera (HTTP ${response.status})`,
+  );
+}
+
+async function requestJson<T>(
+  baseUrl: string,
+  path: string,
+  options: {
+    method: "GET" | "POST" | "PUT" | "PATCH";
+    token?: string;
+    body?: unknown;
+    schema: ParseableSchema<T>;
+  },
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildApiUrl(baseUrl, path), {
+      method: options.method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new ApiClientError(
+      0,
+      "NETWORK_ERROR",
+      "Nie udało się połączyć z serwerem. Sprawdź adres URL i połączenie sieciowe.",
+    );
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  const raw: unknown = await response.json();
+  const parsed = options.schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiClientError(
+      response.status,
+      "INVALID_RESPONSE",
+      "Serwer zwrócił nieoczekiwany format odpowiedzi.",
+    );
+  }
+  return parsed.data;
+}
+
+export const apiClient = {
+  async register(baseUrl: string, body: RegisterRequest): Promise<AuthResponse> {
+    const validated = registerRequestSchema.parse(body);
+    return requestJson(baseUrl, "/api/auth/register", {
+      method: "POST",
+      body: validated,
+      schema: authResponseSchema,
+    });
+  },
+
+  async login(baseUrl: string, body: LoginRequest): Promise<AuthResponse> {
+    const validated = loginRequestSchema.parse(body);
+    return requestJson(baseUrl, "/api/auth/login", {
+      method: "POST",
+      body: validated,
+      schema: authResponseSchema,
+    });
+  },
+
+  async logout(baseUrl: string, token: string): Promise<LogoutResponse> {
+    return requestJson(baseUrl, "/api/auth/logout", {
+      method: "POST",
+      token,
+      body: {},
+      schema: logoutResponseSchema,
+    });
+  },
+
+  async getMe(baseUrl: string, token: string): Promise<MeResponse> {
+    return requestJson(baseUrl, "/api/auth/me", {
+      method: "GET",
+      token,
+      schema: meResponseSchema,
+    });
+  },
+
+  async changeServerPassword(
+    baseUrl: string,
+    token: string,
+    body: ChangeServerPasswordRequest,
+  ): Promise<ChangeServerPasswordResponse> {
+    const validated = changeServerPasswordRequestSchema.parse(body);
+    return requestJson(baseUrl, "/api/admin/server-password", {
+      method: "PUT",
+      token,
+      body: validated,
+      schema: changeServerPasswordResponseSchema,
+    });
+  },
+
+  async listRooms(baseUrl: string, token: string): Promise<ListRoomsResponse> {
+    return requestJson(baseUrl, "/api/rooms", {
+      method: "GET",
+      token,
+      schema: listRoomsResponseSchema,
+    });
+  },
+
+  async createRoom(
+    baseUrl: string,
+    token: string,
+    body: CreateRoomRequest,
+  ): Promise<CreateRoomResponse> {
+    const validated = createRoomRequestSchema.parse(body);
+    return requestJson(baseUrl, "/api/rooms", {
+      method: "POST",
+      token,
+      body: validated,
+      schema: createRoomResponseSchema,
+    });
+  },
+
+  async joinRoom(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    body: JoinRoomRequest = {},
+  ): Promise<JoinRoomResponse> {
+    const validated = joinRoomRequestSchema.parse(body);
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/join`,
+      {
+        method: "POST",
+        token,
+        body: validated,
+        schema: joinRoomResponseSchema,
+      },
+    );
+  },
+
+  async updateRoomSettings(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    body: UpdateRoomSettingsRequest,
+  ): Promise<UpdateRoomSettingsResponse> {
+    const validated = updateRoomSettingsRequestSchema.parse(body);
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/settings`,
+      {
+        method: "PATCH",
+        token,
+        body: validated,
+        schema: updateRoomSettingsResponseSchema,
+      },
+    );
+  },
+
+  async modSkip(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    body: SkipClipRequest = {},
+  ): Promise<ModerationActionResponse> {
+    const validated = skipClipRequestSchema.parse(body);
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/moderation/skip`,
+      {
+        method: "POST",
+        token,
+        body: validated,
+        schema: moderationActionResponseSchema,
+      },
+    );
+  },
+
+  async modClearQueue(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+  ): Promise<ModerationActionResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/moderation/clear-queue`,
+      {
+        method: "POST",
+        token,
+        body: {},
+        schema: moderationActionResponseSchema,
+      },
+    );
+  },
+
+  async modKick(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    body: KickUserRequest,
+  ): Promise<ModerationActionResponse> {
+    const validated = kickUserRequestSchema.parse(body);
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/moderation/kick`,
+      {
+        method: "POST",
+        token,
+        body: validated,
+        schema: moderationActionResponseSchema,
+      },
+    );
+  },
+
+  async modBan(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    body: BanUserRequest,
+  ): Promise<ModerationActionResponse> {
+    const validated = banUserRequestSchema.parse(body);
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/moderation/ban`,
+      {
+        method: "POST",
+        token,
+        body: validated,
+        schema: moderationActionResponseSchema,
+      },
+    );
+  },
+
+  async uploadMedia(
+    baseUrl: string,
+    token: string,
+    params: UploadLocalMediaParams,
+  ): Promise<UploadMediaResponse> {
+    const formData = new FormData();
+    // Append metadata fields before the binary file so streaming multipart
+    // servers always receive them ahead of the file payload.
+    formData.append("roomId", params.roomId);
+    if (params.title && params.title.trim().length > 0) {
+      formData.append("title", params.title.trim());
+    }
+    if (params.startSec !== undefined && params.endSec !== undefined) {
+      formData.append("startSec", String(params.startSec));
+      formData.append("endSec", String(params.endSec));
+    }
+    if (params.displaySec !== undefined) {
+      formData.append("displaySec", String(params.displaySec));
+    }
+    formData.append("file", params.file, params.file.name);
+
+    let response: Response;
+    try {
+      response = await fetch(buildApiUrl(baseUrl, "/api/media/upload"), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+        },
+        body: formData,
+      });
+    } catch {
+      throw new ApiClientError(
+        0,
+        "NETWORK_ERROR",
+        "Błąd połączenia podczas wysyłania pliku.",
+      );
+    }
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    const raw: unknown = await response.json();
+    const parsed = uploadMediaResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiClientError(
+        response.status,
+        "INVALID_RESPONSE",
+        "Nieprawidłowa odpowiedź serwera po wysłaniu pliku.",
+      );
+    }
+    return parsed.data;
+  },
+
+  async previewLink(
+    baseUrl: string,
+    token: string,
+    body: LinkPreviewRequest,
+  ): Promise<LinkPreviewResponse> {
+    const validated = linkPreviewRequestSchema.parse(body);
+    return requestJson(baseUrl, "/api/media/preview-link", {
+      method: "POST",
+      token,
+      body: validated,
+      schema: linkPreviewResponseSchema,
+    });
+  },
+
+  async enqueueLink(
+    baseUrl: string,
+    token: string,
+    body: EnqueueVideoLinkRequest,
+  ): Promise<EnqueueLinkResult> {
+    const validated = enqueueVideoLinkRequestSchema.parse(body);
+    let response: Response;
+    try {
+      response = await fetch(buildApiUrl(baseUrl, "/api/media/enqueue"), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(validated),
+      });
+    } catch {
+      throw new ApiClientError(
+        0,
+        "NETWORK_ERROR",
+        "Nie udało się dodać linku do kolejki (błąd sieci).",
+      );
+    }
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    const raw: unknown = await response.json();
+    const jobParsed = enqueueJobResponseSchema.safeParse(raw);
+    if (jobParsed.success) {
+      return { kind: "job", job: jobParsed.data.job };
+    }
+
+    const directParsed = enqueueMediaResponseSchema.safeParse(raw);
+    if (directParsed.success) {
+      return {
+        kind: "enqueued",
+        mediaItem: directParsed.data.mediaItem,
+        queueEntry: directParsed.data.queueEntry,
+      };
+    }
+
+    throw new ApiClientError(
+      response.status,
+      "INVALID_RESPONSE",
+      "Nieprawidłowa odpowiedź serwera przy dodawaniu linku.",
+    );
+  },
+
+  async replayHistoryMedia(
+    baseUrl: string,
+    token: string,
+    body: EnqueueVideoMediaRequest | EnqueueImageMediaRequest,
+  ): Promise<EnqueueMediaResponse> {
+    const validated =
+      "displaySec" in body
+        ? enqueueImageMediaRequestSchema.parse(body)
+        : enqueueVideoMediaRequestSchema.parse(body);
+
+    return requestJson(baseUrl, "/api/media/enqueue", {
+      method: "POST",
+      token,
+      body: validated,
+      schema: enqueueMediaResponseSchema,
+    });
+  },
+
+  async getRoomHistory(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    limit: number = 25,
+  ): Promise<RoomHistoryResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/history?limit=${encodeURIComponent(String(limit))}`,
+      {
+        method: "GET",
+        token,
+        schema: roomHistoryResponseSchema,
+      },
+    );
+  },
+};

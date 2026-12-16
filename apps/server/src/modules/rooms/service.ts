@@ -1,0 +1,473 @@
+import type {
+  BanUserRequest,
+  CreateRoomRequest,
+  CreateRoomResponse,
+  JoinRoomRequest,
+  JoinRoomResponse,
+  KickUserRequest,
+  ListRoomsResponse,
+  ModerationActionResponse,
+  PresenceStatus,
+  RoomMember,
+  RoomSummary,
+  SkipClipRequest,
+  UpdateRoomSettingsRequest,
+  UpdateRoomSettingsResponse,
+  UserPublic,
+} from "@media-share/shared";
+import {
+  hashPassword,
+  isUniqueViolationError,
+  verifyPassword,
+} from "../auth/crypto.js";
+import type { WsHubCoordinator } from "../ws/coordinator.js";
+import {
+  canModerateRoom,
+  canTargetForModeration,
+  clampRoomMaxClipSec,
+  generateCandidateSlug,
+  slugifyRoomName,
+} from "./permissions.js";
+import type {
+  RoomMemberWithUserRecord,
+  RoomRecord,
+  RoomsRepository,
+} from "./repository.js";
+
+const MAX_SLUG_ATTEMPTS = 8;
+
+const PRESENCE_SORT_ORDER: Record<PresenceStatus, number> = {
+  online: 0,
+  afk: 1,
+  offline: 2,
+};
+
+export class RoomsServiceError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.name = "RoomsServiceError";
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export interface RoomsServiceDeps {
+  repo: RoomsRepository;
+  getCoordinator: () => WsHubCoordinator | null;
+  now?: () => number;
+}
+
+export interface RoomsService {
+  listRooms(): Promise<ListRoomsResponse>;
+  createRoom(
+    actor: UserPublic,
+    input: CreateRoomRequest,
+  ): Promise<CreateRoomResponse>;
+  joinRoom(
+    actor: UserPublic,
+    roomId: string,
+    input: JoinRoomRequest,
+  ): Promise<JoinRoomResponse>;
+  updateRoomSettings(
+    actor: UserPublic,
+    roomId: string,
+    input: UpdateRoomSettingsRequest,
+  ): Promise<UpdateRoomSettingsResponse>;
+  skipClip(
+    actor: UserPublic,
+    roomId: string,
+    input: SkipClipRequest,
+  ): Promise<ModerationActionResponse>;
+  clearQueue(
+    actor: UserPublic,
+    roomId: string,
+  ): Promise<ModerationActionResponse>;
+  kickUser(
+    actor: UserPublic,
+    roomId: string,
+    input: KickUserRequest,
+  ): Promise<ModerationActionResponse>;
+  banUser(
+    actor: UserPublic,
+    roomId: string,
+    input: BanUserRequest,
+  ): Promise<ModerationActionResponse>;
+}
+
+export function toRoomSummary(
+  room: RoomRecord,
+  memberCount: number,
+): RoomSummary {
+  return {
+    id: room.id,
+    slug: room.slug,
+    name: room.name,
+    isDefault: room.isDefault,
+    hasPassword: room.passwordHash !== null,
+    ownerId: room.ownerId,
+    maxClipSec: clampRoomMaxClipSec(room.maxClipSec),
+    memberCount,
+    createdAt: room.createdAt.toISOString(),
+  };
+}
+
+export function toRoomMembers(
+  rows: RoomMemberWithUserRecord[],
+  ownerId: string | null,
+  getPresence: (userId: string) => PresenceStatus,
+): RoomMember[] {
+  return rows
+    .map((member): RoomMember => ({
+      userId: member.userId,
+      username: member.username,
+      role: member.role,
+      status: getPresence(member.userId),
+      isRoomOwner: ownerId !== null && ownerId === member.userId,
+      joinedAt: member.joinedAt.toISOString(),
+    }))
+    .sort((a, b) => {
+      const statusDiff =
+        PRESENCE_SORT_ORDER[a.status] - PRESENCE_SORT_ORDER[b.status];
+      if (statusDiff !== 0) {
+        return statusDiff;
+      }
+      return a.username.localeCompare(b.username);
+    });
+}
+
+export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
+  const { repo, getCoordinator } = deps;
+  const getNowMs = deps.now ?? (() => Date.now());
+
+  function getOnlineCount(roomId: string): number {
+    return getCoordinator()?.getRoomOnlineCount(roomId) ?? 0;
+  }
+
+  function getPresence(userId: string): PresenceStatus {
+    return getCoordinator()?.getUserPresence(userId) ?? "offline";
+  }
+
+  async function requireRoom(roomId: string): Promise<RoomRecord> {
+    const room = await repo.findRoomById(roomId);
+    if (!room) {
+      throw new RoomsServiceError(404, "ROOM_NOT_FOUND", "Room not found");
+    }
+    return room;
+  }
+
+  async function resolveUniqueSlug(name: string): Promise<string> {
+    const baseSlug = slugifyRoomName(name);
+    for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt += 1) {
+      const candidate = generateCandidateSlug(baseSlug, attempt);
+      const existing = await repo.findRoomBySlug(candidate);
+      if (!existing) {
+        return candidate;
+      }
+    }
+    return generateCandidateSlug(baseSlug, MAX_SLUG_ATTEMPTS);
+  }
+
+  return {
+    async listRooms(): Promise<ListRoomsResponse> {
+      const rows = await repo.listRooms();
+      const sorted = [...rows].sort((a, b) => {
+        if (a.isDefault !== b.isDefault) {
+          return a.isDefault ? -1 : 1;
+        }
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      });
+
+      return {
+        rooms: sorted.map((room) =>
+          toRoomSummary(room, getOnlineCount(room.id)),
+        ),
+      };
+    },
+
+    async createRoom(
+      actor: UserPublic,
+      input: CreateRoomRequest,
+    ): Promise<CreateRoomResponse> {
+      const passwordHash =
+        input.password !== undefined
+          ? await hashPassword(input.password)
+          : null;
+      const maxClipSec = clampRoomMaxClipSec(input.maxClipSec);
+      const baseSlug = slugifyRoomName(input.name);
+
+      let slug = await resolveUniqueSlug(input.name);
+      for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt += 1) {
+        try {
+          const created = await repo.createRoom({
+            slug,
+            name: input.name,
+            passwordHash,
+            ownerId: actor.id,
+            maxClipSec,
+          });
+          return {
+            room: toRoomSummary(created, getOnlineCount(created.id)),
+          };
+        } catch (err: unknown) {
+          if (isUniqueViolationError(err) && attempt < MAX_SLUG_ATTEMPTS - 1) {
+            slug = generateCandidateSlug(baseSlug, attempt + 1);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      throw new RoomsServiceError(
+        500,
+        "SLUG_GENERATION_FAILED",
+        "Could not generate a unique room slug",
+      );
+    },
+
+    async joinRoom(
+      actor: UserPublic,
+      roomId: string,
+      input: JoinRoomRequest,
+    ): Promise<JoinRoomResponse> {
+      const room = await requireRoom(roomId);
+
+      const banned = await repo.isUserBanned(room.id, actor.id);
+      if (banned) {
+        throw new RoomsServiceError(
+          403,
+          "ROOM_BANNED",
+          "You are banned from this room",
+        );
+      }
+
+      const isAdminOrOwner = canModerateRoom(actor, room);
+      if (room.passwordHash !== null && !isAdminOrOwner) {
+        if (!input.password) {
+          throw new RoomsServiceError(
+            403,
+            "INVALID_ROOM_PASSWORD",
+            "A valid room password is required to join this room",
+          );
+        }
+
+        const valid = await verifyPassword(room.passwordHash, input.password);
+        if (!valid) {
+          throw new RoomsServiceError(
+            403,
+            "INVALID_ROOM_PASSWORD",
+            "Invalid room password",
+          );
+        }
+      }
+
+      await repo.addRoomMember(room.id, actor.id);
+      const memberRows = await repo.listRoomMembers(room.id);
+
+      return {
+        room: toRoomSummary(room, getOnlineCount(room.id)),
+        members: toRoomMembers(memberRows, room.ownerId, getPresence),
+      };
+    },
+
+    async updateRoomSettings(
+      actor: UserPublic,
+      roomId: string,
+      input: UpdateRoomSettingsRequest,
+    ): Promise<UpdateRoomSettingsResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can update room settings",
+        );
+      }
+
+      let passwordHash: string | null | undefined;
+      if (typeof input.password === "string") {
+        passwordHash = await hashPassword(input.password);
+      } else if (input.password === null) {
+        passwordHash = null;
+      }
+
+      const updated = await repo.updateRoomSettings(room.id, {
+        name: input.name,
+        maxClipSec:
+          input.maxClipSec !== undefined
+            ? clampRoomMaxClipSec(input.maxClipSec)
+            : undefined,
+        passwordHash,
+        updatedAt: new Date(getNowMs()),
+      });
+
+      if (!updated) {
+        throw new RoomsServiceError(404, "ROOM_NOT_FOUND", "Room not found");
+      }
+
+      const coordinator = getCoordinator();
+      if (coordinator) {
+        await coordinator.broadcastRoomState(updated.id);
+      }
+
+      return {
+        room: toRoomSummary(updated, getOnlineCount(updated.id)),
+      };
+    },
+
+    async skipClip(
+      actor: UserPublic,
+      roomId: string,
+      input: SkipClipRequest,
+    ): Promise<ModerationActionResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can skip clips",
+        );
+      }
+
+      const coordinator = getCoordinator();
+      const result = coordinator
+        ? await coordinator.skipClip(
+            room.id,
+            { id: actor.id, username: actor.username },
+            input.queueEntryId,
+          )
+        : await repo.skipQueueEntryFallback(
+            room.id,
+            input.queueEntryId,
+            new Date(getNowMs()),
+          );
+
+      if (!result.found) {
+        throw new RoomsServiceError(
+          404,
+          "QUEUE_ENTRY_NOT_FOUND",
+          "Specified queue entry was not found in this room",
+        );
+      }
+
+      return { ok: true, roomId: room.id };
+    },
+
+    async clearQueue(
+      actor: UserPublic,
+      roomId: string,
+    ): Promise<ModerationActionResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can clear the queue",
+        );
+      }
+
+      const coordinator = getCoordinator();
+      if (coordinator) {
+        await coordinator.clearRoomQueue(room.id, {
+          id: actor.id,
+          username: actor.username,
+        });
+      } else {
+        await repo.clearRoomQueueFallback(room.id, new Date(getNowMs()));
+      }
+
+      return { ok: true, roomId: room.id };
+    },
+
+    async kickUser(
+      actor: UserPublic,
+      roomId: string,
+      input: KickUserRequest,
+    ): Promise<ModerationActionResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can kick users",
+        );
+      }
+
+      const target = await repo.findUserById(input.userId);
+      if (!target) {
+        throw new RoomsServiceError(404, "USER_NOT_FOUND", "Target user not found");
+      }
+
+      const check = canTargetForModeration(actor, target, room);
+      if (!check.allowed) {
+        throw new RoomsServiceError(check.statusCode, check.code, check.message);
+      }
+
+      await repo.removeRoomMember(room.id, target.id);
+
+      const coordinator = getCoordinator();
+      if (coordinator) {
+        await coordinator.ejectUserFromRoom(
+          room.id,
+          target.id,
+          "kicked",
+          input.reason,
+        );
+      }
+
+      return { ok: true, roomId: room.id };
+    },
+
+    async banUser(
+      actor: UserPublic,
+      roomId: string,
+      input: BanUserRequest,
+    ): Promise<ModerationActionResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can ban users",
+        );
+      }
+
+      const target = await repo.findUserById(input.userId);
+      if (!target) {
+        throw new RoomsServiceError(404, "USER_NOT_FOUND", "Target user not found");
+      }
+
+      const check = canTargetForModeration(actor, target, room);
+      if (!check.allowed) {
+        throw new RoomsServiceError(check.statusCode, check.code, check.message);
+      }
+
+      await repo.banUserFromRoom({
+        roomId: room.id,
+        userId: target.id,
+        bannedByUserId: actor.id,
+        reason: input.reason ?? null,
+        now: new Date(getNowMs()),
+      });
+
+      const coordinator = getCoordinator();
+      if (coordinator) {
+        await coordinator.ejectUserFromRoom(
+          room.id,
+          target.id,
+          "banned",
+          input.reason,
+        );
+      }
+
+      return { ok: true, roomId: room.id };
+    },
+  };
+}

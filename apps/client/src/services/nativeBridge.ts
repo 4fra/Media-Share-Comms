@@ -1,4 +1,12 @@
 import type { ActivePresenceStatus, PlaybackPayload } from "@media-share/shared";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import {
+  disable as disableAutostart,
+  enable as enableAutostart,
+  isEnabled as isAutostartEnabled,
+} from "@tauri-apps/plugin-autostart";
 
 export interface OverlayPosition {
   x: number;
@@ -65,42 +73,178 @@ export interface NativeBridge {
 }
 
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
+const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
+const OVERLAY_COMMAND_EVENT = "overlay:command";
+const TRAY_ACTION_EVENT = "tray:action";
+const OVERLAY_WINDOW_LABEL = "overlay";
+const MAIN_WINDOW_LABEL = "main";
+
+function isTauriEnvironment(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function subscribeTauriEvent<T>(
+  eventName: string,
+  targetLabel: string,
+  handler: (payload: T) => void,
+): Unsubscribe {
+  let disposed = false;
+  let unlisten: UnlistenFn | null = null;
+
+  void listen<T>(
+    eventName,
+    (event) => {
+      if (!disposed) {
+        handler(event.payload);
+      }
+    },
+    { target: targetLabel },
+  )
+    .then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => {
+      // Ignore subscription failures if the webview tears down before registration completes.
+    });
+
+  return () => {
+    disposed = true;
+    if (unlisten !== null) {
+      const release = unlisten;
+      unlisten = null;
+      release();
+    }
+  };
+}
+
+function parseOverlayPosition(raw: string | null): OverlayPosition | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) {
+      return null;
+    }
+    const candidate = parsed as Partial<Record<keyof OverlayPosition, unknown>>;
+    if (
+      typeof candidate.x === "number" &&
+      Number.isFinite(candidate.x) &&
+      typeof candidate.y === "number" &&
+      Number.isFinite(candidate.y) &&
+      typeof candidate.width === "number" &&
+      Number.isFinite(candidate.width) &&
+      typeof candidate.height === "number" &&
+      Number.isFinite(candidate.height)
+    ) {
+      return {
+        x: Math.round(candidate.x),
+        y: Math.round(candidate.y),
+        width: Math.max(1, Math.round(candidate.width)),
+        height: Math.max(1, Math.round(candidate.height)),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Stage 1 browser-safe fallback bridge; `tauri-native` replaces internals in
- * Stage 2 with Tauri v2 IPC/events while preserving the exact `NativeBridge`
- * interface and browser fallbacks.
+ * Tauri v2 native IPC/event bridge with full browser-safe fallbacks when
+ * running outside the desktop shell (`vite dev` / Vitest).
  */
 export const nativeBridge: NativeBridge = {
   isTauriRuntime() {
-    return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    return isTauriEnvironment();
   },
+
   async getAutostartEnabled() {
-    return false;
+    if (!isTauriEnvironment()) {
+      return false;
+    }
+    return isAutostartEnabled();
   },
-  async setAutostartEnabled(_enabled) {
-    // Implemented by `tauri-native` in Stage 2.
+
+  async setAutostartEnabled(enabled) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    if (enabled) {
+      await enableAutostart();
+    } else {
+      await disableAutostart();
+    }
   },
+
   async showOverlay(payload) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("show_overlay", { payload });
+      return;
+    }
     await nativeBridge.sendOverlayCommand({ type: "prepare", payload });
   },
+
   async hideOverlay() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("hide_overlay");
+      return;
+    }
     await nativeBridge.sendOverlayCommand({ type: "stop" });
   },
+
   async getOverlayPosition() {
-    return null;
+    if (isTauriEnvironment()) {
+      return invoke<OverlayPosition | null>("get_overlay_position");
+    }
+    if (typeof localStorage === "undefined") {
+      return null;
+    }
+    try {
+      return parseOverlayPosition(localStorage.getItem(OVERLAY_POSITION_STORAGE_KEY));
+    } catch {
+      return null;
+    }
   },
-  async saveOverlayPosition(_pos) {
-    // Implemented by `tauri-native` in Stage 2.
+
+  async saveOverlayPosition(pos) {
+    if (isTauriEnvironment()) {
+      await invoke<OverlayPosition>("save_overlay_position", { pos });
+      return;
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem(OVERLAY_POSITION_STORAGE_KEY, JSON.stringify(pos));
+      } catch {
+        // Ignore storage quota or restricted browser context errors.
+      }
+    }
   },
+
   async sendOverlayCommand(command) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("send_overlay_command", { command });
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(OVERLAY_BROADCAST_CHANNEL);
       channel.postMessage(command);
       channel.close();
     }
   },
+
   onOverlayCommand(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<OverlayCommandEvent>(
+        OVERLAY_COMMAND_EVENT,
+        OVERLAY_WINDOW_LABEL,
+        handler,
+      );
+    }
     if (typeof BroadcastChannel === "undefined") {
       return () => {};
     }
@@ -114,20 +258,43 @@ export const nativeBridge: NativeBridge = {
       channel.close();
     };
   },
-  async setPresenceInTray(_status) {
-    // Implemented by `tauri-native` in Stage 2.
+
+  async setPresenceInTray(status) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("set_presence_in_tray", { status });
   },
-  async setVolumeInTray(_volume, _muted) {
-    // Implemented by `tauri-native` in Stage 2.
+
+  async setVolumeInTray(volume, muted) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("set_volume_in_tray", { volume, muted });
   },
-  onTrayAction(_handler) {
-    // Implemented by `tauri-native` in Stage 2 via Tauri event listener.
-    return () => {};
+
+  onTrayAction(handler) {
+    if (!isTauriEnvironment()) {
+      return () => {};
+    }
+    return subscribeTauriEvent<TrayActionEvent>(
+      TRAY_ACTION_EVENT,
+      MAIN_WINDOW_LABEL,
+      handler,
+    );
   },
+
   async checkForUpdates() {
-    return { available: false };
+    if (!isTauriEnvironment()) {
+      return { available: false };
+    }
+    return invoke<UpdateCheckResult>("check_update");
   },
+
   async installAvailableUpdate() {
-    // Implemented by `tauri-native` in Stage 2.
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("install_update");
   },
 };

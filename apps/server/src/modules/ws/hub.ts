@@ -1,0 +1,1449 @@
+import {
+  MAX_VIDEO_DURATION_SEC,
+  MIN_VIDEO_DURATION_SEC,
+  PREBUFFER_LEAD_MS,
+  clientWsMessageSchema,
+} from "@media-share/shared";
+import type {
+  ActivePresenceStatus,
+  ClientWsMessage,
+  PlaybackPayload,
+  PresenceStatus,
+  QueueEntry,
+  ServerWsMessage,
+  UserPublic,
+  WsServerMediaStatus,
+} from "@media-share/shared";
+import type { ServerEventBus } from "../../types.js";
+import { hashSessionToken, verifyPassword } from "../auth/crypto.js";
+import {
+  canModerateRoom,
+  canTargetForModeration,
+} from "../rooms/permissions.js";
+import { toRoomMembers, toRoomSummary } from "../rooms/service.js";
+import type {
+  ModerationActor,
+  SkipClipResult,
+  WsHubCoordinator,
+} from "./coordinator.js";
+import type { WsQueueEntryRecord, WsRepository } from "./repository.js";
+import { isSemverOlder } from "./semver.js";
+
+const WS_READY_STATE_OPEN = 1;
+const DEFAULT_AUTH_TIMEOUT_MS = 15_000;
+const MIN_DURATION_MS = MIN_VIDEO_DURATION_SEC * 1000;
+const MAX_DURATION_MS = MAX_VIDEO_DURATION_SEC * 1000;
+
+export interface WsSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  on(event: "message", listener: (data: unknown) => void): void;
+  on(event: "close", listener: () => void): void;
+  on(event: "error", listener: (err: Error) => void): void;
+}
+
+export interface WsLoggerLike {
+  error(obj: unknown, msg?: string): void;
+  warn(obj: unknown, msg?: string): void;
+  debug(obj: unknown, msg?: string): void;
+}
+
+export interface WsHubOptions {
+  repo: WsRepository;
+  events: ServerEventBus;
+  latestClientVersion: string;
+  logger?: WsLoggerLike;
+  now?: () => number;
+  authTimeoutMs?: number;
+}
+
+interface ClientConnection {
+  id: number;
+  socket: WsSocketLike;
+  user: UserPublic | null;
+  sessionId: string | null;
+  activeRoomId: string | null;
+  authTimer: ReturnType<typeof setTimeout> | null;
+  closed: boolean;
+  messageChain: Promise<void>;
+}
+
+interface ActiveRoomPlayback {
+  queueEntryId: string;
+  payload: PlaybackPayload;
+  startTimer: ReturnType<typeof setTimeout> | null;
+  endTimer: ReturnType<typeof setTimeout> | null;
+}
+
+function clampDurationMs(rawDurationMs: number): number {
+  const rounded = Math.round(rawDurationMs);
+  return Math.min(MAX_DURATION_MS, Math.max(MIN_DURATION_MS, rounded));
+}
+
+function decodeWsMessageData(data: unknown): string | null {
+  if (typeof data === "string") {
+    return data;
+  }
+  if (Buffer.isBuffer(data)) {
+    return data.toString("utf8");
+  }
+  if (Array.isArray(data)) {
+    const buffers = data.filter((chunk): chunk is Buffer =>
+      Buffer.isBuffer(chunk),
+    );
+    return Buffer.concat(buffers).toString("utf8");
+  }
+  if (data instanceof ArrayBuffer) {
+    return Buffer.from(data).toString("utf8");
+  }
+  if (ArrayBuffer.isView(data)) {
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString(
+      "utf8",
+    );
+  }
+  return null;
+}
+
+function toQueueEntry(record: WsQueueEntryRecord): QueueEntry {
+  return {
+    id: record.id,
+    roomId: record.roomId,
+    mediaItemId: record.mediaItemId,
+    position: record.position,
+    status: record.status,
+    media: {
+      id: record.media.id,
+      roomId: record.media.roomId,
+      kind: record.media.kind,
+      source: record.media.source,
+      title: record.media.title,
+      mimeType: record.media.mimeType,
+      sizeBytes: record.media.sizeBytes,
+      durationMs: clampDurationMs(record.media.durationMs),
+      mediaUrl: `/api/media/${record.media.id}`,
+      sender: record.sender,
+      createdAt: record.media.createdAt.toISOString(),
+      expiresAt: record.media.expiresAt.toISOString(),
+    },
+    createdAt: record.createdAt.toISOString(),
+    startedAt: record.startedAt ? record.startedAt.toISOString() : null,
+    endedAt: record.endedAt ? record.endedAt.toISOString() : null,
+  };
+}
+
+export class WsHub implements WsHubCoordinator {
+  private readonly repo: WsRepository;
+  private readonly events: ServerEventBus;
+  private readonly latestClientVersion: string;
+  private readonly logger: WsLoggerLike | undefined;
+  private readonly now: () => number;
+  private readonly authTimeoutMs: number;
+  private readonly publishedAtIso: string;
+
+  private nextConnId = 1;
+  private shuttingDown = false;
+  private readonly allConnections = new Set<ClientConnection>();
+  private readonly userConnections = new Map<string, Set<ClientConnection>>();
+  private readonly userPresence = new Map<string, ActivePresenceStatus>();
+  private readonly roomConnections = new Map<string, Set<ClientConnection>>();
+  private readonly roomPlayback = new Map<string, ActiveRoomPlayback>();
+  private readonly roomLocks = new Map<string, Promise<void>>();
+
+  private readonly onMediaStatusListener: (event: WsServerMediaStatus) => void;
+  private readonly onMediaEnqueuedListener: (payload: {
+    roomId: string;
+    queueEntryId: string;
+  }) => void;
+  private readonly onMediaDeletedListener: (payload: {
+    mediaItemId: string;
+  }) => void;
+
+  constructor(options: WsHubOptions) {
+    this.repo = options.repo;
+    this.events = options.events;
+    this.latestClientVersion = options.latestClientVersion;
+    this.logger = options.logger;
+    this.now = options.now ?? (() => Date.now());
+    this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+    this.publishedAtIso = new Date(this.now()).toISOString();
+
+    this.onMediaStatusListener = (event) => {
+      this.handleMediaStatus(event);
+    };
+    this.onMediaEnqueuedListener = ({ roomId }) => {
+      void this.handleMediaEnqueued(roomId).catch((err: unknown) => {
+        this.logger?.error({ err, roomId }, "Failed to process media:enqueued");
+      });
+    };
+    this.onMediaDeletedListener = ({ mediaItemId }) => {
+      void this.handleMediaDeleted(mediaItemId).catch((err: unknown) => {
+        this.logger?.error(
+          { err, mediaItemId },
+          "Failed to process media:deleted",
+        );
+      });
+    };
+
+    this.events.on("media:status", this.onMediaStatusListener);
+    this.events.on("media:enqueued", this.onMediaEnqueuedListener);
+    this.events.on("media:deleted", this.onMediaDeletedListener);
+  }
+
+  handleConnection(socket: WsSocketLike): void {
+    if (this.shuttingDown) {
+      socket.close(1001, "Server shutting down");
+      return;
+    }
+
+    const conn: ClientConnection = {
+      id: this.nextConnId++,
+      socket,
+      user: null,
+      sessionId: null,
+      activeRoomId: null,
+      authTimer: null,
+      closed: false,
+      messageChain: Promise.resolve(),
+    };
+
+    this.allConnections.add(conn);
+
+    conn.authTimer = setTimeout(() => {
+      if (!conn.user && !conn.closed) {
+        this.send(conn, {
+          type: "error",
+          code: "AUTH_TIMEOUT",
+          message: "Authentication timeout",
+        });
+        this.closeConnection(conn, 4001, "Authentication timeout");
+      }
+    }, this.authTimeoutMs);
+
+    socket.on("message", (rawData: unknown) => {
+      if (conn.closed) {
+        return;
+      }
+
+      const text = decodeWsMessageData(rawData);
+      if (text === null) {
+        this.send(conn, {
+          type: "error",
+          code: "INVALID_MESSAGE",
+          message: "Unsupported WebSocket frame format",
+        });
+        return;
+      }
+
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(text);
+      } catch {
+        this.send(conn, {
+          type: "error",
+          code: "INVALID_JSON",
+          message: "WebSocket message must be valid JSON",
+        });
+        return;
+      }
+
+      const parsed = clientWsMessageSchema.safeParse(decoded);
+      if (!parsed.success) {
+        this.send(conn, {
+          type: "error",
+          code: "INVALID_MESSAGE",
+          message:
+            parsed.error.issues[0]?.message ?? "Invalid WebSocket message",
+        });
+        return;
+      }
+
+      const message = parsed.data;
+      // Respond to sync:ping immediately without queueing behind DB operations
+      if (message.type === "sync:ping") {
+        this.send(conn, {
+          type: "sync:pong",
+          clientTimeMs: message.clientTimeMs,
+          serverTimeMs: this.now(),
+        });
+        return;
+      }
+
+      conn.messageChain = conn.messageChain
+        .then(() => this.handleClientMessage(conn, message))
+        .catch((err: unknown) => {
+          this.logger?.error(
+            { err, connId: conn.id, msgType: message.type },
+            "Error handling WebSocket message",
+          );
+          if (!conn.closed) {
+            this.send(conn, {
+              type: "error",
+              code: "INTERNAL_ERROR",
+              message: "Internal server error while processing message",
+            });
+          }
+        });
+    });
+
+    socket.on("close", () => {
+      this.cleanupConnection(conn);
+    });
+
+    socket.on("error", (err: Error) => {
+      this.logger?.warn({ err, connId: conn.id }, "WebSocket socket error");
+      this.cleanupConnection(conn);
+    });
+  }
+
+  getRoomOnlineCount(roomId: string): number {
+    const conns = this.roomConnections.get(roomId);
+    if (!conns || conns.size === 0) {
+      return 0;
+    }
+    const uniqueUsers = new Set<string>();
+    for (const conn of conns) {
+      if (conn.user) {
+        uniqueUsers.add(conn.user.id);
+      }
+    }
+    return uniqueUsers.size;
+  }
+
+  getUserPresence(userId: string): PresenceStatus {
+    const conns = this.userConnections.get(userId);
+    if (!conns || conns.size === 0) {
+      return "offline";
+    }
+    return this.userPresence.get(userId) ?? "online";
+  }
+
+  getRoomNowPlaying(roomId: string): PlaybackPayload | null {
+    const active = this.roomPlayback.get(roomId);
+    if (!active) {
+      return null;
+    }
+    return {
+      ...active.payload,
+      serverTimeMs: this.now(),
+    };
+  }
+
+  async skipClip(
+    roomId: string,
+    actor: ModerationActor,
+    queueEntryId?: string,
+  ): Promise<SkipClipResult> {
+    return this.withRoomLock(roomId, async () => {
+      const nowMs = this.now();
+      const active = this.roomPlayback.get(roomId);
+
+      if (active && (!queueEntryId || active.queueEntryId === queueEntryId)) {
+        this.clearRoomPlaybackTimers(active);
+        this.roomPlayback.delete(roomId);
+        await this.repo.markQueueEntrySkipped(
+          active.queueEntryId,
+          roomId,
+          new Date(nowMs),
+        );
+
+        this.broadcastToRoom(roomId, {
+          type: "playback:skip",
+          roomId,
+          queueEntryId: active.queueEntryId,
+          skippedBy: actor,
+          serverTimeMs: nowMs,
+        });
+
+        await this.startNextClipLocked(roomId);
+        return { skipped: true, found: true };
+      }
+
+      if (queueEntryId) {
+        const updated = await this.repo.markQueueEntrySkipped(
+          queueEntryId,
+          roomId,
+          new Date(nowMs),
+        );
+        if (!updated) {
+          return { skipped: false, found: false };
+        }
+
+        this.broadcastToRoom(roomId, {
+          type: "playback:skip",
+          roomId,
+          queueEntryId,
+          skippedBy: actor,
+          serverTimeMs: nowMs,
+        });
+
+        const queue = await this.loadQueueEntries(roomId);
+        this.broadcastToRoom(roomId, {
+          type: "queue:state",
+          roomId,
+          queue,
+          serverTimeMs: this.now(),
+        });
+
+        return { skipped: true, found: true };
+      }
+
+      return { skipped: false, found: true };
+    });
+  }
+
+  async clearRoomQueue(roomId: string, actor: ModerationActor): Promise<void> {
+    await this.withRoomLock(roomId, async () => {
+      const nowMs = this.now();
+      const active = this.roomPlayback.get(roomId);
+      if (active) {
+        this.clearRoomPlaybackTimers(active);
+        this.roomPlayback.delete(roomId);
+      }
+
+      await this.repo.markRoomQueueCleared(roomId, new Date(nowMs));
+
+      this.broadcastToRoom(roomId, {
+        type: "playback:clear",
+        roomId,
+        clearedBy: actor,
+        serverTimeMs: nowMs,
+      });
+
+      this.broadcastToRoom(roomId, {
+        type: "queue:state",
+        roomId,
+        queue: [],
+        serverTimeMs: nowMs,
+      });
+    });
+  }
+
+  async ejectUserFromRoom(
+    roomId: string,
+    userId: string,
+    action: "kicked" | "banned",
+    reason?: string,
+  ): Promise<void> {
+    const conns = this.userConnections.get(userId);
+    if (!conns || conns.size === 0) {
+      return;
+    }
+
+    const targets = [...conns].filter((conn) => conn.activeRoomId === roomId);
+    if (targets.length === 0) {
+      return;
+    }
+
+    const code = action === "banned" ? "ROOM_BANNED" : "ROOM_KICKED";
+    const baseMessage =
+      action === "banned"
+        ? "You have been banned from this room"
+        : "You have been kicked from this room";
+    const message = reason ? `${baseMessage}: ${reason}` : baseMessage;
+    const closeReason =
+      action === "banned" ? "Banned from room" : "Kicked from room";
+
+    for (const conn of targets) {
+      this.detachFromRoom(conn);
+      this.send(conn, {
+        type: "error",
+        code,
+        message,
+      });
+      this.closeConnection(conn, 4003, closeReason);
+    }
+  }
+
+  async broadcastRoomState(roomId: string): Promise<void> {
+    const conns = this.roomConnections.get(roomId);
+    if (!conns || conns.size === 0) {
+      return;
+    }
+
+    const stateMsg = await this.buildRoomStateMessage(roomId);
+    if (!stateMsg) {
+      return;
+    }
+
+    this.broadcastToRoom(roomId, stateMsg);
+  }
+
+  shutdown(): void {
+    if (this.shuttingDown) {
+      return;
+    }
+    this.shuttingDown = true;
+
+    this.events.off("media:status", this.onMediaStatusListener);
+    this.events.off("media:enqueued", this.onMediaEnqueuedListener);
+    this.events.off("media:deleted", this.onMediaDeletedListener);
+
+    for (const active of this.roomPlayback.values()) {
+      this.clearRoomPlaybackTimers(active);
+    }
+    this.roomPlayback.clear();
+
+    for (const conn of [...this.allConnections]) {
+      if (conn.authTimer) {
+        clearTimeout(conn.authTimer);
+        conn.authTimer = null;
+      }
+      conn.closed = true;
+      try {
+        conn.socket.close(1001, "Server shutting down");
+      } catch {
+        // Ignore close errors during shutdown
+      }
+    }
+
+    this.allConnections.clear();
+    this.userConnections.clear();
+    this.userPresence.clear();
+    this.roomConnections.clear();
+    this.roomLocks.clear();
+  }
+
+  private async handleClientMessage(
+    conn: ClientConnection,
+    message: ClientWsMessage,
+  ): Promise<void> {
+    if (conn.closed) {
+      return;
+    }
+
+    if (message.type === "auth") {
+      await this.handleAuth(conn, message.token, message.clientVersion);
+      return;
+    }
+
+    if (!conn.user) {
+      this.send(conn, {
+        type: "error",
+        code: "UNAUTHORIZED",
+        message: "Authenticate first before sending room or moderation events",
+      });
+      return;
+    }
+
+    switch (message.type) {
+      case "room:join":
+        await this.handleRoomJoin(conn, message.roomId, message.password);
+        break;
+      case "room:leave":
+        this.handleRoomLeave(conn, message.roomId);
+        break;
+      case "presence:set":
+        this.handleSetPresence(conn, message.status);
+        break;
+      case "mod:skip":
+        await this.handleModSkip(conn, message.roomId, message.queueEntryId);
+        break;
+      case "mod:clear_queue":
+        await this.handleModClearQueue(conn, message.roomId);
+        break;
+      case "mod:kick":
+        await this.handleModKick(
+          conn,
+          message.roomId,
+          message.targetUserId,
+          message.reason,
+        );
+        break;
+      case "mod:ban":
+        await this.handleModBan(
+          conn,
+          message.roomId,
+          message.targetUserId,
+          message.reason,
+        );
+        break;
+      case "sync:ping":
+        this.send(conn, {
+          type: "sync:pong",
+          clientTimeMs: message.clientTimeMs,
+          serverTimeMs: this.now(),
+        });
+        break;
+    }
+  }
+
+  private async handleAuth(
+    conn: ClientConnection,
+    token: string,
+    clientVersion?: string,
+  ): Promise<void> {
+    const tokenHash = hashSessionToken(token);
+    const session = await this.repo.findSessionWithUser(
+      tokenHash,
+      new Date(this.now()),
+    );
+
+    if (conn.closed) {
+      return;
+    }
+
+    if (!session) {
+      this.send(conn, {
+        type: "error",
+        code: "INVALID_TOKEN",
+        message: "Invalid or expired session token",
+      });
+      this.closeConnection(conn, 4001, "Invalid token");
+      return;
+    }
+
+    const defaultRoom = await this.repo.findDefaultRoom();
+    if (conn.closed) {
+      return;
+    }
+    if (!defaultRoom) {
+      this.send(conn, {
+        type: "error",
+        code: "SERVER_NOT_INITIALIZED",
+        message: "Default room is not initialized",
+      });
+      this.closeConnection(conn, 1011, "Default room missing");
+      return;
+    }
+
+    if (conn.authTimer) {
+      clearTimeout(conn.authTimer);
+      conn.authTimer = null;
+    }
+
+    // If re-authenticating an already authenticated socket, detach previous registration first
+    if (conn.user) {
+      this.detachFromRoom(conn);
+      const prevSet = this.userConnections.get(conn.user.id);
+      prevSet?.delete(conn);
+      if (prevSet && prevSet.size === 0) {
+        this.userConnections.delete(conn.user.id);
+        this.userPresence.delete(conn.user.id);
+      }
+    }
+
+    const user: UserPublic = {
+      id: session.user.id,
+      username: session.user.username,
+      role: session.user.role,
+      createdAt: session.user.createdAt.toISOString(),
+    };
+
+    const existingConns = this.userConnections.get(user.id);
+    const wasOffline = !existingConns || existingConns.size === 0;
+
+    conn.user = user;
+    conn.sessionId = session.sessionId;
+
+    if (existingConns) {
+      existingConns.add(conn);
+    } else {
+      this.userConnections.set(user.id, new Set([conn]));
+    }
+
+    if (wasOffline) {
+      this.userPresence.set(user.id, "online");
+    }
+
+    this.send(conn, {
+      type: "auth:ok",
+      user,
+      defaultRoomId: defaultRoom.id,
+      serverTimeMs: this.now(),
+    });
+
+    if (
+      clientVersion !== undefined &&
+      isSemverOlder(clientVersion, this.latestClientVersion)
+    ) {
+      this.send(conn, {
+        type: "client:update_available",
+        version: this.latestClientVersion,
+        notes: `Client version ${this.latestClientVersion} is available.`,
+        mandatory: false,
+        publishedAt: this.publishedAtIso,
+      });
+    }
+
+    const bannedFromDefault = await this.repo.isUserBanned(
+      defaultRoom.id,
+      user.id,
+    );
+    if (conn.closed) {
+      return;
+    }
+
+    if (!bannedFromDefault) {
+      await this.repo.addRoomMember(defaultRoom.id, user.id);
+      if (conn.closed) {
+        return;
+      }
+      this.attachToRoom(conn, defaultRoom.id);
+
+      const roomState = await this.buildRoomStateMessage(defaultRoom.id);
+      if (roomState && !conn.closed) {
+        this.send(conn, roomState);
+      }
+    }
+
+    this.broadcastPresenceUpdate(
+      {
+        userId: user.id,
+        username: user.username,
+        status: this.getUserPresence(user.id),
+        roomId: conn.activeRoomId,
+        notifyToast: wasOffline,
+      },
+      user.id,
+    );
+  }
+
+  private async handleRoomJoin(
+    conn: ClientConnection,
+    roomId: string,
+    password?: string,
+  ): Promise<void> {
+    const user = conn.user;
+    if (!user) {
+      return;
+    }
+
+    const room = await this.repo.findRoomById(roomId);
+    if (conn.closed) {
+      return;
+    }
+    if (!room) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Room not found",
+      });
+      return;
+    }
+
+    const banned = await this.repo.isUserBanned(room.id, user.id);
+    if (conn.closed) {
+      return;
+    }
+    if (banned) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_BANNED",
+        message: "You are banned from this room",
+      });
+      return;
+    }
+
+    const isAdminOrOwner = canModerateRoom(user, room);
+    if (room.passwordHash !== null && !isAdminOrOwner) {
+      if (password !== undefined) {
+        const valid = await verifyPassword(room.passwordHash, password);
+        if (conn.closed) {
+          return;
+        }
+        if (!valid) {
+          this.send(conn, {
+            type: "error",
+            code: "INVALID_ROOM_PASSWORD",
+            message: "Invalid room password",
+          });
+          return;
+        }
+      } else {
+        const alreadyMember = await this.repo.isRoomMember(room.id, user.id);
+        if (conn.closed) {
+          return;
+        }
+        if (!alreadyMember) {
+          this.send(conn, {
+            type: "error",
+            code: "INVALID_ROOM_PASSWORD",
+            message: "A valid room password is required to join this room",
+          });
+          return;
+        }
+      }
+    }
+
+    await this.repo.addRoomMember(room.id, user.id);
+    if (conn.closed) {
+      return;
+    }
+
+    this.attachToRoom(conn, room.id);
+
+    const roomState = await this.buildRoomStateMessage(room.id);
+    if (roomState && !conn.closed) {
+      this.send(conn, roomState);
+    }
+
+    this.broadcastPresenceUpdate(
+      {
+        userId: user.id,
+        username: user.username,
+        status: this.getUserPresence(user.id),
+        roomId: room.id,
+        notifyToast: false,
+      },
+      user.id,
+    );
+  }
+
+  private handleRoomLeave(conn: ClientConnection, roomId: string): void {
+    const user = conn.user;
+    if (!user || conn.activeRoomId !== roomId) {
+      return;
+    }
+
+    this.detachFromRoom(conn);
+
+    this.broadcastPresenceUpdate(
+      {
+        userId: user.id,
+        username: user.username,
+        status: this.getUserPresence(user.id),
+        roomId: null,
+        notifyToast: false,
+      },
+      user.id,
+    );
+  }
+
+  private handleSetPresence(
+    conn: ClientConnection,
+    status: ActivePresenceStatus,
+  ): void {
+    const user = conn.user;
+    if (!user) {
+      return;
+    }
+
+    this.userPresence.set(user.id, status);
+
+    this.broadcastPresenceUpdate({
+      userId: user.id,
+      username: user.username,
+      status,
+      roomId: conn.activeRoomId,
+      notifyToast: false,
+    });
+  }
+
+  private async handleModSkip(
+    conn: ClientConnection,
+    roomId: string,
+    queueEntryId?: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+
+    const room = await this.repo.findRoomById(roomId);
+    if (!room) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Room not found",
+      });
+      return;
+    }
+
+    if (!canModerateRoom(actor, room)) {
+      this.send(conn, {
+        type: "error",
+        code: "FORBIDDEN",
+        message: "Only the room owner or a server administrator can skip clips",
+      });
+      return;
+    }
+
+    const result = await this.skipClip(
+      room.id,
+      { id: actor.id, username: actor.username },
+      queueEntryId,
+    );
+    if (!result.found) {
+      this.send(conn, {
+        type: "error",
+        code: "QUEUE_ENTRY_NOT_FOUND",
+        message: "Specified queue entry was not found in this room",
+      });
+    }
+  }
+
+  private async handleModClearQueue(
+    conn: ClientConnection,
+    roomId: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+
+    const room = await this.repo.findRoomById(roomId);
+    if (!room) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Room not found",
+      });
+      return;
+    }
+
+    if (!canModerateRoom(actor, room)) {
+      this.send(conn, {
+        type: "error",
+        code: "FORBIDDEN",
+        message:
+          "Only the room owner or a server administrator can clear the queue",
+      });
+      return;
+    }
+
+    await this.clearRoomQueue(room.id, {
+      id: actor.id,
+      username: actor.username,
+    });
+  }
+
+  private async handleModKick(
+    conn: ClientConnection,
+    roomId: string,
+    targetUserId: string,
+    reason?: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+
+    const room = await this.repo.findRoomById(roomId);
+    if (!room) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Room not found",
+      });
+      return;
+    }
+
+    if (!canModerateRoom(actor, room)) {
+      this.send(conn, {
+        type: "error",
+        code: "FORBIDDEN",
+        message: "Only the room owner or a server administrator can kick users",
+      });
+      return;
+    }
+
+    const target = await this.repo.findUserById(targetUserId);
+    if (!target) {
+      this.send(conn, {
+        type: "error",
+        code: "USER_NOT_FOUND",
+        message: "Target user not found",
+      });
+      return;
+    }
+
+    const check = canTargetForModeration(actor, target, room);
+    if (!check.allowed) {
+      this.send(conn, {
+        type: "error",
+        code: check.code,
+        message: check.message,
+      });
+      return;
+    }
+
+    await this.repo.removeRoomMember(room.id, target.id);
+    await this.ejectUserFromRoom(room.id, target.id, "kicked", reason);
+  }
+
+  private async handleModBan(
+    conn: ClientConnection,
+    roomId: string,
+    targetUserId: string,
+    reason?: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+
+    const room = await this.repo.findRoomById(roomId);
+    if (!room) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Room not found",
+      });
+      return;
+    }
+
+    if (!canModerateRoom(actor, room)) {
+      this.send(conn, {
+        type: "error",
+        code: "FORBIDDEN",
+        message: "Only the room owner or a server administrator can ban users",
+      });
+      return;
+    }
+
+    const target = await this.repo.findUserById(targetUserId);
+    if (!target) {
+      this.send(conn, {
+        type: "error",
+        code: "USER_NOT_FOUND",
+        message: "Target user not found",
+      });
+      return;
+    }
+
+    const check = canTargetForModeration(actor, target, room);
+    if (!check.allowed) {
+      this.send(conn, {
+        type: "error",
+        code: check.code,
+        message: check.message,
+      });
+      return;
+    }
+
+    await this.repo.banUserFromRoom({
+      roomId: room.id,
+      userId: target.id,
+      bannedByUserId: actor.id,
+      reason: reason ?? null,
+      now: new Date(this.now()),
+    });
+    await this.ejectUserFromRoom(room.id, target.id, "banned", reason);
+  }
+
+  private handleMediaStatus(event: WsServerMediaStatus): void {
+    const recipients = new Set<ClientConnection>();
+
+    const roomConns = this.roomConnections.get(event.roomId);
+    if (roomConns) {
+      for (const conn of roomConns) {
+        recipients.add(conn);
+      }
+    }
+
+    const submitterConns = this.userConnections.get(event.submittedByUserId);
+    if (submitterConns) {
+      for (const conn of submitterConns) {
+        recipients.add(conn);
+      }
+    }
+
+    const encoded = JSON.stringify(event);
+    for (const conn of recipients) {
+      this.sendRaw(conn, encoded);
+    }
+  }
+
+  private async handleMediaEnqueued(roomId: string): Promise<void> {
+    await this.withRoomLock(roomId, async () => {
+      if (this.shuttingDown) {
+        return;
+      }
+
+      const active = this.roomPlayback.get(roomId);
+      if (active) {
+        const queue = await this.loadQueueEntries(roomId);
+        this.broadcastToRoom(roomId, {
+          type: "queue:state",
+          roomId,
+          queue,
+          serverTimeMs: this.now(),
+        });
+        return;
+      }
+
+      await this.startNextClipLocked(roomId);
+    });
+  }
+
+  private async handleMediaDeleted(mediaItemId: string): Promise<void> {
+    const affectedRoomIds: string[] = [];
+    for (const [roomId, active] of this.roomPlayback.entries()) {
+      if (active.payload.clipId === mediaItemId) {
+        affectedRoomIds.push(roomId);
+      }
+    }
+
+    for (const roomId of affectedRoomIds) {
+      await this.withRoomLock(roomId, async () => {
+        const active = this.roomPlayback.get(roomId);
+        if (!active || active.payload.clipId !== mediaItemId) {
+          return;
+        }
+        this.clearRoomPlaybackTimers(active);
+        this.roomPlayback.delete(roomId);
+        await this.repo.markQueueEntrySkipped(
+          active.queueEntryId,
+          roomId,
+          new Date(this.now()),
+        );
+        await this.startNextClipLocked(roomId);
+      });
+    }
+  }
+
+  private async startNextClipLocked(roomId: string): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
+
+    const queuedRecords = await this.repo.listQueuedEntries(roomId);
+    const nextRecord = queuedRecords[0];
+
+    if (!nextRecord) {
+      this.broadcastToRoom(roomId, {
+        type: "queue:state",
+        roomId,
+        queue: [],
+        serverTimeMs: this.now(),
+      });
+      return;
+    }
+
+    const startedAtMs = this.now();
+    const marked = await this.repo.markQueueEntryPlaying(
+      nextRecord.id,
+      new Date(startedAtMs),
+    );
+    if (!marked) {
+      const refreshedQueue = await this.loadQueueEntries(roomId);
+      this.broadcastToRoom(roomId, {
+        type: "queue:state",
+        roomId,
+        queue: refreshedQueue,
+        serverTimeMs: this.now(),
+      });
+      return;
+    }
+
+    const remainingQueue = queuedRecords.slice(1).map(toQueueEntry);
+    const startAtMs = startedAtMs + PREBUFFER_LEAD_MS;
+    const durationMs = clampDurationMs(nextRecord.media.durationMs);
+
+    const payload: PlaybackPayload = {
+      roomId,
+      queueEntryId: nextRecord.id,
+      clipId: nextRecord.media.id,
+      mediaUrl: `/api/media/${nextRecord.media.id}`,
+      mediaType: nextRecord.media.kind,
+      title: nextRecord.media.title,
+      durationMs,
+      sender: nextRecord.sender,
+      serverTimeMs: startedAtMs,
+      startAtMs,
+    };
+
+    const activeState: ActiveRoomPlayback = {
+      queueEntryId: nextRecord.id,
+      payload,
+      startTimer: null,
+      endTimer: null,
+    };
+
+    activeState.startTimer = setTimeout(() => {
+      const current = this.roomPlayback.get(roomId);
+      if (
+        this.shuttingDown ||
+        !current ||
+        current.queueEntryId !== nextRecord.id
+      ) {
+        return;
+      }
+      current.startTimer = null;
+      const startPayload: PlaybackPayload = {
+        ...current.payload,
+        serverTimeMs: this.now(),
+      };
+      current.payload = startPayload;
+      this.broadcastToRoom(roomId, {
+        type: "playback:start",
+        ...startPayload,
+      });
+    }, PREBUFFER_LEAD_MS);
+
+    activeState.endTimer = setTimeout(() => {
+      void this.finishClipAndAdvance(roomId, nextRecord.id).catch(
+        (err: unknown) => {
+          this.logger?.error(
+            { err, roomId, queueEntryId: nextRecord.id },
+            "Failed to finish clip and advance FIFO queue",
+          );
+        },
+      );
+    }, PREBUFFER_LEAD_MS + durationMs);
+
+    this.roomPlayback.set(roomId, activeState);
+
+    this.broadcastToRoom(roomId, {
+      type: "queue:state",
+      roomId,
+      queue: remainingQueue,
+      serverTimeMs: startedAtMs,
+    });
+
+    this.broadcastToRoom(roomId, {
+      type: "playback:prepare",
+      ...payload,
+    });
+  }
+
+  private async finishClipAndAdvance(
+    roomId: string,
+    queueEntryId: string,
+  ): Promise<void> {
+    await this.withRoomLock(roomId, async () => {
+      if (this.shuttingDown) {
+        return;
+      }
+
+      const active = this.roomPlayback.get(roomId);
+      if (!active || active.queueEntryId !== queueEntryId) {
+        return;
+      }
+
+      this.clearRoomPlaybackTimers(active);
+      this.roomPlayback.delete(roomId);
+
+      await this.repo.markQueueEntryPlayed(
+        queueEntryId,
+        new Date(this.now()),
+      );
+
+      await this.startNextClipLocked(roomId);
+    });
+  }
+
+  private async buildRoomStateMessage(
+    roomId: string,
+  ): Promise<Extract<ServerWsMessage, { type: "room:state" }> | null> {
+    const room = await this.repo.findRoomById(roomId);
+    if (!room) {
+      return null;
+    }
+
+    const [memberRows, queue] = await Promise.all([
+      this.repo.listRoomMembers(room.id),
+      this.loadQueueEntries(room.id),
+    ]);
+
+    return {
+      type: "room:state",
+      room: toRoomSummary(room, this.getRoomOnlineCount(room.id)),
+      members: toRoomMembers(memberRows, room.ownerId, (userId) =>
+        this.getUserPresence(userId),
+      ),
+      queue,
+      nowPlaying: this.getRoomNowPlaying(room.id),
+      serverTimeMs: this.now(),
+    };
+  }
+
+  private async loadQueueEntries(roomId: string): Promise<QueueEntry[]> {
+    const records = await this.repo.listQueuedEntries(roomId);
+    return records.map(toQueueEntry);
+  }
+
+  private attachToRoom(conn: ClientConnection, roomId: string): void {
+    if (conn.activeRoomId === roomId) {
+      return;
+    }
+    this.detachFromRoom(conn);
+    let roomSet = this.roomConnections.get(roomId);
+    if (!roomSet) {
+      roomSet = new Set();
+      this.roomConnections.set(roomId, roomSet);
+    }
+    roomSet.add(conn);
+    conn.activeRoomId = roomId;
+  }
+
+  private detachFromRoom(conn: ClientConnection): void {
+    if (!conn.activeRoomId) {
+      return;
+    }
+    const roomSet = this.roomConnections.get(conn.activeRoomId);
+    if (roomSet) {
+      roomSet.delete(conn);
+      if (roomSet.size === 0) {
+        this.roomConnections.delete(conn.activeRoomId);
+      }
+    }
+    conn.activeRoomId = null;
+  }
+
+  private closeConnection(
+    conn: ClientConnection,
+    code: number,
+    reason: string,
+  ): void {
+    try {
+      conn.socket.close(code, reason);
+    } catch {
+      // Ignore close errors
+    }
+    this.cleanupConnection(conn);
+  }
+
+  private cleanupConnection(conn: ClientConnection): void {
+    if (conn.closed) {
+      return;
+    }
+    conn.closed = true;
+
+    if (conn.authTimer) {
+      clearTimeout(conn.authTimer);
+      conn.authTimer = null;
+    }
+
+    this.allConnections.delete(conn);
+    const previousRoomId = conn.activeRoomId;
+    this.detachFromRoom(conn);
+
+    const user = conn.user;
+    if (!user) {
+      return;
+    }
+
+    const userSet = this.userConnections.get(user.id);
+    if (userSet) {
+      userSet.delete(conn);
+      if (userSet.size === 0) {
+        this.userConnections.delete(user.id);
+        this.userPresence.delete(user.id);
+        if (!this.shuttingDown) {
+          this.broadcastPresenceUpdate(
+            {
+              userId: user.id,
+              username: user.username,
+              status: "offline",
+              roomId: null,
+              notifyToast: false,
+            },
+            user.id,
+          );
+        }
+      } else if (previousRoomId && !this.shuttingDown) {
+        const stillInPrevRoom = [...userSet].some(
+          (other) => other.activeRoomId === previousRoomId,
+        );
+        if (!stillInPrevRoom) {
+          const fallbackRoomId =
+            [...userSet].find((other) => other.activeRoomId !== null)
+              ?.activeRoomId ?? null;
+          this.broadcastPresenceUpdate(
+            {
+              userId: user.id,
+              username: user.username,
+              status: this.getUserPresence(user.id),
+              roomId: fallbackRoomId,
+              notifyToast: false,
+            },
+            user.id,
+          );
+        }
+      }
+    }
+  }
+
+  private clearRoomPlaybackTimers(active: ActiveRoomPlayback): void {
+    if (active.startTimer) {
+      clearTimeout(active.startTimer);
+      active.startTimer = null;
+    }
+    if (active.endTimer) {
+      clearTimeout(active.endTimer);
+      active.endTimer = null;
+    }
+  }
+
+  private broadcastPresenceUpdate(
+    payload: {
+      userId: string;
+      username: string;
+      status: PresenceStatus;
+      roomId: string | null;
+      notifyToast: boolean;
+    },
+    excludeUserId?: string,
+  ): void {
+    const message: ServerWsMessage = {
+      type: "presence:update",
+      userId: payload.userId,
+      username: payload.username,
+      status: payload.status,
+      roomId: payload.roomId,
+      notifyToast: payload.notifyToast,
+      serverTimeMs: this.now(),
+    };
+    const encoded = JSON.stringify(message);
+
+    for (const [userId, conns] of this.userConnections.entries()) {
+      if (excludeUserId !== undefined && userId === excludeUserId) {
+        continue;
+      }
+      for (const conn of conns) {
+        this.sendRaw(conn, encoded);
+      }
+    }
+  }
+
+  private broadcastToRoom(roomId: string, message: ServerWsMessage): void {
+    const conns = this.roomConnections.get(roomId);
+    if (!conns || conns.size === 0) {
+      return;
+    }
+    const encoded = JSON.stringify(message);
+    for (const conn of conns) {
+      this.sendRaw(conn, encoded);
+    }
+  }
+
+  private send(conn: ClientConnection, message: ServerWsMessage): void {
+    this.sendRaw(conn, JSON.stringify(message));
+  }
+
+  private sendRaw(conn: ClientConnection, encoded: string): void {
+    if (conn.closed || conn.socket.readyState !== WS_READY_STATE_OPEN) {
+      return;
+    }
+    try {
+      conn.socket.send(encoded);
+    } catch {
+      this.cleanupConnection(conn);
+    }
+  }
+
+  private async withRoomLock<T>(
+    roomId: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.roomLocks.get(roomId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const nextChain = previous.then(() => gate);
+    this.roomLocks.set(roomId, nextChain);
+
+    await previous;
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.roomLocks.get(roomId) === nextChain) {
+        this.roomLocks.delete(roomId);
+      }
+    }
+  }
+}

@@ -1,0 +1,332 @@
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  ALLOWED_UPLOAD_MIME_TYPES,
+  ALLOWED_VIDEO_MIME_TYPES,
+  DEFAULT_IMAGE_DISPLAY_SEC,
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
+  MAX_IMAGE_DISPLAY_SEC,
+  MAX_QUEUE_PER_USER,
+  MAX_VIDEO_DURATION_SEC,
+  MIN_IMAGE_DISPLAY_SEC,
+  MIN_VIDEO_DURATION_SEC,
+} from "@media-share/shared";
+import type {
+  ActivePresenceStatus,
+  MediaKind,
+  QueueEntry,
+} from "@media-share/shared";
+
+export const CLIENT_VERSION = "0.1.0";
+
+export interface ClampedTrimRange {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  maxAllowedDurationSec: number;
+}
+
+export type LocalFileValidationResult =
+  | {
+      ok: true;
+      mediaKind: MediaKind;
+      resolvedMimeType: (typeof ALLOWED_UPLOAD_MIME_TYPES)[number];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+function roundTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/**
+ * Clamps a video trim selection (`startSec`, `endSec`) so its duration stays
+ * within `[MIN_VIDEO_DURATION_SEC, min(MAX_VIDEO_DURATION_SEC, roomMaxClipSec)]`
+ * and within `[0, sourceDurationSec]` when the source duration is known.
+ */
+export function clampTrimRange(
+  rawStartSec: number,
+  rawEndSec: number,
+  roomMaxClipSec: number,
+  sourceDurationSec?: number | null,
+): ClampedTrimRange {
+  const safeRoomLimit = Number.isFinite(roomMaxClipSec)
+    ? roomMaxClipSec
+    : MAX_VIDEO_DURATION_SEC;
+
+  const maxAllowedDurationSec = Math.max(
+    MIN_VIDEO_DURATION_SEC,
+    Math.min(MAX_VIDEO_DURATION_SEC, Math.floor(safeRoomLimit)),
+  );
+
+  const hasKnownSource =
+    typeof sourceDurationSec === "number" &&
+    Number.isFinite(sourceDurationSec) &&
+    sourceDurationSec > 0;
+
+  const effectiveSourceEnd = hasKnownSource ? roundTenth(sourceDurationSec) : null;
+
+  let startSec = Number.isFinite(rawStartSec) ? Math.max(0, roundTenth(rawStartSec)) : 0;
+  let endSec = Number.isFinite(rawEndSec)
+    ? Math.max(0, roundTenth(rawEndSec))
+    : startSec + maxAllowedDurationSec;
+
+  if (effectiveSourceEnd !== null) {
+    if (effectiveSourceEnd <= MIN_VIDEO_DURATION_SEC) {
+      return {
+        startSec: 0,
+        endSec: effectiveSourceEnd,
+        durationSec: effectiveSourceEnd,
+        maxAllowedDurationSec,
+      };
+    }
+
+    const maxStart = Math.max(0, roundTenth(effectiveSourceEnd - MIN_VIDEO_DURATION_SEC));
+    startSec = Math.min(startSec, maxStart);
+    endSec = Math.min(endSec, effectiveSourceEnd);
+  }
+
+  if (endSec - startSec < MIN_VIDEO_DURATION_SEC) {
+    endSec = roundTenth(startSec + MIN_VIDEO_DURATION_SEC);
+    if (effectiveSourceEnd !== null && endSec > effectiveSourceEnd) {
+      endSec = effectiveSourceEnd;
+      startSec = Math.max(0, roundTenth(endSec - MIN_VIDEO_DURATION_SEC));
+    }
+  }
+
+  if (endSec - startSec > maxAllowedDurationSec) {
+    endSec = roundTenth(startSec + maxAllowedDurationSec);
+  }
+
+  const durationSec = roundTenth(Math.max(0, endSec - startSec));
+  return {
+    startSec,
+    endSec,
+    durationSec,
+    maxAllowedDurationSec,
+  };
+}
+
+/**
+ * Clamps an image/GIF display duration to `[MIN_IMAGE_DISPLAY_SEC, MAX_IMAGE_DISPLAY_SEC]` (3-15s).
+ */
+export function clampImageDisplaySec(rawDisplaySec: number): number {
+  if (!Number.isFinite(rawDisplaySec)) {
+    return DEFAULT_IMAGE_DISPLAY_SEC;
+  }
+  const rounded = Math.round(rawDisplaySec);
+  return Math.max(
+    MIN_IMAGE_DISPLAY_SEC,
+    Math.min(MAX_IMAGE_DISPLAY_SEC, rounded),
+  );
+}
+
+/**
+ * Counts how many active queue slots (`queued` or `playing`) belong to `userId`.
+ */
+export function countUserActiveSlots(
+  queue: readonly QueueEntry[],
+  userId: string,
+): number {
+  let count = 0;
+  for (const entry of queue) {
+    if (
+      entry.media.sender.id === userId &&
+      (entry.status === "queued" || entry.status === "playing")
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Returns true if the user still has free queue slots below `MAX_QUEUE_PER_USER`.
+ */
+export function canUserEnqueueMore(
+  queue: readonly QueueEntry[],
+  userId: string,
+): boolean {
+  return countUserActiveSlots(queue, userId) < MAX_QUEUE_PER_USER;
+}
+
+/**
+ * Returns true when local overlay playback must be suppressed (AFK / DND mode).
+ */
+export function shouldSuppressOverlay(presence: ActivePresenceStatus): boolean {
+  return presence === "afk";
+}
+
+/**
+ * Determines whether an incoming playback event for `eventRoomId` should trigger
+ * the overlay window based on user presence and currently joined room.
+ */
+export function shouldPlayOverlayForEvent(
+  presence: ActivePresenceStatus,
+  activeRoomId: string | null,
+  eventRoomId: string,
+): boolean {
+  if (shouldSuppressOverlay(presence)) {
+    return false;
+  }
+  return activeRoomId !== null && activeRoomId === eventRoomId;
+}
+
+/**
+ * Resolves a media URL from the server into an absolute URL with `?token=`
+ * appended so `<video>` and `<img>` elements in the overlay authenticate cleanly.
+ */
+export function resolveAuthenticatedMediaUrl(
+  serverBaseUrl: string,
+  mediaUrl: string,
+  token: string,
+): string {
+  const trimmedBase = serverBaseUrl.trim().replace(/\/+$/, "");
+  const trimmedMedia = mediaUrl.trim();
+  const isAbsolute = /^https?:\/\//i.test(trimmedMedia);
+
+  const rawCombined = isAbsolute
+    ? trimmedMedia
+    : `${trimmedBase}${trimmedMedia.startsWith("/") ? "" : "/"}${trimmedMedia}`;
+
+  try {
+    const parsed = new URL(rawCombined);
+    if (token.trim().length > 0) {
+      parsed.searchParams.set("token", token.trim());
+    }
+    return parsed.toString();
+  } catch {
+    const separator = rawCombined.includes("?") ? "&" : "?";
+    return token.trim().length > 0
+      ? `${rawCombined}${separator}token=${encodeURIComponent(token.trim())}`
+      : rawCombined;
+  }
+}
+
+const EXTENSION_MIME_FALLBACK: Readonly<
+  Record<string, (typeof ALLOWED_UPLOAD_MIME_TYPES)[number]>
+> = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+function isAllowedUploadMime(
+  mime: string,
+): mime is (typeof ALLOWED_UPLOAD_MIME_TYPES)[number] {
+  return (ALLOWED_UPLOAD_MIME_TYPES as readonly string[]).includes(mime);
+}
+
+function isVideoMime(mime: string): boolean {
+  return (ALLOWED_VIDEO_MIME_TYPES as readonly string[]).includes(mime);
+}
+
+function isImageMime(mime: string): boolean {
+  return (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(mime);
+}
+
+/**
+ * Validates a local file before upload against `MAX_FILE_SIZE_BYTES` (50 MB)
+ * and `ALLOWED_UPLOAD_MIME_TYPES`.
+ */
+export function validateLocalMediaFile(file: {
+  name: string;
+  type: string;
+  size: number;
+}): LocalFileValidationResult {
+  if (file.size <= 0) {
+    return { ok: false, error: "Wybrany plik jest pusty." };
+  }
+
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return {
+      ok: false,
+      error: `Plik przekracza limit ${MAX_FILE_SIZE_MB} MB (${formatBytes(file.size)}).`,
+    };
+  }
+
+  let resolvedMime = file.type.trim().toLowerCase();
+  if (!isAllowedUploadMime(resolvedMime)) {
+    const dotIdx = file.name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+    const fallback = EXTENSION_MIME_FALLBACK[ext];
+    if (fallback) {
+      resolvedMime = fallback;
+    }
+  }
+
+  if (!isAllowedUploadMime(resolvedMime)) {
+    return {
+      ok: false,
+      error:
+        "Nieobsługiwany format pliku. Dozwolone: MP4, WebM, MOV, MKV, JPG, PNG, WebP, GIF.",
+    };
+  }
+
+  if (isVideoMime(resolvedMime)) {
+    return { ok: true, mediaKind: "video", resolvedMimeType: resolvedMime };
+  }
+
+  if (resolvedMime === "image/gif") {
+    return { ok: true, mediaKind: "gif", resolvedMimeType: resolvedMime };
+  }
+
+  if (isImageMime(resolvedMime)) {
+    return { ok: true, mediaKind: "image", resolvedMimeType: resolvedMime };
+  }
+
+  return {
+    ok: false,
+    error: "Nieobsługiwany format pliku.",
+  };
+}
+
+export function formatDurationSec(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const tenths = Math.floor((safe - Math.floor(safe)) * 10);
+  if (mins > 0) {
+    return `${mins}:${secs.toString().padStart(2, "0")}`;
+  }
+  return tenths > 0 ? `${secs}.${tenths}s` : `${secs}s`;
+}
+
+export function formatCountdownMs(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function isMediaExpired(
+  expiresAtIso: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const expMs = Date.parse(expiresAtIso);
+  if (!Number.isFinite(expMs)) {
+    return false;
+  }
+  return expMs <= nowMs;
+}

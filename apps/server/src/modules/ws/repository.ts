@@ -1,0 +1,409 @@
+import { DEFAULT_ROOM_SLUG } from "@media-share/shared";
+import type {
+  MediaKind,
+  MediaSender,
+  MediaSource,
+  QueueEntryStatus,
+} from "@media-share/shared";
+import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
+import type { AppDatabase } from "../../db/index.js";
+import {
+  mediaItems,
+  queueEntries,
+  roomBans,
+  roomMembers,
+  rooms,
+  sessions,
+  users,
+} from "../../db/schema.js";
+import type { SessionWithUserRecord } from "../auth/repository.js";
+import type {
+  RoomMemberWithUserRecord,
+  RoomRecord,
+  TargetUserRecord,
+} from "../rooms/repository.js";
+
+const DELETED_SENDER_FALLBACK: MediaSender = {
+  id: "00000000-0000-4000-8000-000000000000",
+  username: "deleted_user",
+};
+
+export interface WsQueueEntryRecord {
+  id: string;
+  roomId: string;
+  mediaItemId: string;
+  position: number;
+  status: QueueEntryStatus;
+  createdAt: Date;
+  startedAt: Date | null;
+  endedAt: Date | null;
+  media: {
+    id: string;
+    roomId: string;
+    kind: MediaKind;
+    source: MediaSource;
+    title: string;
+    mimeType: string;
+    sizeBytes: number;
+    durationMs: number;
+    createdAt: Date;
+    expiresAt: Date;
+  };
+  sender: MediaSender;
+}
+
+export interface WsRepository {
+  findSessionWithUser(
+    tokenHash: string,
+    now: Date,
+  ): Promise<SessionWithUserRecord | null>;
+  findDefaultRoom(): Promise<RoomRecord | null>;
+  findRoomById(roomId: string): Promise<RoomRecord | null>;
+  isUserBanned(roomId: string, userId: string): Promise<boolean>;
+  isRoomMember(roomId: string, userId: string): Promise<boolean>;
+  addRoomMember(roomId: string, userId: string): Promise<void>;
+  removeRoomMember(roomId: string, userId: string): Promise<void>;
+  banUserFromRoom(params: {
+    roomId: string;
+    userId: string;
+    bannedByUserId: string;
+    reason: string | null;
+    now: Date;
+  }): Promise<void>;
+  listRoomMembers(roomId: string): Promise<RoomMemberWithUserRecord[]>;
+  findUserById(userId: string): Promise<TargetUserRecord | null>;
+  listQueuedEntries(roomId: string): Promise<WsQueueEntryRecord[]>;
+  markQueueEntryPlaying(
+    queueEntryId: string,
+    startedAt: Date,
+  ): Promise<boolean>;
+  markQueueEntryPlayed(queueEntryId: string, endedAt: Date): Promise<void>;
+  markQueueEntrySkipped(
+    queueEntryId: string,
+    roomId: string,
+    endedAt: Date,
+  ): Promise<boolean>;
+  markRoomQueueCleared(roomId: string, endedAt: Date): Promise<void>;
+}
+
+export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
+  return {
+    async findSessionWithUser(
+      tokenHash: string,
+      now: Date,
+    ): Promise<SessionWithUserRecord | null> {
+      const rows = await db
+        .select({
+          sessionId: sessions.id,
+          expiresAt: sessions.expiresAt,
+          userId: users.id,
+          username: users.username,
+          role: users.role,
+          createdAt: users.createdAt,
+        })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
+        .limit(1);
+
+      const row = rows[0];
+      if (!row) {
+        return null;
+      }
+
+      return {
+        sessionId: row.sessionId,
+        expiresAt: row.expiresAt,
+        user: {
+          id: row.userId,
+          username: row.username,
+          role: row.role,
+          createdAt: row.createdAt,
+        },
+      };
+    },
+
+    async findDefaultRoom(): Promise<RoomRecord | null> {
+      const defaultRows = await db
+        .select({
+          id: rooms.id,
+          slug: rooms.slug,
+          name: rooms.name,
+          isDefault: rooms.isDefault,
+          passwordHash: rooms.passwordHash,
+          ownerId: rooms.ownerId,
+          maxClipSec: rooms.maxClipSec,
+          createdAt: rooms.createdAt,
+          updatedAt: rooms.updatedAt,
+        })
+        .from(rooms)
+        .where(eq(rooms.isDefault, true))
+        .limit(1);
+
+      if (defaultRows[0]) {
+        return defaultRows[0];
+      }
+
+      const fallbackRows = await db
+        .select({
+          id: rooms.id,
+          slug: rooms.slug,
+          name: rooms.name,
+          isDefault: rooms.isDefault,
+          passwordHash: rooms.passwordHash,
+          ownerId: rooms.ownerId,
+          maxClipSec: rooms.maxClipSec,
+          createdAt: rooms.createdAt,
+          updatedAt: rooms.updatedAt,
+        })
+        .from(rooms)
+        .where(eq(rooms.slug, DEFAULT_ROOM_SLUG))
+        .limit(1);
+
+      return fallbackRows[0] ?? null;
+    },
+
+    async findRoomById(roomId: string): Promise<RoomRecord | null> {
+      const rows = await db
+        .select({
+          id: rooms.id,
+          slug: rooms.slug,
+          name: rooms.name,
+          isDefault: rooms.isDefault,
+          passwordHash: rooms.passwordHash,
+          ownerId: rooms.ownerId,
+          maxClipSec: rooms.maxClipSec,
+          createdAt: rooms.createdAt,
+          updatedAt: rooms.updatedAt,
+        })
+        .from(rooms)
+        .where(eq(rooms.id, roomId))
+        .limit(1);
+
+      return rows[0] ?? null;
+    },
+
+    async isUserBanned(roomId: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .select({ userId: roomBans.userId })
+        .from(roomBans)
+        .where(and(eq(roomBans.roomId, roomId), eq(roomBans.userId, userId)))
+        .limit(1);
+      return rows.length > 0;
+    },
+
+    async isRoomMember(roomId: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .select({ userId: roomMembers.userId })
+        .from(roomMembers)
+        .where(
+          and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId)),
+        )
+        .limit(1);
+      return rows.length > 0;
+    },
+
+    async addRoomMember(roomId: string, userId: string): Promise<void> {
+      await db
+        .insert(roomMembers)
+        .values({ roomId, userId })
+        .onConflictDoNothing({
+          target: [roomMembers.roomId, roomMembers.userId],
+        });
+    },
+
+    async removeRoomMember(roomId: string, userId: string): Promise<void> {
+      await db
+        .delete(roomMembers)
+        .where(
+          and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId)),
+        );
+    },
+
+    async banUserFromRoom(params: {
+      roomId: string;
+      userId: string;
+      bannedByUserId: string;
+      reason: string | null;
+      now: Date;
+    }): Promise<void> {
+      await db.transaction(async (tx) => {
+        await tx
+          .insert(roomBans)
+          .values({
+            roomId: params.roomId,
+            userId: params.userId,
+            bannedByUserId: params.bannedByUserId,
+            reason: params.reason,
+            createdAt: params.now,
+          })
+          .onConflictDoUpdate({
+            target: [roomBans.roomId, roomBans.userId],
+            set: {
+              bannedByUserId: params.bannedByUserId,
+              reason: params.reason,
+              createdAt: params.now,
+            },
+          });
+
+        await tx
+          .delete(roomMembers)
+          .where(
+            and(
+              eq(roomMembers.roomId, params.roomId),
+              eq(roomMembers.userId, params.userId),
+            ),
+          );
+      });
+    },
+
+    async listRoomMembers(roomId: string): Promise<RoomMemberWithUserRecord[]> {
+      return db
+        .select({
+          userId: users.id,
+          username: users.username,
+          role: users.role,
+          joinedAt: roomMembers.joinedAt,
+        })
+        .from(roomMembers)
+        .innerJoin(users, eq(roomMembers.userId, users.id))
+        .where(eq(roomMembers.roomId, roomId))
+        .orderBy(asc(roomMembers.joinedAt));
+    },
+
+    async findUserById(userId: string): Promise<TargetUserRecord | null> {
+      const rows = await db
+        .select({
+          id: users.id,
+          username: users.username,
+          role: users.role,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async listQueuedEntries(roomId: string): Promise<WsQueueEntryRecord[]> {
+      const rows = await db
+        .select({
+          id: queueEntries.id,
+          roomId: queueEntries.roomId,
+          mediaItemId: queueEntries.mediaItemId,
+          position: queueEntries.position,
+          status: queueEntries.status,
+          createdAt: queueEntries.createdAt,
+          startedAt: queueEntries.startedAt,
+          endedAt: queueEntries.endedAt,
+          mediaId: mediaItems.id,
+          mediaRoomId: mediaItems.roomId,
+          mediaKind: mediaItems.kind,
+          mediaSource: mediaItems.source,
+          mediaTitle: mediaItems.title,
+          mediaMimeType: mediaItems.mimeType,
+          mediaSizeBytes: mediaItems.sizeBytes,
+          mediaDurationMs: mediaItems.durationMs,
+          mediaCreatedAt: mediaItems.createdAt,
+          mediaExpiresAt: mediaItems.expiresAt,
+          senderId: users.id,
+          senderUsername: users.username,
+        })
+        .from(queueEntries)
+        .innerJoin(mediaItems, eq(queueEntries.mediaItemId, mediaItems.id))
+        .leftJoin(users, eq(queueEntries.submittedByUserId, users.id))
+        .where(
+          and(
+            eq(queueEntries.roomId, roomId),
+            eq(queueEntries.status, "queued"),
+            isNull(mediaItems.deletedAt),
+          ),
+        )
+        .orderBy(asc(queueEntries.position), asc(queueEntries.createdAt));
+
+      return rows.map((row) => ({
+        id: row.id,
+        roomId: row.roomId,
+        mediaItemId: row.mediaItemId,
+        position: row.position,
+        status: row.status,
+        createdAt: row.createdAt,
+        startedAt: row.startedAt,
+        endedAt: row.endedAt,
+        media: {
+          id: row.mediaId,
+          roomId: row.mediaRoomId,
+          kind: row.mediaKind,
+          source: row.mediaSource,
+          title: row.mediaTitle,
+          mimeType: row.mediaMimeType,
+          sizeBytes: row.mediaSizeBytes,
+          durationMs: row.mediaDurationMs,
+          createdAt: row.mediaCreatedAt,
+          expiresAt: row.mediaExpiresAt,
+        },
+        sender:
+          row.senderId && row.senderUsername
+            ? { id: row.senderId, username: row.senderUsername }
+            : DELETED_SENDER_FALLBACK,
+      }));
+    },
+
+    async markQueueEntryPlaying(
+      queueEntryId: string,
+      startedAt: Date,
+    ): Promise<boolean> {
+      const updated = await db
+        .update(queueEntries)
+        .set({ status: "playing", startedAt })
+        .where(
+          and(
+            eq(queueEntries.id, queueEntryId),
+            eq(queueEntries.status, "queued"),
+          ),
+        )
+        .returning({ id: queueEntries.id });
+      return updated.length > 0;
+    },
+
+    async markQueueEntryPlayed(
+      queueEntryId: string,
+      endedAt: Date,
+    ): Promise<void> {
+      await db
+        .update(queueEntries)
+        .set({ status: "played", endedAt })
+        .where(eq(queueEntries.id, queueEntryId));
+    },
+
+    async markQueueEntrySkipped(
+      queueEntryId: string,
+      roomId: string,
+      endedAt: Date,
+    ): Promise<boolean> {
+      const updated = await db
+        .update(queueEntries)
+        .set({ status: "skipped", endedAt })
+        .where(
+          and(
+            eq(queueEntries.id, queueEntryId),
+            eq(queueEntries.roomId, roomId),
+            inArray(queueEntries.status, ["playing", "queued"]),
+          ),
+        )
+        .returning({ id: queueEntries.id });
+      return updated.length > 0;
+    },
+
+    async markRoomQueueCleared(roomId: string, endedAt: Date): Promise<void> {
+      await db
+        .update(queueEntries)
+        .set({ status: "skipped", endedAt })
+        .where(
+          and(
+            eq(queueEntries.roomId, roomId),
+            inArray(queueEntries.status, ["playing", "queued"]),
+          ),
+        );
+    },
+  };
+}

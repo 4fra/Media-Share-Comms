@@ -1,0 +1,974 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import multipart from "@fastify/multipart";
+import {
+  MAX_FILE_SIZE_BYTES,
+  MAX_QUEUE_PER_USER,
+  MEDIA_MAX_STORAGE_BYTES,
+  MEDIA_RETENTION_HOURS,
+  enqueueJobResponseSchema,
+  enqueueMediaResponseSchema,
+  linkPreviewResponseSchema,
+  roomHistoryResponseSchema,
+  uploadMediaResponseSchema,
+  type WsServerMediaStatus,
+} from "@media-share/shared";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AppEnv } from "../../src/config/env.js";
+import type { AppDatabase } from "../../src/db/index.js";
+import type { MediaItemRow, QueueEntryRow } from "../../src/db/schema.js";
+import {
+  MediaHttpError,
+  ProcessExecutionError,
+  defaultProcessRunner,
+  registerMediaModuleWithDeps,
+  type CreateMediaAndEnqueueInput,
+  type DnsLookupFn,
+  type ExecFileCallOptions,
+  type MediaPipelineService,
+  type MediaProcessRunner,
+  type MediaRepository,
+  type RoomAccessRecord,
+} from "../../src/modules/media/index.js";
+import {
+  ServerEventBus,
+  type AuthenticatedContext,
+  type ServerModuleContext,
+} from "../../src/types.js";
+
+const ROOM_ID = "11111111-1111-4111-8111-111111111111";
+const USER_ID = "22222222-2222-4222-8222-222222222222";
+const OTHER_USER_ID = "33333333-3333-4333-8333-333333333333";
+
+const VALID_MP4_BYTES = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00,
+  0x00, 0x02, 0x00, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31,
+]);
+const VALID_PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
+  0x48, 0x44, 0x52,
+]);
+const VALID_GIF_BYTES = Buffer.from("GIF89a\x01\x00\x01\x00\x80\x00\x00", "latin1");
+const ELF_BINARY_BYTES = Buffer.from([
+  0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+]);
+
+interface RunnerCall {
+  binary: string;
+  args: readonly string[];
+  options: ExecFileCallOptions;
+}
+
+class InMemoryMediaRepository implements MediaRepository {
+  readonly rooms = new Map<string, RoomAccessRecord>();
+  readonly members = new Set<string>();
+  readonly bans = new Set<string>();
+  readonly users = new Map<string, string>();
+  readonly mediaItems = new Map<string, MediaItemRow>();
+  readonly queueEntries: QueueEntryRow[] = [];
+  private nowFn: () => Date;
+
+  constructor(nowFn: () => Date) {
+    this.nowFn = nowFn;
+  }
+
+  addRoom(id: string, maxClipSec: number): void {
+    this.rooms.set(id, { id, maxClipSec });
+  }
+
+  addMember(roomId: string, userId: string, username: string): void {
+    this.members.add(`${roomId}:${userId}`);
+    this.users.set(userId, username);
+  }
+
+  banUser(roomId: string, userId: string): void {
+    this.bans.add(`${roomId}:${userId}`);
+  }
+
+  async getRoomById(roomId: string): Promise<RoomAccessRecord | null> {
+    return this.rooms.get(roomId) ?? null;
+  }
+
+  async isUserBannedFromRoom(roomId: string, userId: string): Promise<boolean> {
+    return this.bans.has(`${roomId}:${userId}`);
+  }
+
+  async isUserMemberOfRoom(roomId: string, userId: string): Promise<boolean> {
+    return this.members.has(`${roomId}:${userId}`);
+  }
+
+  async countActiveQueueEntriesForUser(
+    roomId: string,
+    userId: string,
+  ): Promise<number> {
+    return this.queueEntries.filter(
+      (entry) =>
+        entry.roomId === roomId &&
+        entry.submittedByUserId === userId &&
+        (entry.status === "queued" || entry.status === "playing"),
+    ).length;
+  }
+
+  async createMediaAndEnqueue(
+    input: CreateMediaAndEnqueueInput,
+  ): Promise<{ mediaItem: MediaItemRow; queueEntry: QueueEntryRow }> {
+    const activeCount = await this.countActiveQueueEntriesForUser(
+      input.roomId,
+      input.userId,
+    );
+    if (activeCount >= MAX_QUEUE_PER_USER) {
+      throw new MediaHttpError(
+        429,
+        "QUEUE_LIMIT_REACHED",
+        `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
+      );
+    }
+
+    const createdAt = this.nowFn();
+    const mediaItem: MediaItemRow = {
+      id: randomUUID(),
+      roomId: input.roomId,
+      uploadedByUserId: input.userId,
+      kind: input.kind,
+      source: input.source,
+      sourceUrl: input.sourceUrl,
+      title: input.title,
+      filePath: input.filePath,
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      durationMs: input.durationMs,
+      createdAt,
+      expiresAt: input.expiresAt,
+      deletedAt: null,
+    };
+    this.mediaItems.set(mediaItem.id, mediaItem);
+
+    const maxPos = this.queueEntries
+      .filter((e) => e.roomId === input.roomId)
+      .reduce((acc, e) => Math.max(acc, e.position), 0);
+
+    const queueEntry: QueueEntryRow = {
+      id: randomUUID(),
+      roomId: input.roomId,
+      mediaItemId: mediaItem.id,
+      submittedByUserId: input.userId,
+      position: maxPos + 1,
+      status: "queued",
+      createdAt,
+      startedAt: null,
+      endedAt: null,
+    };
+    this.queueEntries.push(queueEntry);
+
+    return { mediaItem, queueEntry };
+  }
+
+  async enqueueExistingMedia(input: {
+    roomId: string;
+    mediaItemId: string;
+    submittedByUserId: string;
+  }): Promise<{ queueEntry: QueueEntryRow }> {
+    const activeCount = await this.countActiveQueueEntriesForUser(
+      input.roomId,
+      input.submittedByUserId,
+    );
+    if (activeCount >= MAX_QUEUE_PER_USER) {
+      throw new MediaHttpError(
+        429,
+        "QUEUE_LIMIT_REACHED",
+        `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
+      );
+    }
+
+    const maxPos = this.queueEntries
+      .filter((e) => e.roomId === input.roomId)
+      .reduce((acc, e) => Math.max(acc, e.position), 0);
+
+    const queueEntry: QueueEntryRow = {
+      id: randomUUID(),
+      roomId: input.roomId,
+      mediaItemId: input.mediaItemId,
+      submittedByUserId: input.submittedByUserId,
+      position: maxPos + 1,
+      status: "queued",
+      createdAt: this.nowFn(),
+      startedAt: null,
+      endedAt: null,
+    };
+    this.queueEntries.push(queueEntry);
+    return { queueEntry };
+  }
+
+  async getMediaItemWithSender(mediaId: string) {
+    const media = this.mediaItems.get(mediaId);
+    if (!media) {
+      return null;
+    }
+    const uid = media.uploadedByUserId;
+    const username = uid ? this.users.get(uid) : undefined;
+    return {
+      media,
+      sender:
+        uid && username
+          ? { id: uid, username }
+          : {
+              id: "00000000-0000-0000-0000-000000000000",
+              username: "deleted_user",
+            },
+    };
+  }
+
+  async getRoomHistory(input: {
+    roomId: string;
+    limit: number;
+    cursor?: Date;
+    now: Date;
+  }) {
+    const filtered = this.queueEntries
+      .filter((entry) => {
+        if (entry.roomId !== input.roomId) return false;
+        const media = this.mediaItems.get(entry.mediaItemId);
+        if (!media) return false;
+        if (media.deletedAt !== null) return false;
+        if (media.expiresAt.getTime() <= input.now.getTime()) return false;
+        if (
+          input.cursor &&
+          entry.createdAt.getTime() >= input.cursor.getTime()
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const hasMore = filtered.length > input.limit;
+    const page = filtered.slice(0, input.limit);
+
+    return {
+      hasMore,
+      rows: page.map((queueEntry) => {
+        const media = this.mediaItems.get(queueEntry.mediaItemId)!;
+        const uid = queueEntry.submittedByUserId ?? media.uploadedByUserId;
+        const username = uid ? this.users.get(uid) : undefined;
+        return {
+          queueEntry,
+          media,
+          sender:
+            uid && username
+              ? { id: uid, username }
+              : {
+                  id: "00000000-0000-0000-0000-000000000000",
+                  username: "deleted_user",
+                },
+        };
+      }),
+    };
+  }
+}
+
+function buildMultipartPayload(params: {
+  fields: Record<string, string>;
+  file?: { fieldName: string; fileName: string; contentType: string; data: Buffer };
+}): { body: Buffer; contentType: string } {
+  const boundary = `----MediaShareBoundary${randomUUID().replace(/-/g, "")}`;
+  const chunks: Buffer[] = [];
+
+  for (const [name, value] of Object.entries(params.fields)) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        "utf8",
+      ),
+    );
+  }
+
+  if (params.file) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${params.file.fieldName}"; filename="${params.file.fileName}"\r\nContent-Type: ${params.file.contentType}\r\n\r\n`,
+        "utf8",
+      ),
+    );
+    chunks.push(params.file.data);
+    chunks.push(Buffer.from("\r\n", "utf8"));
+  }
+
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+
+  return {
+    body: Buffer.concat(chunks),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
+  let storageDir: string;
+  let app: FastifyInstance;
+  let repository: InMemoryMediaRepository;
+  let events: ServerEventBus;
+  let service: MediaPipelineService;
+  let runnerCalls: RunnerCall[];
+  let activeAuth: AuthenticatedContext | null;
+  let currentNow: Date;
+  let failBinary: string | null;
+  let probeDurationSec: number;
+  let dnsLookupImpl: DnsLookupFn;
+
+  beforeEach(async () => {
+    storageDir = await mkdtemp(path.join(os.tmpdir(), "media-pipeline-test-"));
+    currentNow = new Date("2026-12-16T22:00:00.000Z");
+    failBinary = null;
+    probeDurationSec = 120;
+    runnerCalls = [];
+    dnsLookupImpl = async () => [{ address: "142.250.190.46", family: 4 }];
+
+    repository = new InMemoryMediaRepository(() => {
+      const t = new Date(currentNow.getTime());
+      currentNow = new Date(currentNow.getTime() + 1000);
+      return t;
+    });
+    repository.addRoom(ROOM_ID, 30);
+    repository.addMember(ROOM_ID, USER_ID, "alice");
+
+    activeAuth = {
+      sessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      user: {
+        id: USER_ID,
+        username: "alice",
+        role: "user",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    };
+
+    events = new ServerEventBus();
+
+    const fakeRunner: MediaProcessRunner = {
+      async execFile(binary, args, options) {
+        runnerCalls.push({ binary, args, options });
+
+        if (failBinary === binary) {
+          throw new ProcessExecutionError(
+            binary,
+            `${binary} exited with code 1 at /internal/secret/path`,
+            1,
+            false,
+            "ERROR: /internal/secret/path failed",
+          );
+        }
+
+        if (binary === "yt-dlp" && args.includes("--dump-single-json")) {
+          return {
+            stdout: JSON.stringify({
+              title: "Funny Retro Clip",
+              duration: 185,
+              thumbnail: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            }),
+            stderr: "",
+          };
+        }
+
+        if (binary === "yt-dlp" && args.includes("--download-sections")) {
+          const outIdx = args.indexOf("-o");
+          const template = outIdx >= 0 ? args[outIdx + 1] : undefined;
+          if (!template) {
+            throw new Error("Missing -o template");
+          }
+          const outFile = template.replace("%(ext)s", "mp4");
+          await writeFile(outFile, VALID_MP4_BYTES);
+          return { stdout: "", stderr: "" };
+        }
+
+        if (binary === "ffprobe") {
+          return { stdout: `${probeDurationSec}\n`, stderr: "" };
+        }
+
+        if (binary === "ffmpeg") {
+          const outputPath = args[args.length - 1];
+          if (!outputPath) {
+            throw new Error("Missing ffmpeg output path");
+          }
+          const payload = outputPath.endsWith(".gif")
+            ? VALID_GIF_BYTES
+            : outputPath.endsWith(".webp")
+              ? Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 sanitized", "latin1")
+              : Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz", "utf8");
+          await writeFile(outputPath, payload);
+          return { stdout: "", stderr: "" };
+        }
+
+        throw new Error(`Unexpected binary ${binary}`);
+      },
+    };
+
+    app = Fastify({ logger: false });
+    await app.register(multipart, {
+      limits: {
+        fileSize: MAX_FILE_SIZE_BYTES,
+        files: 1,
+      },
+    });
+
+    const env: AppEnv = {
+      NODE_ENV: "test",
+      HOST: "127.0.0.1",
+      PORT: 3000,
+      LOG_LEVEL: "silent",
+      DATABASE_URL: "postgresql://localhost:5432/test",
+      SERVER_JOIN_PASSWORD: "test-password",
+      ADMIN_USERNAME: undefined,
+      ADMIN_PASSWORD: undefined,
+      SESSION_TTL_DAYS: 30,
+      MEDIA_STORAGE_DIR: storageDir,
+      MEDIA_MAX_STORAGE_BYTES,
+      MEDIA_RETENTION_HOURS,
+      CORS_ORIGIN: ["http://localhost:1420"],
+      CLIENT_LATEST_VERSION: "0.1.0",
+    };
+
+    const ctx: ServerModuleContext = {
+      db: {} as AppDatabase,
+      env,
+      events,
+      auth: {
+        authenticateRequest: async () => activeAuth,
+      },
+    };
+
+    const registered = await registerMediaModuleWithDeps(app, ctx, {
+      repository,
+      runner: fakeRunner,
+      dnsLookup: (host) => dnsLookupImpl(host),
+      scheduleRetention: false,
+      now: () => currentNow,
+    });
+    service = registered.service;
+  });
+
+  afterEach(async () => {
+    await service.waitForBackgroundJobs();
+    await app.close();
+    await rm(storageDir, { recursive: true, force: true });
+  });
+
+  it("enforces authentication (401) across every media endpoint", async () => {
+    activeAuth = null;
+
+    const previewRes = await app.inject({
+      method: "POST",
+      url: "/api/media/preview-link",
+      payload: { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+    });
+    expect(previewRes.statusCode).toBe(401);
+
+    const uploadRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+    });
+    expect(uploadRes.statusCode).toBe(401);
+
+    const enqueueRes = await app.inject({
+      method: "POST",
+      url: "/api/media/enqueue",
+      payload: {
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        startSec: 0,
+        endSec: 15,
+      },
+    });
+    expect(enqueueRes.statusCode).toBe(401);
+
+    const historyRes = await app.inject({
+      method: "GET",
+      url: `/api/rooms/${ROOM_ID}/history`,
+    });
+    expect(historyRes.statusCode).toBe(401);
+
+    const streamRes = await app.inject({
+      method: "GET",
+      url: `/api/media/${randomUUID()}`,
+    });
+    expect(streamRes.statusCode).toBe(401);
+  });
+
+  it("returns SSRF-checked link preview with ?t= timestamp and null previewStreamUrl", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/media/preview-link",
+      payload: {
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s",
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = linkPreviewResponseSchema.parse(res.json());
+    expect(body.provider).toBe("youtube");
+    expect(body.title).toBe("Funny Retro Clip");
+    expect(body.durationSec).toBe(185);
+    expect(body.defaultStartSec).toBe(90);
+    expect(body.defaultEndSec).toBe(150);
+    expect(body.previewStreamUrl).toBeNull();
+
+    expect(runnerCalls).toHaveLength(1);
+    expect(runnerCalls[0]?.binary).toBe("yt-dlp");
+    expect(runnerCalls[0]?.args).toEqual([
+      "--dump-single-json",
+      "--no-playlist",
+      "--no-warnings",
+      "--skip-download",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s",
+    ]);
+  });
+
+  it("blocks http:// and private DNS links before invoking yt-dlp", async () => {
+    const httpRes = await app.inject({
+      method: "POST",
+      url: "/api/media/preview-link",
+      payload: { url: "http://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+    });
+    expect(httpRes.statusCode).toBe(400);
+    expect(runnerCalls).toHaveLength(0);
+
+    dnsLookupImpl = async () => [{ address: "169.254.169.254", family: 4 }];
+    const privateDnsRes = await app.inject({
+      method: "POST",
+      url: "/api/media/preview-link",
+      payload: { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+    });
+    expect(privateDnsRes.statusCode).toBe(400);
+    expect(runnerCalls).toHaveLength(0);
+  });
+
+  it("rejects spoofed .mp4 uploads with ELF bytes (415) and cleans temp files", async () => {
+    const mp = buildMultipartPayload({
+      fields: { roomId: ROOM_ID, title: "Spoofed video" },
+      file: {
+        fieldName: "file",
+        fileName: "innocent.mp4",
+        contentType: "video/mp4",
+        data: ELF_BINARY_BYTES,
+      },
+    });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": mp.contentType },
+      payload: mp.body,
+    });
+
+    expect(res.statusCode).toBe(415);
+    expect(runnerCalls).toHaveLength(0);
+    const tmpLeftovers = await readdir(path.join(storageDir, ".tmp"));
+    expect(tmpLeftovers).toEqual([]);
+  });
+
+  it("enforces MAX_FILE_SIZE_BYTES (50 MB) limit on uploads", async () => {
+    const tempFile = path.join(storageDir, ".tmp", "oversized.tmp");
+    await writeFile(tempFile, VALID_MP4_BYTES);
+
+    await expect(
+      service.processUploadedFile({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        tempFilePath: tempFile,
+        originalFileName: "huge.mp4",
+        sizeBytes: MAX_FILE_SIZE_BYTES + 1,
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 413,
+      code: "FILE_TOO_LARGE",
+    });
+  });
+
+  it("uploads and transcodes MP4 video clamping to room maxClipSec with loudnorm and -map_metadata -1", async () => {
+    const statusEvents: WsServerMediaStatus[] = [];
+    const enqueuedEvents: { roomId: string; queueEntryId: string }[] = [];
+    events.on("media:status", (evt) => statusEvents.push(evt));
+    events.on("media:enqueued", (evt) => enqueuedEvents.push(evt));
+
+    const mp = buildMultipartPayload({
+      fields: {
+        roomId: ROOM_ID,
+        title: "Epic Game Clip",
+        startSec: "5",
+        endSec: "55", // requested 50s, room maxClipSec = 30s
+      },
+      file: {
+        fieldName: "file",
+        fileName: "clip.mp4",
+        contentType: "application/octet-stream", // intentionally spoofed; magic bytes decide
+        data: VALID_MP4_BYTES,
+      },
+    });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": mp.contentType },
+      payload: mp.body,
+    });
+
+    expect(res.statusCode).toBe(201);
+    const body = uploadMediaResponseSchema.parse(res.json());
+    expect(body.mediaItem.kind).toBe("video");
+    expect(body.mediaItem.mimeType).toBe("video/webm");
+    expect(body.mediaItem.durationMs).toBe(30_000);
+    expect(body.queueEntry.status).toBe("queued");
+
+    const ffmpegCall = runnerCalls.find((c) => c.binary === "ffmpeg");
+    expect(ffmpegCall).toBeDefined();
+    expect(ffmpegCall?.args).toContain("-ss");
+    expect(ffmpegCall?.args).toContain("5");
+    expect(ffmpegCall?.args).toContain("-t");
+    expect(ffmpegCall?.args).toContain("30");
+    expect(ffmpegCall?.args).toContain("-af");
+    expect(ffmpegCall?.args).toContain("loudnorm");
+    expect(ffmpegCall?.args).toContain("-map_metadata");
+    expect(ffmpegCall?.args).toContain("-1");
+    expect(ffmpegCall?.args).toContain("webm");
+
+    expect(statusEvents.map((e) => `${e.status}:${e.stage}`)).toEqual([
+      "processing:transcoding",
+      "ready:enqueued",
+    ]);
+    expect(enqueuedEvents).toEqual([
+      { roomId: ROOM_ID, queueEntryId: body.queueEntry.id },
+    ]);
+  });
+
+  it("uploads PNG and GIF validating 3..15s displaySec and stripping EXIF metadata via ffmpeg", async () => {
+    const statusEvents: WsServerMediaStatus[] = [];
+    events.on("media:status", (evt) => statusEvents.push(evt));
+
+    // Reject displaySec < 3
+    const badPng = buildMultipartPayload({
+      fields: { roomId: ROOM_ID, displaySec: "2" },
+      file: {
+        fieldName: "file",
+        fileName: "meme.png",
+        contentType: "image/png",
+        data: VALID_PNG_BYTES,
+      },
+    });
+    const badRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": badPng.contentType },
+      payload: badPng.body,
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    // Valid PNG with displaySec = 8
+    const goodPng = buildMultipartPayload({
+      fields: { roomId: ROOM_ID, displaySec: "8", title: "Clean Meme" },
+      file: {
+        fieldName: "file",
+        fileName: "meme.png",
+        contentType: "image/png",
+        data: VALID_PNG_BYTES,
+      },
+    });
+    const pngRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": goodPng.contentType },
+      payload: goodPng.body,
+    });
+    expect(pngRes.statusCode).toBe(201);
+    const pngBody = uploadMediaResponseSchema.parse(pngRes.json());
+    expect(pngBody.mediaItem.kind).toBe("image");
+    expect(pngBody.mediaItem.mimeType).toBe("image/webp");
+    expect(pngBody.mediaItem.durationMs).toBe(8000);
+
+    // Valid GIF with default displaySec (5s)
+    const goodGif = buildMultipartPayload({
+      fields: { roomId: ROOM_ID, title: "Animated Cat" },
+      file: {
+        fieldName: "file",
+        fileName: "cat.gif",
+        contentType: "image/gif",
+        data: VALID_GIF_BYTES,
+      },
+    });
+    const gifRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": goodGif.contentType },
+      payload: goodGif.body,
+    });
+    expect(gifRes.statusCode).toBe(201);
+    const gifBody = uploadMediaResponseSchema.parse(gifRes.json());
+    expect(gifBody.mediaItem.kind).toBe("gif");
+    expect(gifBody.mediaItem.mimeType).toBe("image/gif");
+    expect(gifBody.mediaItem.durationMs).toBe(5000);
+
+    const ffmpegCalls = runnerCalls.filter((c) => c.binary === "ffmpeg");
+    expect(ffmpegCalls).toHaveLength(2);
+    for (const call of ffmpegCalls) {
+      expect(call.args).toContain("-map_metadata");
+      expect(call.args).toContain("-1");
+    }
+    expect(ffmpegCalls[1]?.args).toContain("gif");
+    expect(statusEvents.map((e) => `${e.status}:${e.stage}`)).toEqual([
+      "processing:sanitizing",
+      "ready:enqueued",
+      "processing:sanitizing",
+      "ready:enqueued",
+    ]);
+  });
+
+  it("enforces MAX_QUEUE_PER_USER (3) active queue limit with HTTP 429", async () => {
+    for (let i = 0; i < MAX_QUEUE_PER_USER; i += 1) {
+      const mp = buildMultipartPayload({
+        fields: { roomId: ROOM_ID, title: `Meme ${i + 1}` },
+        file: {
+          fieldName: "file",
+          fileName: `meme-${i}.png`,
+          contentType: "image/png",
+          data: VALID_PNG_BYTES,
+        },
+      });
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/media/upload",
+        headers: { "content-type": mp.contentType },
+        payload: mp.body,
+      });
+      expect(res.statusCode).toBe(201);
+    }
+
+    const fourthMp = buildMultipartPayload({
+      fields: { roomId: ROOM_ID, title: "Meme 4 (spam)" },
+      file: {
+        fieldName: "file",
+        fileName: "meme-4.png",
+        contentType: "image/png",
+        data: VALID_PNG_BYTES,
+      },
+    });
+    const fourthRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": fourthMp.contentType },
+      payload: fourthMp.body,
+    });
+    expect(fourthRes.statusCode).toBe(429);
+  });
+
+  it("enqueues external links asynchronously (202), emits downloading -> transcoding -> enqueued, and passes exact execFile args", async () => {
+    const statusEvents: WsServerMediaStatus[] = [];
+    const enqueuedEvents: { roomId: string; queueEntryId: string }[] = [];
+    events.on("media:status", (evt) => statusEvents.push(evt));
+    events.on("media:enqueued", (evt) => enqueuedEvents.push(evt));
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/media/enqueue",
+      payload: {
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        startSec: 10,
+        endSec: 55, // requested 45s, clamped to room maxClipSec = 30s
+        title: "Rickroll Clip",
+      },
+    });
+
+    expect(res.statusCode).toBe(202);
+    const jobBody = enqueueJobResponseSchema.parse(res.json());
+    expect(jobBody.job.status).toBe("processing");
+    expect(jobBody.job.stage).toBe("downloading");
+
+    await service.waitForBackgroundJobs();
+
+    const ytdlpCall = runnerCalls.find((c) => c.binary === "yt-dlp");
+    expect(ytdlpCall).toBeDefined();
+    expect(ytdlpCall?.args).toContain("--download-sections");
+    expect(ytdlpCall?.args).toContain("*10-40");
+    expect(ytdlpCall?.args).toContain("--no-playlist");
+    expect(ytdlpCall?.args).toContain("--max-filesize");
+    expect(ytdlpCall?.args).toContain("50M");
+
+    const ffmpegCall = runnerCalls.find((c) => c.binary === "ffmpeg");
+    expect(ffmpegCall).toBeDefined();
+    expect(ffmpegCall?.args).toContain("-af");
+    expect(ffmpegCall?.args).toContain("loudnorm");
+    expect(ffmpegCall?.args).toContain("-map_metadata");
+    expect(ffmpegCall?.args).toContain("-1");
+    expect(ffmpegCall?.args).toContain("-t");
+    expect(ffmpegCall?.args).toContain("30");
+
+    expect(statusEvents.map((e) => `${e.status}:${e.stage}`)).toEqual([
+      "processing:downloading",
+      "processing:transcoding",
+      "ready:enqueued",
+    ]);
+    expect(statusEvents[2]?.mediaItemId).toBeDefined();
+    expect(statusEvents[2]?.queueEntryId).toBeDefined();
+    expect(enqueuedEvents).toHaveLength(1);
+
+    // Temp job folder must be cleaned up
+    const tmpLeftovers = await readdir(path.join(storageDir, ".tmp"));
+    expect(tmpLeftovers).toEqual([]);
+  });
+
+  it("emits failed media:status with sanitized message and cleans up temp files when yt-dlp fails", async () => {
+    failBinary = "yt-dlp";
+    const statusEvents: WsServerMediaStatus[] = [];
+    events.on("media:status", (evt) => statusEvents.push(evt));
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/media/enqueue",
+      payload: {
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        startSec: 0,
+        endSec: 15,
+      },
+    });
+
+    expect(res.statusCode).toBe(202);
+    await service.waitForBackgroundJobs();
+
+    expect(statusEvents.map((e) => e.status)).toEqual(["processing", "failed"]);
+    expect(statusEvents[1]?.errorMessage).toBe(
+      "Failed to fetch media from the provided link",
+    );
+    expect(statusEvents[1]?.errorMessage).not.toContain("/internal/secret");
+
+    const tmpLeftovers = await readdir(path.join(storageDir, ".tmp"));
+    expect(tmpLeftovers).toEqual([]);
+  });
+
+  it("supports replay enqueue, cursor-paginated room history, Range 206 streaming, and 403 room/ban checks", async () => {
+    // Upload 2 items
+    const mp1 = buildMultipartPayload({
+      fields: { roomId: ROOM_ID, title: "First Clip" },
+      file: {
+        fieldName: "file",
+        fileName: "first.mp4",
+        contentType: "video/mp4",
+        data: VALID_MP4_BYTES,
+      },
+    });
+    const up1 = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": mp1.contentType },
+      payload: mp1.body,
+    });
+    const uploaded1 = uploadMediaResponseSchema.parse(up1.json());
+
+    // Replay existing item via POST /api/media/enqueue
+    const replayRes = await app.inject({
+      method: "POST",
+      url: "/api/media/enqueue",
+      payload: {
+        roomId: ROOM_ID,
+        source: "upload",
+        mediaItemId: uploaded1.mediaItem.id,
+        startSec: 0,
+        endSec: 20,
+      },
+    });
+    expect(replayRes.statusCode).toBe(201);
+    const replayed = enqueueMediaResponseSchema.parse(replayRes.json());
+    expect(replayed.mediaItem.id).toBe(uploaded1.mediaItem.id);
+    expect(replayed.queueEntry.position).toBe(2);
+
+    // Room history pagination (limit=1)
+    const hist1Res = await app.inject({
+      method: "GET",
+      url: `/api/rooms/${ROOM_ID}/history?limit=1`,
+    });
+    expect(hist1Res.statusCode).toBe(200);
+    const hist1 = roomHistoryResponseSchema.parse(hist1Res.json());
+    expect(hist1.items).toHaveLength(1);
+    expect(hist1.items[0]?.id).toBe(replayed.queueEntry.id);
+    expect(hist1.nextCursor).not.toBeNull();
+
+    const hist2Res = await app.inject({
+      method: "GET",
+      url: `/api/rooms/${ROOM_ID}/history?limit=1&cursor=${encodeURIComponent(hist1.nextCursor!)}`,
+    });
+    expect(hist2Res.statusCode).toBe(200);
+    const hist2 = roomHistoryResponseSchema.parse(hist2Res.json());
+    expect(hist2.items).toHaveLength(1);
+    expect(hist2.items[0]?.id).toBe(uploaded1.queueEntry.id);
+    expect(hist2.nextCursor).toBeNull();
+
+    // Full media stream (200)
+    const fullRes = await app.inject({
+      method: "GET",
+      url: uploaded1.mediaItem.mediaUrl,
+    });
+    expect(fullRes.statusCode).toBe(200);
+    expect(fullRes.headers["accept-ranges"]).toBe("bytes");
+    expect(fullRes.headers["x-content-type-options"]).toBe("nosniff");
+    expect(fullRes.headers["content-type"]).toBe("video/webm");
+    expect(fullRes.body).toBe("0123456789abcdefghijklmnopqrstuvwxyz");
+
+    // Partial HTTP Range stream (206)
+    const rangeRes = await app.inject({
+      method: "GET",
+      url: uploaded1.mediaItem.mediaUrl,
+      headers: { range: "bytes=0-9" },
+    });
+    expect(rangeRes.statusCode).toBe(206);
+    expect(rangeRes.headers["content-range"]).toBe("bytes 0-9/36");
+    expect(rangeRes.headers["content-length"]).toBe("10");
+    expect(rangeRes.body).toBe("0123456789");
+
+    // Invalid Range (416)
+    const badRangeRes = await app.inject({
+      method: "GET",
+      url: uploaded1.mediaItem.mediaUrl,
+      headers: { range: "bytes=999-1200" },
+    });
+    expect(badRangeRes.statusCode).toBe(416);
+    expect(badRangeRes.headers["content-range"]).toBe("bytes */36");
+
+    // Non-member receives 403
+    activeAuth = {
+      sessionId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      user: {
+        id: OTHER_USER_ID,
+        username: "bob",
+        role: "user",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    };
+    const nonMemberRes = await app.inject({
+      method: "GET",
+      url: uploaded1.mediaItem.mediaUrl,
+    });
+    expect(nonMemberRes.statusCode).toBe(403);
+
+    // Banned member receives 403
+    repository.addMember(ROOM_ID, OTHER_USER_ID, "bob");
+    repository.banUser(ROOM_ID, OTHER_USER_ID);
+    const bannedRes = await app.inject({
+      method: "GET",
+      url: uploaded1.mediaItem.mediaUrl,
+    });
+    expect(bannedRes.statusCode).toBe(403);
+  });
+
+  it("verifies defaultProcessRunner executes without shell interpolation (shell: false)", async () => {
+    const marker = "$(echo shell_injected)";
+    const { stdout } = await defaultProcessRunner.execFile(
+      process.execPath,
+      ["-e", "process.stdout.write(process.argv[1])", marker],
+      { timeoutMs: 5_000, maxBufferBytes: 1024 * 1024 },
+    );
+    // If shell were enabled, $(echo ...) would have been evaluated instead of preserved literally
+    expect(stdout).toBe(marker);
+  });
+});

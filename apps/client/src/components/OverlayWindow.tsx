@@ -1,0 +1,432 @@
+import { useEffect, useRef, useState } from "react";
+import type { PlaybackPayload } from "@media-share/shared";
+import { nativeBridge } from "../services/nativeBridge";
+import type { OverlayCommandEvent } from "../services/nativeBridge";
+import {
+  loadAudioSettings,
+  loadAuthToken,
+  loadServerUrl,
+} from "../services/storage";
+import {
+  formatCountdownMs,
+  resolveAuthenticatedMediaUrl,
+} from "../utils/mediaLimits";
+import {
+  computeDriftCorrection,
+  computeTargetPositionMs,
+} from "../utils/playbackSync";
+import { BuddyFishMascot, VolumeIcon } from "./RetroIcons";
+
+type OverlayPhase = "idle" | "prepared" | "playing";
+
+interface ActiveOverlayClip {
+  payload: PlaybackPayload;
+  resolvedUrl: string;
+  clockOffsetMs: number;
+}
+
+const DRIFT_LOOP_INTERVAL_MS = 250;
+const COUNTDOWN_TICK_MS = 100;
+
+function ensureAbsoluteMediaUrl(rawMediaUrl: string): string {
+  if (/^https?:\/\//i.test(rawMediaUrl.trim())) {
+    return rawMediaUrl.trim();
+  }
+  const serverUrl = loadServerUrl();
+  const token = loadAuthToken() ?? "";
+  return resolveAuthenticatedMediaUrl(serverUrl, rawMediaUrl, token);
+}
+
+/**
+ * Dedicated floating non-closable Frutiger Aero overlay player (`?window=overlay`).
+ * Has NO close (`X`) button; top drag bar supports moving via `data-tauri-drag-region`.
+ */
+export function OverlayWindow() {
+  const initialAudio = loadAudioSettings();
+  const [phase, setPhase] = useState<OverlayPhase>("idle");
+  const [activeClip, setActiveClip] = useState<ActiveOverlayClip | null>(null);
+  const [remainingMs, setRemainingMs] = useState<number>(0);
+  const [waitingToStartMs, setWaitingToStartMs] = useState<number>(0);
+  const [audio, setAudio] = useState(initialAudio);
+  const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef(initialAudio);
+  const clipRef = useRef<ActiveOverlayClip | null>(null);
+  const startTimerRef = useRef<number | null>(null);
+  const driftIntervalRef = useRef<number | null>(null);
+  const countdownIntervalRef = useRef<number | null>(null);
+  const activeRunIdRef = useRef(0);
+
+  function clearPlaybackTimers() {
+    if (startTimerRef.current !== null) {
+      window.clearTimeout(startTimerRef.current);
+      startTimerRef.current = null;
+    }
+    if (driftIntervalRef.current !== null) {
+      window.clearInterval(driftIntervalRef.current);
+      driftIntervalRef.current = null;
+    }
+    if (countdownIntervalRef.current !== null) {
+      window.clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+  }
+
+  function applyAudioToVideo(volume: number, muted: boolean) {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    video.volume = Math.max(0, Math.min(1, volume));
+    video.muted = muted;
+  }
+
+  function stopAndReset(hideWindow: boolean) {
+    activeRunIdRef.current += 1;
+    clearPlaybackTimers();
+    const video = videoRef.current;
+    if (video) {
+      video.pause();
+      video.playbackRate = 1;
+      video.removeAttribute("src");
+      video.load();
+    }
+    clipRef.current = null;
+    setActiveClip(null);
+    setPhase("idle");
+    setRemainingMs(0);
+    setWaitingToStartMs(0);
+    setPlaybackNotice(null);
+
+    if (hideWindow) {
+      void nativeBridge.hideOverlay();
+    }
+  }
+
+  function startMediaPlaybackNow(clip: ActiveOverlayClip, runId: number) {
+    if (activeRunIdRef.current !== runId) {
+      return;
+    }
+    setWaitingToStartMs(0);
+    setPhase("playing");
+
+    const { payload, clockOffsetMs } = clip;
+    const elapsedNowMs = computeTargetPositionMs(
+      payload.startAtMs,
+      clockOffsetMs,
+      Date.now(),
+    );
+
+    if (elapsedNowMs >= payload.durationMs) {
+      stopAndReset(true);
+      return;
+    }
+
+    const startRemaining = Math.max(0, payload.durationMs - Math.max(0, elapsedNowMs));
+    setRemainingMs(startRemaining);
+
+    if (payload.mediaType === "video") {
+      const beginVideo = () => {
+        if (activeRunIdRef.current !== runId) {
+          return;
+        }
+        const video = videoRef.current;
+        if (!video) {
+          return;
+        }
+        const targetNowMs = Math.max(
+          0,
+          computeTargetPositionMs(payload.startAtMs, clockOffsetMs, Date.now()),
+        );
+        const targetSec = targetNowMs / 1000;
+        if (Number.isFinite(targetSec) && targetSec > 0.05) {
+          try {
+            video.currentTime = targetSec;
+          } catch {
+            // Seek will be applied by the drift correction loop once metadata loads.
+          }
+        }
+        video.playbackRate = 1;
+        applyAudioToVideo(audioRef.current.volume, audioRef.current.muted);
+
+        void video.play().catch(() => {
+          // If browser autoplay blocks unmuted playback, fall back to muted play
+          // so the clip stays synchronized visually.
+          if (videoRef.current && activeRunIdRef.current === runId) {
+            videoRef.current.muted = true;
+            setPlaybackNotice("Wyciszono przez przeglądarkę");
+            void videoRef.current.play().catch(() => {
+              // Ignore if element was unmounted.
+            });
+          }
+        });
+      };
+
+      // Give React one animation frame if the <video> element just mounted.
+      window.requestAnimationFrame(beginVideo);
+
+      driftIntervalRef.current = window.setInterval(() => {
+        if (activeRunIdRef.current !== runId) {
+          return;
+        }
+        const expectedMs = computeTargetPositionMs(
+          payload.startAtMs,
+          clockOffsetMs,
+          Date.now(),
+        );
+        const rem = Math.max(0, payload.durationMs - Math.max(0, expectedMs));
+        setRemainingMs(rem);
+
+        if (expectedMs >= payload.durationMs + 250) {
+          stopAndReset(true);
+          return;
+        }
+
+        const video = videoRef.current;
+        if (!video || video.readyState < 2 || expectedMs < 0) {
+          return;
+        }
+
+        const currentMs = video.currentTime * 1000;
+        const correction = computeDriftCorrection(currentMs, expectedMs);
+
+        if (correction.action === "seek") {
+          try {
+            video.currentTime = correction.targetSec;
+          } catch {
+            // Ignore transient seek errors while buffering.
+          }
+          video.playbackRate = 1;
+        } else if (correction.action === "rate") {
+          video.playbackRate = correction.playbackRate;
+        } else if (video.playbackRate !== 1) {
+          video.playbackRate = 1;
+        }
+      }, DRIFT_LOOP_INTERVAL_MS);
+      return;
+    }
+
+    // Image / GIF countdown loop
+    countdownIntervalRef.current = window.setInterval(() => {
+      if (activeRunIdRef.current !== runId) {
+        return;
+      }
+      const elapsedMs = computeTargetPositionMs(
+        payload.startAtMs,
+        clockOffsetMs,
+        Date.now(),
+      );
+      const rem = Math.max(0, payload.durationMs - Math.max(0, elapsedMs));
+      setRemainingMs(rem);
+
+      if (elapsedMs >= payload.durationMs) {
+        stopAndReset(true);
+      }
+    }, COUNTDOWN_TICK_MS);
+  }
+
+  useEffect(() => {
+    const handleCommand = (command: OverlayCommandEvent) => {
+      switch (command.type) {
+        case "set_audio": {
+          const nextAudio = {
+            volume: Math.max(0, Math.min(1, command.volume)),
+            muted: command.muted,
+          };
+          audioRef.current = nextAudio;
+          setAudio(nextAudio);
+          setPlaybackNotice(null);
+          applyAudioToVideo(nextAudio.volume, nextAudio.muted);
+          break;
+        }
+
+        case "prepare": {
+          if (
+            clipRef.current?.payload.queueEntryId === command.payload.queueEntryId
+          ) {
+            break;
+          }
+          activeRunIdRef.current += 1;
+          clearPlaybackTimers();
+          const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
+          const nextClip: ActiveOverlayClip = {
+            payload: command.payload,
+            resolvedUrl,
+            clockOffsetMs: 0,
+          };
+          clipRef.current = nextClip;
+          setActiveClip(nextClip);
+          setPhase("prepared");
+          setRemainingMs(command.payload.durationMs);
+          setWaitingToStartMs(0);
+          setPlaybackNotice(null);
+
+          window.requestAnimationFrame(() => {
+            const video = videoRef.current;
+            if (video) {
+              video.muted = true;
+              video.pause();
+              video.currentTime = 0;
+            }
+          });
+          break;
+        }
+
+        case "start": {
+          activeRunIdRef.current += 1;
+          const runId = activeRunIdRef.current;
+          clearPlaybackTimers();
+
+          const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
+          const nextClip: ActiveOverlayClip = {
+            payload: command.payload,
+            resolvedUrl,
+            clockOffsetMs: command.clockOffsetMs,
+          };
+          clipRef.current = nextClip;
+          setActiveClip(nextClip);
+          setPlaybackNotice(null);
+
+          const targetOffsetMs = computeTargetPositionMs(
+            command.payload.startAtMs,
+            command.clockOffsetMs,
+            Date.now(),
+          );
+
+          if (targetOffsetMs >= command.payload.durationMs) {
+            stopAndReset(true);
+            return;
+          }
+
+          if (targetOffsetMs < 0) {
+            const waitMs = Math.abs(targetOffsetMs);
+            setPhase("prepared");
+            setRemainingMs(command.payload.durationMs);
+            setWaitingToStartMs(waitMs);
+
+            countdownIntervalRef.current = window.setInterval(() => {
+              if (activeRunIdRef.current !== runId) {
+                return;
+              }
+              const remWait = Math.max(
+                0,
+                -computeTargetPositionMs(
+                  command.payload.startAtMs,
+                  command.clockOffsetMs,
+                  Date.now(),
+                ),
+              );
+              setWaitingToStartMs(remWait);
+            }, 80);
+
+            startTimerRef.current = window.setTimeout(() => {
+              if (countdownIntervalRef.current !== null) {
+                window.clearInterval(countdownIntervalRef.current);
+                countdownIntervalRef.current = null;
+              }
+              startMediaPlaybackNow(nextClip, runId);
+            }, waitMs);
+          } else {
+            startMediaPlaybackNow(nextClip, runId);
+          }
+          break;
+        }
+
+        case "stop": {
+          stopAndReset(false);
+          break;
+        }
+      }
+    };
+
+    const unsubscribe = nativeBridge.onOverlayCommand(handleCommand);
+    return () => {
+      unsubscribe();
+      clearPlaybackTimers();
+    };
+  }, []);
+
+  return (
+    <main className="overlay-frame" data-window="overlay">
+      {/* Slim Frutiger Aero Drag Handle — intentionally NO close (X) button */}
+      <header className="overlay-dragbar" data-tauri-drag-region>
+        <div className="overlay-dragbar-left" data-tauri-drag-region>
+          <BuddyFishMascot size={20} />
+          {activeClip ? (
+            <>
+              <span className="overlay-sender-badge" data-tauri-drag-region>
+                od: {activeClip.payload.sender.username}
+              </span>
+              <span className="overlay-title" data-tauri-drag-region>
+                {activeClip.payload.title}
+              </span>
+            </>
+          ) : (
+            <span className="overlay-title" data-tauri-drag-region>
+              Media Share Overlay
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }} data-tauri-drag-region>
+          {audio.muted && (
+            <VolumeIcon muted volume={audio.volume} size={14} />
+          )}
+          <span className="overlay-timer-pill" data-tauri-drag-region>
+            {activeClip
+              ? phase === "prepared" && waitingToStartMs > 0
+                ? `Start za ${(waitingToStartMs / 1000).toFixed(1)}s`
+                : formatCountdownMs(remainingMs)
+              : "--:--"}
+          </span>
+        </div>
+      </header>
+
+      <section className="overlay-stage" aria-label="Odtwarzacz overlay">
+        {!activeClip ? (
+          <div className="overlay-idle">
+            <BuddyFishMascot size={42} />
+            <span>Oczekiwanie na następny klip...</span>
+          </div>
+        ) : activeClip.payload.mediaType === "video" ? (
+          <video
+            key={activeClip.payload.queueEntryId}
+            ref={videoRef}
+            className="overlay-media"
+            src={activeClip.resolvedUrl}
+            preload="auto"
+            playsInline
+            muted={phase !== "playing" || audio.muted}
+            onEnded={() => stopAndReset(true)}
+            onError={() => {
+              setPlaybackNotice("Nie udało się załadować wideo");
+            }}
+          />
+        ) : (
+          <img
+            key={activeClip.payload.queueEntryId}
+            className="overlay-media"
+            src={activeClip.resolvedUrl}
+            alt={activeClip.payload.title}
+            onError={() => {
+              setPlaybackNotice("Nie udało się załadować obrazka");
+            }}
+          />
+        )}
+
+        {phase === "prepared" && activeClip && (
+          <div className="overlay-status-pill">
+            {waitingToStartMs > 0
+              ? `Synchronizacja... (${(waitingToStartMs / 1000).toFixed(1)}s)`
+              : "Buforowanie klipu..."}
+          </div>
+        )}
+
+        {playbackNotice && (
+          <div className="overlay-status-pill">{playbackNotice}</div>
+        )}
+      </section>
+    </main>
+  );
+}

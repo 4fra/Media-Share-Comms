@@ -2,35 +2,99 @@ mod commands;
 mod overlay;
 mod tray;
 
-use tauri::WindowEvent;
+use tauri::{Manager, WindowEvent};
+
+pub const MINIMIZED_STARTUP_ARG: &str = "--minimized";
+
+fn should_start_minimized<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == MINIMIZED_STARTUP_ARG)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .setup(|app| {
+            overlay::init_overlay(app.handle())?;
             tray::init_tray(app.handle())?;
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            // Core product invariant: the media overlay window can be moved/resized,
-            // never closed by the user.
-            if window.label() == overlay::OVERLAY_WINDOW_LABEL {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
+
+            let start_minimized = should_start_minimized(std::env::args());
+            if let Some(main_window) = app.get_webview_window(overlay::MAIN_WINDOW_LABEL) {
+                if start_minimized {
+                    let _ = main_window.hide();
+                } else {
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
                 }
             }
+
+            Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::get_app_version]);
+        .on_window_event(|window, event| match window.label() {
+            overlay::MAIN_WINDOW_LABEL => {
+                // Closing the main window hides it to the system tray; only Tray -> "Wyjdź" exits.
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            overlay::OVERLAY_WINDOW_LABEL => match event {
+                // Core product invariant: the media overlay window can be moved/resized,
+                // never closed by the user.
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    overlay::handle_overlay_window_moved_or_resized(window);
+                }
+                _ => {}
+            },
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_version,
+            commands::show_overlay,
+            commands::hide_overlay,
+            commands::get_overlay_position,
+            commands::save_overlay_position,
+            commands::send_overlay_command,
+            commands::set_presence_in_tray,
+            commands::set_volume_in_tray,
+            commands::check_update,
+            commands::install_update,
+        ]);
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
+            Some(vec![MINIMIZED_STARTUP_ARG]),
         ))
         .plugin(tauri_plugin_updater::Builder::new().build());
 
     builder
         .run(tauri::generate_context!())
         .expect("error while running Media Share Comms desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_minimized_startup_flag() {
+        assert!(should_start_minimized(["media-share-comms", "--minimized"]));
+        assert!(should_start_minimized([
+            "media-share-comms",
+            "--foo",
+            "--minimized"
+        ]));
+        assert!(!should_start_minimized(["media-share-comms"]));
+        assert!(!should_start_minimized(["--minimized"]));
+    }
 }

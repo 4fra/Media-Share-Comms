@@ -1,21 +1,62 @@
 import type { FastifyInstance } from "fastify";
 import type { ServerModuleContext } from "../../types.js";
+import { setWsHub } from "./coordinator.js";
+import { WsHub } from "./hub.js";
+import { createDrizzleWsRepository } from "./repository.js";
 
 /**
- * WebSocket Presence, Sync & Queue Broadcast Module (Stage 2 owner: `server-core`).
+ * WebSocket Presence, Sync & Queue Broadcast Module (`server-core`).
  *
- * Planned endpoint:
+ * Registers:
  * - GET /ws (WebSocket upgrade, authenticated via `auth` message)
- *
- * Responsibilities:
- * - Track online / afk / offline presence and emit `presence:update` toasts
- * - Manage per-room FIFO playback scheduling (`playback:prepare`, `playback:start`)
- * - Respond to `sync:ping` with `sync:pong` for client clock offset calculation
- * - Handle live moderation broadcasts (`playback:skip`, `playback:clear`)
+ * - Event listeners on `ctx.events` for `media:status`, `media:enqueued`, `media:deleted`
+ * - Coordinator registry hook for `src/modules/rooms` moderation & presence queries
+ * - Graceful `onClose` timer & socket cleanup
  */
 export async function registerWsModule(
-  _app: FastifyInstance,
-  _ctx: ServerModuleContext,
+  app: FastifyInstance,
+  ctx: ServerModuleContext,
 ): Promise<void> {
-  // Stage 1 skeleton: WebSocket hub will be implemented by `server-core` in Stage 2.
+  const repo = createDrizzleWsRepository(ctx.db);
+  const hub = new WsHub({
+    repo,
+    events: ctx.events,
+    latestClientVersion: ctx.env.CLIENT_LATEST_VERSION,
+    logger: app.log,
+  });
+
+  setWsHub(ctx, hub);
+
+  app.get("/ws", { websocket: true }, (socket) => {
+    hub.handleConnection(socket);
+  });
+
+  app.addHook("onClose", async () => {
+    hub.shutdown();
+  });
 }
+
+export {
+  getWsHub,
+  setWsHub,
+  type ModerationActor,
+  type SkipClipResult,
+  type WsHubCoordinator,
+} from "./coordinator.js";
+export {
+  WsHub,
+  type WsHubOptions,
+  type WsLoggerLike,
+  type WsSocketLike,
+} from "./hub.js";
+export {
+  createDrizzleWsRepository,
+  type WsQueueEntryRecord,
+  type WsRepository,
+} from "./repository.js";
+export {
+  compareSemver,
+  isSemverOlder,
+  parseSemver,
+  type ParsedSemver,
+} from "./semver.js";

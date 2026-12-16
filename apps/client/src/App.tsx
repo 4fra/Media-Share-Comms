@@ -1,54 +1,1176 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ALLOWED_MEDIA_PROVIDERS,
-  DEFAULT_ROOM_NAME,
-  MAX_FILE_SIZE_MB,
-  MAX_IMAGE_DISPLAY_SEC,
-  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
-  MIN_IMAGE_DISPLAY_SEC,
-  type ClientWsMessage,
-  type PresenceStatus,
+  MIN_VIDEO_DURATION_SEC,
 } from "@media-share/shared";
+import type {
+  ActivePresenceStatus,
+  AuthResponse,
+  PlaybackPayload,
+  QueueEntry,
+  RoomMember,
+  RoomSummary,
+  ServerWsMessage,
+  UserPublic,
+} from "@media-share/shared";
+import { AuthScreen } from "./components/AuthScreen";
+import { MediaComposer } from "./components/MediaComposer";
+import type { ActiveMediaJob } from "./components/MediaComposer";
+import {
+  CreateRoomModal,
+  JoinPasswordModal,
+  RoomSettingsModal,
+  UpdateAvailableModal,
+} from "./components/Modals";
+import type { PendingUpdateInfo } from "./components/Modals";
+import { OverlayWindow } from "./components/OverlayWindow";
+import { PresenceToastStack } from "./components/PresenceToastStack";
+import type { PresenceToastItem } from "./components/PresenceToastStack";
+import { QueueAndHistoryPanel } from "./components/QueueAndHistoryPanel";
+import { ReceiverControlBar } from "./components/ReceiverControlBar";
+import {
+  BuddyFishMascot,
+  GearIcon,
+  LockIcon,
+} from "./components/RetroIcons";
+import { RoomSidebar } from "./components/RoomSidebar";
+import { ApiClientError, apiClient } from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
+import type { TrayActionEvent } from "./services/nativeBridge";
+import { retroSounds } from "./services/retroSounds";
+import {
+  clearAuthToken,
+  loadAudioSettings,
+  loadAuthToken,
+  loadLastRoomId,
+  loadPresenceStatus,
+  loadServerUrl,
+  saveAudioSettings,
+  saveAuthToken,
+  saveLastRoomId,
+  savePresenceStatus,
+  saveServerUrl,
+} from "./services/storage";
+import { RealtimeWsClient } from "./services/wsClient";
+import type { WsConnectionStatus } from "./services/wsClient";
+import {
+  clampImageDisplaySec,
+  countUserActiveSlots,
+  resolveAuthenticatedMediaUrl,
+  shouldPlayOverlayForEvent,
+} from "./utils/mediaLimits";
+import { computeTargetPositionMs } from "./utils/playbackSync";
 
 function detectWindowMode(): "main" | "overlay" {
   const params = new URLSearchParams(window.location.search);
   return params.get("window") === "overlay" ? "overlay" : "main";
 }
 
-export function App() {
-  const mode = detectWindowMode();
-  const samplePing: ClientWsMessage = {
-    type: "sync:ping",
-    clientTimeMs: Date.now(),
-  };
-  const initialStatus: PresenceStatus = "online";
+function MainApp() {
+  const initialAudio = loadAudioSettings();
+  const initialPresence = loadPresenceStatus();
+  const isTauri = nativeBridge.isTauriRuntime();
 
-  if (mode === "overlay") {
+  // --- Auth & connection state ---
+  const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
+  const [token, setToken] = useState<string | null>(() => loadAuthToken());
+  const [user, setUser] = useState<UserPublic | null>(null);
+  const [restoringSession, setRestoringSession] = useState<boolean>(
+    () => loadAuthToken() !== null,
+  );
+  const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+
+  // --- Audio, Presence, Tray & Autostart ---
+  const [volume, setVolume] = useState<number>(initialAudio.volume);
+  const [muted, setMuted] = useState<boolean>(initialAudio.muted);
+  const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
+
+  // --- Realtime & Room state ---
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("disconnected");
+  const [clockRttMs, setClockRttMs] = useState<number>(0);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [activeRoom, setActiveRoom] = useState<RoomSummary | null>(null);
+  const [members, setMembers] = useState<RoomMember[]>([]);
+  const [queue, setQueue] = useState<QueueEntry[]>([]);
+  const [nowPlaying, setNowPlaying] = useState<PlaybackPayload | null>(null);
+  const [history, setHistory] = useState<QueueEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [replayingId, setReplayingId] = useState<string | null>(null);
+  const [activeJobs, setActiveJobs] = useState<ActiveMediaJob[]>([]);
+  const [toasts, setToasts] = useState<PresenceToastItem[]>([]);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  // --- Modals & Updates ---
+  const [createRoomOpen, setCreateRoomOpen] = useState(false);
+  const [joinPasswordRoom, setJoinPasswordRoom] = useState<RoomSummary | null>(null);
+  const [joinPasswordError, setJoinPasswordError] = useState<string | null>(null);
+  const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
+  const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
+
+  // --- Mutable refs for WS & Tray listeners ---
+  const wsClientRef = useRef<RealtimeWsClient | null>(null);
+  const serverBaseUrlRef = useRef(serverBaseUrl);
+  const tokenRef = useRef(token);
+  const userRef = useRef(user);
+  const activeRoomIdRef = useRef<string | null>(null);
+  const presenceRef = useRef<ActivePresenceStatus>(presence);
+  const audioRef = useRef({ volume, muted });
+  const clockOffsetRef = useRef<number>(0);
+  const overlayHideTimerRef = useRef<number | null>(null);
+  const activeOverlayEntryIdRef = useRef<string | null>(null);
+  const overlayCommandChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  serverBaseUrlRef.current = serverBaseUrl;
+  tokenRef.current = token;
+  userRef.current = user;
+  activeRoomIdRef.current = activeRoom?.id ?? null;
+  presenceRef.current = presence;
+  audioRef.current = { volume, muted };
+
+  const enqueueOverlayTask = useCallback((task: () => Promise<void>) => {
+    overlayCommandChainRef.current = overlayCommandChainRef.current
+      .then(task)
+      .catch(() => {
+        // Keep the overlay command chain alive even if an individual IPC call fails.
+      });
+  }, []);
+
+  const clearOverlayHideTimer = useCallback(() => {
+    if (overlayHideTimerRef.current !== null) {
+      window.clearTimeout(overlayHideTimerRef.current);
+      overlayHideTimerRef.current = null;
+    }
+  }, []);
+
+  const stopOverlayNow = useCallback(() => {
+    clearOverlayHideTimer();
+    activeOverlayEntryIdRef.current = null;
+    enqueueOverlayTask(async () => {
+      await nativeBridge.sendOverlayCommand({ type: "stop" });
+      await nativeBridge.hideOverlay();
+    });
+  }, [clearOverlayHideTimer, enqueueOverlayTask]);
+
+  const scheduleOverlayCompletionCleanup = useCallback(
+    (payload: PlaybackPayload) => {
+      clearOverlayHideTimer();
+      activeOverlayEntryIdRef.current = payload.queueEntryId;
+      const elapsedMs = computeTargetPositionMs(
+        payload.startAtMs,
+        clockOffsetRef.current,
+        Date.now(),
+      );
+      const remainingMs = Math.max(0, payload.durationMs - elapsedMs);
+      overlayHideTimerRef.current = window.setTimeout(() => {
+        if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
+          activeOverlayEntryIdRef.current = null;
+          setNowPlaying((prev) =>
+            prev?.queueEntryId === payload.queueEntryId ? null : prev,
+          );
+          enqueueOverlayTask(async () => {
+            await nativeBridge.hideOverlay();
+          });
+        }
+      }, remainingMs + 600);
+    },
+    [clearOverlayHideTimer, enqueueOverlayTask],
+  );
+
+  const buildAuthenticatedPayload = useCallback(
+    (payload: PlaybackPayload): PlaybackPayload => {
+      const currentToken = tokenRef.current ?? "";
+      return {
+        ...payload,
+        mediaUrl: resolveAuthenticatedMediaUrl(
+          serverBaseUrlRef.current,
+          payload.mediaUrl,
+          currentToken,
+        ),
+      };
+    },
+    [],
+  );
+
+  const dispatchOverlayPrepare = useCallback(
+    (payload: PlaybackPayload) => {
+      if (
+        !shouldPlayOverlayForEvent(
+          presenceRef.current,
+          activeRoomIdRef.current,
+          payload.roomId,
+        )
+      ) {
+        return;
+      }
+      const authedPayload = buildAuthenticatedPayload(payload);
+      activeOverlayEntryIdRef.current = payload.queueEntryId;
+      enqueueOverlayTask(async () => {
+        await nativeBridge.showOverlay(authedPayload);
+        await nativeBridge.sendOverlayCommand({
+          type: "set_audio",
+          volume: audioRef.current.volume,
+          muted: audioRef.current.muted,
+        });
+      });
+    },
+    [buildAuthenticatedPayload, enqueueOverlayTask],
+  );
+
+  const dispatchOverlayStart = useCallback(
+    (payload: PlaybackPayload) => {
+      const alreadyPrepared = activeOverlayEntryIdRef.current === payload.queueEntryId;
+      scheduleOverlayCompletionCleanup(payload);
+      if (
+        !shouldPlayOverlayForEvent(
+          presenceRef.current,
+          activeRoomIdRef.current,
+          payload.roomId,
+        )
+      ) {
+        return;
+      }
+      const authedPayload = buildAuthenticatedPayload(payload);
+      const offsetMs = clockOffsetRef.current;
+      enqueueOverlayTask(async () => {
+        if (!alreadyPrepared) {
+          await nativeBridge.showOverlay(authedPayload);
+        }
+        await nativeBridge.sendOverlayCommand({
+          type: "set_audio",
+          volume: audioRef.current.volume,
+          muted: audioRef.current.muted,
+        });
+        await nativeBridge.sendOverlayCommand({
+          type: "start",
+          payload: authedPayload,
+          clockOffsetMs: offsetMs,
+        });
+      });
+    },
+    [buildAuthenticatedPayload, enqueueOverlayTask, scheduleOverlayCompletionCleanup],
+  );
+
+  const pushPresenceToast = useCallback((username: string, subtitle: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, username, subtitle }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 5200);
+  }, []);
+
+  const applyAudio = useCallback((nextVolume: number, nextMuted: boolean) => {
+    const clampedVol = Math.max(0, Math.min(1, nextVolume));
+    setVolume(clampedVol);
+    setMuted(nextMuted);
+    audioRef.current = { volume: clampedVol, muted: nextMuted };
+    saveAudioSettings({ volume: clampedVol, muted: nextMuted });
+    retroSounds.setAudioPreferences(clampedVol, nextMuted);
+    void nativeBridge.setVolumeInTray(clampedVol, nextMuted);
+    void nativeBridge.sendOverlayCommand({
+      type: "set_audio",
+      volume: clampedVol,
+      muted: nextMuted,
+    });
+  }, []);
+
+  const applyPresence = useCallback(
+    (nextPresence: ActivePresenceStatus) => {
+      setPresence(nextPresence);
+      presenceRef.current = nextPresence;
+      savePresenceStatus(nextPresence);
+      void nativeBridge.setPresenceInTray(nextPresence);
+      wsClientRef.current?.send({
+        type: "presence:set",
+        status: nextPresence,
+      });
+
+      if (nextPresence === "afk") {
+        stopOverlayNow();
+      }
+    },
+    [stopOverlayNow],
+  );
+
+  const handleCheckForUpdates = useCallback(async () => {
+    setCheckingUpdate(true);
+    setUpdateFeedback(null);
+    try {
+      const result = await nativeBridge.checkForUpdates();
+      if (result.available && result.version) {
+        setPendingUpdate({
+          version: result.version,
+          notes: result.notes,
+          mandatory: false,
+        });
+      } else {
+        setUpdateFeedback("Masz najnowszą wersję");
+        window.setTimeout(() => setUpdateFeedback(null), 4000);
+      }
+    } catch {
+      setUpdateFeedback("Błąd sprawdzania aktualizacji");
+      window.setTimeout(() => setUpdateFeedback(null), 4000);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  // --- Initial audio, tray & autostart sync on mount ---
+  useEffect(() => {
+    retroSounds.setAudioPreferences(audioRef.current.volume, audioRef.current.muted);
+    void nativeBridge.setVolumeInTray(audioRef.current.volume, audioRef.current.muted);
+    void nativeBridge.setPresenceInTray(presenceRef.current);
+
+    if (isTauri) {
+      void nativeBridge
+        .getAutostartEnabled()
+        .then((enabled) => setAutostartEnabled(enabled))
+        .catch(() => {
+          // Ignore if autostart plugin is unavailable.
+        });
+    }
+  }, [isTauri]);
+
+  // --- Two-way system tray action listener ---
+  useEffect(() => {
+    const handleTrayAction = (action: TrayActionEvent) => {
+      switch (action.type) {
+        case "toggle_mute": {
+          applyAudio(audioRef.current.volume, !audioRef.current.muted);
+          break;
+        }
+        case "set_presence": {
+          applyPresence(action.status);
+          break;
+        }
+        case "check_updates": {
+          void handleCheckForUpdates();
+          break;
+        }
+        case "focus_main": {
+          window.focus();
+          break;
+        }
+      }
+    };
+
+    const unsubscribe = nativeBridge.onTrayAction(handleTrayAction);
+    return unsubscribe;
+  }, [applyAudio, applyPresence, handleCheckForUpdates]);
+
+  // --- Automatic session restoration on startup ---
+  useEffect(() => {
+    const savedToken = loadAuthToken();
+    if (!savedToken) {
+      setRestoringSession(false);
+      return;
+    }
+    const savedUrl = loadServerUrl();
+    let cancelled = false;
+
+    void apiClient
+      .getMe(savedUrl, savedToken)
+      .then((me) => {
+        if (cancelled) {
+          return;
+        }
+        setServerBaseUrl(savedUrl);
+        setToken(savedToken);
+        setUser(me.user);
+        setSessionMessage(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        if (err instanceof ApiClientError && err.status === 401) {
+          clearAuthToken();
+          setToken(null);
+          setUser(null);
+          setSessionMessage("Zapisana sesja wygasła — zaloguj się ponownie.");
+        } else {
+          setUser(null);
+          setSessionMessage(
+            "Nie udało się automatycznie połączyć z serwerem. Zaloguj się ręcznie.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRestoringSession(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshRoomsList = useCallback(async (): Promise<RoomSummary[]> => {
+    const currentToken = tokenRef.current;
+    if (!currentToken) {
+      return [];
+    }
+    const res = await apiClient.listRooms(serverBaseUrlRef.current, currentToken);
+    setRooms(res.rooms);
+    return res.rooms;
+  }, []);
+
+  const fetchRoomHistory = useCallback(async (roomId: string) => {
+    const currentToken = tokenRef.current;
+    if (!currentToken) {
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const res = await apiClient.getRoomHistory(
+        serverBaseUrlRef.current,
+        currentToken,
+        roomId,
+        30,
+      );
+      setHistory(res.items);
+    } catch (err) {
+      setHistoryError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się pobrać historii pokoju.",
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  const performJoinRoom = useCallback(
+    async (roomId: string, password?: string) => {
+      const currentToken = tokenRef.current;
+      if (!currentToken) {
+        return;
+      }
+      const previousRoomId = activeRoomIdRef.current;
+      const joined = await apiClient.joinRoom(
+        serverBaseUrlRef.current,
+        currentToken,
+        roomId,
+        password ? { password } : {},
+      );
+
+      if (previousRoomId && previousRoomId !== roomId) {
+        wsClientRef.current?.send({
+          type: "room:leave",
+          roomId: previousRoomId,
+        });
+        stopOverlayNow();
+      }
+
+      setActiveRoom(joined.room);
+      setMembers(joined.members);
+      setQueue([]);
+      setNowPlaying(null);
+      setHistory([]);
+      saveLastRoomId(joined.room.id);
+
+      setRooms((prev) => {
+        const exists = prev.some((r) => r.id === joined.room.id);
+        return exists
+          ? prev.map((r) => (r.id === joined.room.id ? joined.room : r))
+          : [...prev, joined.room];
+      });
+
+      wsClientRef.current?.send({
+        type: "room:join",
+        roomId: joined.room.id,
+        password,
+      });
+
+      void fetchRoomHistory(joined.room.id);
+    },
+    [fetchRoomHistory, stopOverlayNow],
+  );
+
+  // --- Realtime WebSocket connection lifecycle ---
+  useEffect(() => {
+    if (!user || !token) {
+      wsClientRef.current?.disconnect();
+      wsClientRef.current = null;
+      return;
+    }
+
+    const handleWsMessage = (msg: ServerWsMessage) => {
+      switch (msg.type) {
+        case "auth:ok": {
+          setUser(msg.user);
+          wsClientRef.current?.send({
+            type: "presence:set",
+            status: presenceRef.current,
+          });
+          void refreshRoomsList()
+            .then((listed) => {
+              const savedRoomId = loadLastRoomId();
+              const savedRoom = savedRoomId
+                ? listed.find((r) => r.id === savedRoomId && !r.hasPassword)
+                : undefined;
+              const targetRoomId =
+                activeRoomIdRef.current ??
+                savedRoom?.id ??
+                msg.defaultRoomId;
+              return performJoinRoom(targetRoomId);
+            })
+            .catch((err: unknown) => {
+              if (err instanceof ApiClientError) {
+                setBannerError(err.message);
+              }
+            });
+          break;
+        }
+
+        case "room:state": {
+          setActiveRoom(msg.room);
+          setMembers(msg.members);
+          setQueue(msg.queue);
+          setNowPlaying(msg.nowPlaying);
+          saveLastRoomId(msg.room.id);
+          setRooms((prev) => {
+            const exists = prev.some((r) => r.id === msg.room.id);
+            return exists
+              ? prev.map((r) => (r.id === msg.room.id ? msg.room : r))
+              : [...prev, msg.room];
+          });
+
+          if (msg.nowPlaying) {
+            const elapsedMs = computeTargetPositionMs(
+              msg.nowPlaying.startAtMs,
+              clockOffsetRef.current,
+              Date.now(),
+            );
+            if (elapsedMs < msg.nowPlaying.durationMs - 500) {
+              dispatchOverlayStart(msg.nowPlaying);
+            }
+          }
+          break;
+        }
+
+        case "queue:state": {
+          if (msg.roomId === activeRoomIdRef.current) {
+            setQueue(msg.queue);
+          }
+          break;
+        }
+
+        case "presence:update": {
+          setMembers((prev) =>
+            prev.map((member) =>
+              member.userId === msg.userId
+                ? { ...member, status: msg.status }
+                : member,
+            ),
+          );
+          if (
+            msg.notifyToast &&
+            userRef.current &&
+            msg.userId !== userRef.current.id
+          ) {
+            retroSounds.playBuddyOnline();
+            pushPresenceToast(msg.username, "właśnie dołączył(a) online!");
+          }
+          void refreshRoomsList().catch(() => {
+            // Silent background room count refresh.
+          });
+          break;
+        }
+
+        case "playback:prepare": {
+          if (msg.roomId === activeRoomIdRef.current) {
+            setNowPlaying(msg);
+            if (presenceRef.current === "online") {
+              retroSounds.playNewClipPop();
+            }
+            dispatchOverlayPrepare(msg);
+          }
+          break;
+        }
+
+        case "playback:start": {
+          if (msg.roomId === activeRoomIdRef.current) {
+            setNowPlaying(msg);
+            dispatchOverlayStart(msg);
+          }
+          break;
+        }
+
+        case "playback:skip": {
+          if (msg.roomId === activeRoomIdRef.current) {
+            setNowPlaying((prev) => {
+              if (!prev || prev.queueEntryId === msg.queueEntryId) {
+                stopOverlayNow();
+                return null;
+              }
+              return prev;
+            });
+            void fetchRoomHistory(msg.roomId);
+          }
+          break;
+        }
+
+        case "playback:clear": {
+          if (msg.roomId === activeRoomIdRef.current) {
+            setNowPlaying(null);
+            setQueue([]);
+            stopOverlayNow();
+            void fetchRoomHistory(msg.roomId);
+          }
+          break;
+        }
+
+        case "media:status": {
+          const nextJob: ActiveMediaJob = {
+            jobId: msg.jobId,
+            roomId: msg.roomId,
+            status: msg.status,
+            stage: msg.stage,
+            title: msg.title,
+            errorMessage: msg.errorMessage,
+            updatedAtMs: Date.now(),
+          };
+          setActiveJobs((prev) => {
+            const exists = prev.some((j) => j.jobId === msg.jobId);
+            if (exists) {
+              return prev.map((j) =>
+                j.jobId === msg.jobId ? { ...j, ...nextJob, title: nextJob.title ?? j.title } : j,
+              );
+            }
+            return [nextJob, ...prev].slice(0, 5);
+          });
+
+          if (msg.status === "ready" || msg.stage === "enqueued") {
+            retroSounds.playSuccess();
+            window.setTimeout(() => {
+              setActiveJobs((prev) => prev.filter((j) => j.jobId !== msg.jobId));
+            }, 5000);
+          } else if (msg.status === "failed") {
+            retroSounds.playErrorBonk();
+          }
+          break;
+        }
+
+        case "client:update_available": {
+          setPendingUpdate({
+            version: msg.version,
+            notes: msg.notes,
+            mandatory: msg.mandatory,
+          });
+          break;
+        }
+
+        case "sync:pong": {
+          // Handled inside RealtimeWsClient via onClockSync.
+          break;
+        }
+
+        case "error": {
+          retroSounds.playErrorBonk();
+          setBannerError(msg.message);
+          if (
+            msg.code.toUpperCase().includes("KICK") ||
+            msg.code.toUpperCase().includes("BAN")
+          ) {
+            stopOverlayNow();
+            void refreshRoomsList().catch(() => {
+              // Ignore secondary refresh error.
+            });
+          }
+          break;
+        }
+      }
+    };
+
+    const client = new RealtimeWsClient(serverBaseUrl, token, {
+      onStatusChange: (status) => setWsStatus(status),
+      onMessage: handleWsMessage,
+      onClockSync: (offsetMs, rttMs) => {
+        clockOffsetRef.current = offsetMs;
+        setClockRttMs(rttMs);
+      },
+    });
+
+    wsClientRef.current = client;
+    client.connect();
+
+    return () => {
+      client.disconnect();
+      if (wsClientRef.current === client) {
+        wsClientRef.current = null;
+      }
+      clearOverlayHideTimer();
+    };
+  }, [
+    user?.id,
+    token,
+    serverBaseUrl,
+    clearOverlayHideTimer,
+    dispatchOverlayPrepare,
+    dispatchOverlayStart,
+    fetchRoomHistory,
+    performJoinRoom,
+    pushPresenceToast,
+    refreshRoomsList,
+    stopOverlayNow,
+  ]);
+
+  // --- Handlers ---
+  function handleAuthenticated(normalizedUrl: string, auth: AuthResponse) {
+    saveServerUrl(normalizedUrl);
+    saveAuthToken(auth.token);
+    setServerBaseUrl(normalizedUrl);
+    setToken(auth.token);
+    setUser(auth.user);
+    setSessionMessage(null);
+    setBannerError(null);
+  }
+
+  async function handleLogout() {
+    const currentToken = tokenRef.current;
+    stopOverlayNow();
+    wsClientRef.current?.disconnect();
+    wsClientRef.current = null;
+
+    if (currentToken) {
+      void apiClient.logout(serverBaseUrlRef.current, currentToken).catch(() => {
+        // Ignore network errors during logout.
+      });
+    }
+
+    clearAuthToken();
+    setToken(null);
+    setUser(null);
+    setRooms([]);
+    setActiveRoom(null);
+    setMembers([]);
+    setQueue([]);
+    setNowPlaying(null);
+    setHistory([]);
+    setActiveJobs([]);
+    setBannerError(null);
+  }
+
+  function handleSelectRoom(room: RoomSummary) {
+    if (activeRoom?.id === room.id) {
+      return;
+    }
+    setBannerError(null);
+    if (room.hasPassword) {
+      setJoinPasswordRoom(room);
+      setJoinPasswordError(null);
+      return;
+    }
+    void performJoinRoom(room.id).catch((err: unknown) => {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się dołączyć do pokoju.",
+      );
+    });
+  }
+
+  async function handleSubmitRoomPassword(password: string) {
+    if (!joinPasswordRoom) {
+      return;
+    }
+    setJoinPasswordSubmitting(true);
+    setJoinPasswordError(null);
+    try {
+      await performJoinRoom(joinPasswordRoom.id, password);
+      retroSounds.playSuccess();
+      setJoinPasswordRoom(null);
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setJoinPasswordError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nieprawidłowe hasło pokoju.",
+      );
+    } finally {
+      setJoinPasswordSubmitting(false);
+    }
+  }
+
+  async function handleModSkip(queueEntryId?: string) {
+    if (!activeRoom || !token) {
+      return;
+    }
+    setBannerError(null);
+    try {
+      await apiClient.modSkip(
+        serverBaseUrl,
+        token,
+        activeRoom.id,
+        queueEntryId ? { queueEntryId } : {},
+      );
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError ? err.message : "Błąd pomijania klipu.",
+      );
+    }
+  }
+
+  async function handleModClearQueue() {
+    if (!activeRoom || !token) {
+      return;
+    }
+    setBannerError(null);
+    try {
+      await apiClient.modClearQueue(serverBaseUrl, token, activeRoom.id);
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError ? err.message : "Błąd czyszczenia kolejki.",
+      );
+    }
+  }
+
+  async function handleKickMember(member: RoomMember) {
+    if (!activeRoom || !token) {
+      return;
+    }
+    setBannerError(null);
+    try {
+      await apiClient.modKick(serverBaseUrl, token, activeRoom.id, {
+        userId: member.userId,
+      });
+      retroSounds.playSuccess();
+      setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError ? err.message : "Nie udało się wyrzucić użytkownika.",
+      );
+    }
+  }
+
+  async function handleBanMember(member: RoomMember) {
+    if (!activeRoom || !token) {
+      return;
+    }
+    setBannerError(null);
+    try {
+      await apiClient.modBan(serverBaseUrl, token, activeRoom.id, {
+        userId: member.userId,
+      });
+      retroSounds.playSuccess();
+      setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError ? err.message : "Nie udało się zbanować użytkownika.",
+      );
+    }
+  }
+
+  async function handleReplayHistoryItem(entry: QueueEntry) {
+    if (!activeRoom || !token) {
+      return;
+    }
+    setReplayingId(entry.id);
+    setBannerError(null);
+    try {
+      if (entry.media.kind === "video") {
+        const durationSec = Math.max(
+          MIN_VIDEO_DURATION_SEC,
+          Math.min(
+            MAX_VIDEO_DURATION_SEC,
+            activeRoom.maxClipSec,
+            Number((entry.media.durationMs / 1000).toFixed(1)),
+          ),
+        );
+        await apiClient.replayHistoryMedia(serverBaseUrl, token, {
+          roomId: activeRoom.id,
+          source: "upload",
+          mediaItemId: entry.media.id,
+          startSec: 0,
+          endSec: durationSec,
+        });
+      } else {
+        await apiClient.replayHistoryMedia(serverBaseUrl, token, {
+          roomId: activeRoom.id,
+          source: "upload",
+          mediaItemId: entry.media.id,
+          displaySec: clampImageDisplaySec(entry.media.durationMs / 1000),
+        });
+      }
+      retroSounds.playNewClipPop();
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się ponownie odtworzyć klipu.",
+      );
+    } finally {
+      setReplayingId(null);
+    }
+  }
+
+  async function handleToggleAutostart(enabled: boolean) {
+    setAutostartEnabled(enabled);
+    try {
+      await nativeBridge.setAutostartEnabled(enabled);
+      retroSounds.playClick();
+    } catch {
+      setAutostartEnabled(!enabled);
+      retroSounds.playErrorBonk();
+      setBannerError("Nie udało się zmienić ustawienia autostartu.");
+    }
+  }
+
+  // --- Auth screen ---
+  if (!user || !token) {
     return (
-      <main data-window="overlay">
-        <p>Media Share Comms — Overlay Skeleton (non-closable)</p>
-      </main>
+      <AuthScreen
+        initialServerUrl={serverBaseUrl}
+        restoringSession={restoringSession}
+        sessionMessage={sessionMessage}
+        onAuthenticated={handleAuthenticated}
+      />
     );
   }
 
+  const isAdmin = user.role === "admin";
+  const isRoomOwner = activeRoom !== null && activeRoom.ownerId === user.id;
+  const canModerate = isAdmin || isRoomOwner;
+  const userQueueSlots = countUserActiveSlots(queue, user.id);
+
   return (
-    <main data-window="main">
-      <h1>Media Share Comms — Stage 1 Skeleton</h1>
-      <ul>
-        <li>Default room: {DEFAULT_ROOM_NAME}</li>
-        <li>Max file upload: {MAX_FILE_SIZE_MB} MB</li>
-        <li>Max video duration: {MAX_VIDEO_DURATION_SEC}s</li>
-        <li>
-          Image/GIF display range: {MIN_IMAGE_DISPLAY_SEC}–{MAX_IMAGE_DISPLAY_SEC}s
-        </li>
-        <li>Max queue per user: {MAX_QUEUE_PER_USER}</li>
-        <li>Allowed providers: {ALLOWED_MEDIA_PROVIDERS.join(", ")}</li>
-        <li>Runtime: {nativeBridge.isTauriRuntime() ? "Tauri" : "Browser"}</li>
-        <li>
-          Contract check: status={initialStatus}, pingType={samplePing.type}
-        </li>
-      </ul>
+    <main className="lobby-shell" data-window="main">
+      <header className="lobby-header">
+        <div className="lobby-header-left">
+          <BuddyFishMascot size={32} />
+          <div className="lobby-header-title">
+            <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span>Media Share Comms</span>
+              {activeRoom && (
+                <>
+                  <span>·</span>
+                  {activeRoom.hasPassword && <LockIcon size={14} />}
+                  <span>{activeRoom.name}</span>
+                </>
+              )}
+            </strong>
+            <span>
+              Serwer: {serverBaseUrl}
+              {activeRoom ? ` · Limit klipu: ${activeRoom.maxClipSec}s` : ""}
+            </span>
+          </div>
+        </div>
+
+        <div className="lobby-header-actions">
+          {canModerate && activeRoom && (
+            <button
+              type="button"
+              className="aero-btn aero-btn-sm"
+              onClick={() => {
+                retroSounds.playClick();
+                setRoomSettingsOpen(true);
+              }}
+            >
+              <GearIcon size={14} />
+              <span>{isAdmin ? "Ustawienia / Admin" : "Ustawienia pokoju"}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="lobby-grid">
+        <RoomSidebar
+          currentUser={user}
+          presence={presence}
+          rooms={rooms}
+          activeRoom={activeRoom}
+          members={members}
+          canModerate={canModerate}
+          onSelectRoom={handleSelectRoom}
+          onOpenCreateRoom={() => setCreateRoomOpen(true)}
+          onKickMember={(member) => void handleKickMember(member)}
+          onBanMember={(member) => void handleBanMember(member)}
+          onLogout={() => void handleLogout()}
+        />
+
+        <div className="workspace-column">
+          {bannerError && (
+            <div
+              className="aero-alert aero-alert-error"
+              role="alert"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <span>{bannerError}</span>
+              <button
+                type="button"
+                className="aero-btn aero-btn-xs"
+                onClick={() => setBannerError(null)}
+              >
+                Zamknij
+              </button>
+            </div>
+          )}
+
+          <MediaComposer
+            serverBaseUrl={serverBaseUrl}
+            token={token}
+            activeRoom={activeRoom}
+            userQueueSlots={userQueueSlots}
+            activeJobs={activeJobs}
+            onTrackJob={(job) =>
+              setActiveJobs((prev) => [
+                job,
+                ...prev.filter((existing) => existing.jobId !== job.jobId),
+              ].slice(0, 5))
+            }
+            onDismissJob={(jobId) =>
+              setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
+            }
+            onMediaSubmitted={() => {
+              if (activeRoom) {
+                void fetchRoomHistory(activeRoom.id);
+              }
+            }}
+          />
+
+          <QueueAndHistoryPanel
+            queue={queue}
+            nowPlaying={nowPlaying}
+            history={history}
+            historyLoading={historyLoading}
+            historyError={historyError}
+            userQueueSlots={userQueueSlots}
+            canModerate={canModerate}
+            replayingId={replayingId}
+            onRefreshHistory={() => {
+              if (activeRoom) {
+                void fetchRoomHistory(activeRoom.id);
+              }
+            }}
+            onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
+            onModSkip={(entryId) => void handleModSkip(entryId)}
+            onModClearQueue={() => void handleModClearQueue()}
+          />
+        </div>
+      </div>
+
+      <ReceiverControlBar
+        volume={volume}
+        muted={muted}
+        presence={presence}
+        autostartEnabled={autostartEnabled}
+        isTauri={isTauri}
+        wsStatus={wsStatus}
+        clockRttMs={clockRttMs}
+        checkingUpdate={checkingUpdate}
+        updateFeedback={updateFeedback}
+        onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001 ? true : false)}
+        onToggleMute={() => {
+          retroSounds.playClick();
+          applyAudio(volume, !muted);
+        }}
+        onTogglePresence={() => {
+          retroSounds.playClick();
+          applyPresence(presence === "online" ? "afk" : "online");
+        }}
+        onToggleAutostart={(enabled) => void handleToggleAutostart(enabled)}
+        onCheckUpdates={() => {
+          retroSounds.playClick();
+          void handleCheckForUpdates();
+        }}
+      />
+
+      <PresenceToastStack
+        toasts={toasts}
+        onDismiss={(id) =>
+          setToasts((prev) => prev.filter((item) => item.id !== id))
+        }
+      />
+
+      {createRoomOpen && (
+        <CreateRoomModal
+          serverBaseUrl={serverBaseUrl}
+          token={token}
+          onClose={() => setCreateRoomOpen(false)}
+          onCreated={(room, roomPassword) => {
+            setCreateRoomOpen(false);
+            setRooms((prev) => [...prev, room]);
+            void performJoinRoom(room.id, roomPassword).catch((err: unknown) => {
+              setBannerError(
+                err instanceof ApiClientError
+                  ? err.message
+                  : "Utworzono pokój, ale nie udało się do niego dołączyć.",
+              );
+            });
+          }}
+        />
+      )}
+
+      {joinPasswordRoom && (
+        <JoinPasswordModal
+          room={joinPasswordRoom}
+          error={joinPasswordError}
+          submitting={joinPasswordSubmitting}
+          onClose={() => {
+            setJoinPasswordRoom(null);
+            setJoinPasswordError(null);
+          }}
+          onSubmit={(pw) => void handleSubmitRoomPassword(pw)}
+        />
+      )}
+
+      {roomSettingsOpen && activeRoom && (
+        <RoomSettingsModal
+          serverBaseUrl={serverBaseUrl}
+          token={token}
+          room={activeRoom}
+          isAdmin={isAdmin}
+          onClose={() => setRoomSettingsOpen(false)}
+          onRoomUpdated={(updated) => {
+            setActiveRoom(updated);
+            setRooms((prev) =>
+              prev.map((room) => (room.id === updated.id ? updated : room)),
+            );
+          }}
+        />
+      )}
+
+      {pendingUpdate && (
+        <UpdateAvailableModal
+          update={pendingUpdate}
+          onClose={() => setPendingUpdate(null)}
+        />
+      )}
     </main>
   );
+}
+
+export function App() {
+  const mode = detectWindowMode();
+
+  useEffect(() => {
+    if (mode === "overlay") {
+      document.body.classList.add("overlay-mode");
+    } else {
+      document.body.classList.remove("overlay-mode");
+    }
+    return () => {
+      document.body.classList.remove("overlay-mode");
+    };
+  }, [mode]);
+
+  return mode === "overlay" ? <OverlayWindow /> : <MainApp />;
 }

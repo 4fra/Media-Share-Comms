@@ -1,10 +1,365 @@
-//! System tray icon & menu module.
-//! Stage 2 owner: `tauri-native`.
+//! System tray icon, Polish context menu, and two-way state sync with the main window.
 
-use tauri::AppHandle;
+use std::sync::Mutex;
 
-pub fn init_tray(_app: &AppHandle) -> tauri::Result<()> {
-    // Stage 1 placeholder: tray menu (Open, Mute, AFK, Check Updates, Quit)
-    // will be wired by `tauri-native` in Stage 2.
+use serde::{Deserialize, Serialize};
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, Wry};
+
+use crate::overlay::MAIN_WINDOW_LABEL;
+
+pub const TRAY_ID: &str = "media-share-comms-tray";
+pub const TRAY_ACTION_EVENT: &str = "tray:action";
+
+pub const MENU_ID_TOGGLE_WINDOW: &str = "tray_toggle_window";
+pub const MENU_ID_TOGGLE_MUTE: &str = "tray_toggle_mute";
+pub const MENU_ID_TOGGLE_AFK: &str = "tray_toggle_afk";
+pub const MENU_ID_CHECK_UPDATES: &str = "tray_check_updates";
+pub const MENU_ID_QUIT: &str = "tray_quit";
+
+/// Active user presence status matching `ActivePresenceStatus` in `@media-share/shared`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PresenceStatus {
+    Online,
+    Afk,
+}
+
+/// Native tray -> main window actions matching `TrayActionEvent` in `nativeBridge.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TrayActionEvent {
+    ToggleMute,
+    SetPresence { status: PresenceStatus },
+    CheckUpdates,
+    FocusMain,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TraySyncData {
+    presence: PresenceStatus,
+    volume: f64,
+    muted: bool,
+}
+
+impl Default for TraySyncData {
+    fn default() -> Self {
+        Self {
+            presence: PresenceStatus::Online,
+            volume: 1.0,
+            muted: false,
+        }
+    }
+}
+
+/// Managed Tauri state holding references to tray check items and synced UI state.
+pub struct TrayState {
+    mute_item: CheckMenuItem<Wry>,
+    afk_item: CheckMenuItem<Wry>,
+    data: Mutex<TraySyncData>,
+}
+
+/// Normalizes a volume value (`0.0..=1.0` fraction or `0..=100` percentage) to `0..=100`.
+pub fn normalize_volume_percent(volume: f64) -> u32 {
+    if !volume.is_finite() || volume <= 0.0 {
+        return 0;
+    }
+    if volume <= 1.0 {
+        (volume * 100.0).round().clamp(0.0, 100.0) as u32
+    } else {
+        volume.round().clamp(0.0, 100.0) as u32
+    }
+}
+
+/// Formats the localized system tray tooltip reflecting presence and audio state.
+pub fn format_tray_tooltip(presence: PresenceStatus, volume: f64, muted: bool) -> String {
+    let presence_label = match presence {
+        PresenceStatus::Online => "Dostępny",
+        PresenceStatus::Afk => "Nie przeszkadzać (AFK)",
+    };
+    let audio_label = if muted {
+        "Wyciszony".to_string()
+    } else {
+        format!("Głośność: {}%", normalize_volume_percent(volume))
+    };
+    format!("Media Share Comms — {presence_label} | {audio_label}")
+}
+
+fn focus_main_window(app: &AppHandle) {
+    if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = main_window.unminimize();
+        let _ = main_window.show();
+        let _ = main_window.set_focus();
+    }
+    let _ = app.emit_to(
+        MAIN_WINDOW_LABEL,
+        TRAY_ACTION_EVENT,
+        &TrayActionEvent::FocusMain,
+    );
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let visible = main_window.is_visible().unwrap_or(false);
+        let minimized = main_window.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            let _ = main_window.hide();
+            return;
+        }
+    }
+    focus_main_window(app);
+}
+
+fn refresh_tray_tooltip(app: &AppHandle, data: TraySyncData) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let tooltip = format_tray_tooltip(data.presence, data.volume, data.muted);
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+fn load_tray_icon(app: &AppHandle) -> tauri::Result<Image<'static>> {
+    if let Some(icon) = app.default_window_icon() {
+        return Ok(icon.clone().to_owned());
+    }
+    Image::from_bytes(include_bytes!("../icons/32x32.png"))
+}
+
+/// Builds and registers the desktop system tray icon and Polish menu.
+pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
+    let toggle_window_item = MenuItem::with_id(
+        app,
+        MENU_ID_TOGGLE_WINDOW,
+        "Pokaż / Ukryj okno",
+        true,
+        None::<&str>,
+    )?;
+    let mute_item = CheckMenuItem::with_id(
+        app,
+        MENU_ID_TOGGLE_MUTE,
+        "Wycisz / Odcisz (Mute)",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let afk_item = CheckMenuItem::with_id(
+        app,
+        MENU_ID_TOGGLE_AFK,
+        "Nie przeszkadzać (AFK)",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let check_updates_item = MenuItem::with_id(
+        app,
+        MENU_ID_CHECK_UPDATES,
+        "Sprawdź aktualizacje",
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, MENU_ID_QUIT, "Wyjdź", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &toggle_window_item,
+            &mute_item,
+            &afk_item,
+            &check_updates_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
+
+    let initial = TraySyncData::default();
+    app.manage(TrayState {
+        mute_item: mute_item.clone(),
+        afk_item: afk_item.clone(),
+        data: Mutex::new(initial),
+    });
+
+    let icon = load_tray_icon(app)?;
+    let initial_tooltip = format_tray_tooltip(initial.presence, initial.volume, initial.muted);
+
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .menu(&menu)
+        .tooltip(initial_tooltip)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            MENU_ID_TOGGLE_WINDOW => {
+                toggle_main_window(app);
+            }
+            MENU_ID_TOGGLE_MUTE => {
+                let state = app.state::<TrayState>();
+                let updated = {
+                    let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.muted = !guard.muted;
+                    *guard
+                };
+                let _ = state.mute_item.set_checked(updated.muted);
+                refresh_tray_tooltip(app, updated);
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::ToggleMute,
+                );
+            }
+            MENU_ID_TOGGLE_AFK => {
+                let state = app.state::<TrayState>();
+                let updated = {
+                    let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.presence = match guard.presence {
+                        PresenceStatus::Online => PresenceStatus::Afk,
+                        PresenceStatus::Afk => PresenceStatus::Online,
+                    };
+                    *guard
+                };
+                let _ = state
+                    .afk_item
+                    .set_checked(updated.presence == PresenceStatus::Afk);
+                refresh_tray_tooltip(app, updated);
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::SetPresence {
+                        status: updated.presence,
+                    },
+                );
+            }
+            MENU_ID_CHECK_UPDATES => {
+                if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = main_window.unminimize();
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
+                }
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::CheckUpdates,
+                );
+            }
+            MENU_ID_QUIT => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                focus_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
     Ok(())
+}
+
+/// Syncs presence status from the main UI into the system tray without emitting `tray:action`.
+pub fn set_presence_in_tray(app: &AppHandle, status: PresenceStatus) -> Result<(), String> {
+    let state = app.state::<TrayState>();
+    let updated = {
+        let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        guard.presence = status;
+        *guard
+    };
+    state
+        .afk_item
+        .set_checked(updated.presence == PresenceStatus::Afk)
+        .map_err(|err| format!("Failed to update tray AFK item: {err}"))?;
+    refresh_tray_tooltip(app, updated);
+    Ok(())
+}
+
+/// Syncs volume and mute state from the main UI into the system tray without emitting `tray:action`.
+pub fn set_volume_in_tray(app: &AppHandle, volume: f64, muted: bool) -> Result<(), String> {
+    let state = app.state::<TrayState>();
+    let updated = {
+        let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        guard.volume = volume;
+        guard.muted = muted;
+        *guard
+    };
+    state
+        .mute_item
+        .set_checked(updated.muted)
+        .map_err(|err| format!("Failed to update tray mute item: {err}"))?;
+    refresh_tray_tooltip(app, updated);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_action_event_serde_matches_ts_contract() {
+        let cases = [
+            (
+                TrayActionEvent::ToggleMute,
+                serde_json::json!({ "type": "toggle_mute" }),
+            ),
+            (
+                TrayActionEvent::SetPresence {
+                    status: PresenceStatus::Afk,
+                },
+                serde_json::json!({ "type": "set_presence", "status": "afk" }),
+            ),
+            (
+                TrayActionEvent::SetPresence {
+                    status: PresenceStatus::Online,
+                },
+                serde_json::json!({ "type": "set_presence", "status": "online" }),
+            ),
+            (
+                TrayActionEvent::CheckUpdates,
+                serde_json::json!({ "type": "check_updates" }),
+            ),
+            (
+                TrayActionEvent::FocusMain,
+                serde_json::json!({ "type": "focus_main" }),
+            ),
+        ];
+
+        for (event, expected_json) in cases {
+            let serialized = serde_json::to_value(&event).expect("serialize TrayActionEvent");
+            assert_eq!(serialized, expected_json);
+            let roundtrip: TrayActionEvent =
+                serde_json::from_value(serialized).expect("deserialize TrayActionEvent");
+            assert_eq!(roundtrip, event);
+        }
+    }
+
+    #[test]
+    fn formats_polish_tray_tooltip_for_presence_and_audio_states() {
+        assert_eq!(
+            format_tray_tooltip(PresenceStatus::Online, 0.85, false),
+            "Media Share Comms — Dostępny | Głośność: 85%"
+        );
+        assert_eq!(
+            format_tray_tooltip(PresenceStatus::Afk, 65.0, false),
+            "Media Share Comms — Nie przeszkadzać (AFK) | Głośność: 65%"
+        );
+        assert_eq!(
+            format_tray_tooltip(PresenceStatus::Online, 0.5, true),
+            "Media Share Comms — Dostępny | Wyciszony"
+        );
+    }
+
+    #[test]
+    fn normalizes_volume_scales_safely() {
+        assert_eq!(normalize_volume_percent(0.0), 0);
+        assert_eq!(normalize_volume_percent(0.5), 50);
+        assert_eq!(normalize_volume_percent(1.0), 100);
+        assert_eq!(normalize_volume_percent(42.0), 42);
+        assert_eq!(normalize_volume_percent(150.0), 100);
+        assert_eq!(normalize_volume_percent(-10.0), 0);
+        assert_eq!(normalize_volume_percent(f64::NAN), 0);
+    }
 }

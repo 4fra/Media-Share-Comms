@@ -1,0 +1,760 @@
+import { randomUUID } from "node:crypto";
+import websocket from "@fastify/websocket";
+import { PREBUFFER_LEAD_MS, serverWsMessageSchema } from "@media-share/shared";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+} from "../../src/modules/auth/index.js";
+import { WsHub, isSemverOlder } from "../../src/modules/ws/index.js";
+import { ServerEventBus } from "../../src/types.js";
+import {
+  FakeWsSocket,
+  InMemoryStore,
+  flushMicrotasks,
+  waitForCondition,
+} from "./helpers/in-memory-store.js";
+
+describe("semver version comparison", () => {
+  it("detects strictly older client versions accurately", () => {
+    expect(isSemverOlder("0.1.0", "0.2.0")).toBe(true);
+    expect(isSemverOlder("0.1.9", "0.1.10")).toBe(true);
+    expect(isSemverOlder("v0.1.0-alpha.1", "0.1.0")).toBe(true);
+    expect(isSemverOlder("0.1.0-alpha.1", "0.1.0-beta.1")).toBe(true);
+
+    expect(isSemverOlder("0.2.0", "0.2.0")).toBe(false);
+    expect(isSemverOlder("0.3.0", "0.2.0")).toBe(false);
+    expect(isSemverOlder("1.0.0", "0.9.9")).toBe(false);
+    expect(isSemverOlder("invalid", "0.2.0")).toBe(false);
+  });
+});
+
+describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & FIFO scheduler", () => {
+  const hubsToShutdown: WsHub[] = [];
+
+  afterEach(() => {
+    while (hubsToShutdown.length > 0) {
+      hubsToShutdown.pop()?.shutdown();
+    }
+    vi.useRealTimers();
+  });
+
+  async function setupWsEnv(options?: {
+    latestClientVersion?: string;
+    authTimeoutMs?: number;
+  }) {
+    const store = new InMemoryStore(() => Date.now());
+    const { defaultRoom } = await store.seedDefaults();
+    const events = new ServerEventBus();
+    const hub = new WsHub({
+      repo: store,
+      events,
+      latestClientVersion: options?.latestClientVersion ?? "0.2.0",
+      authTimeoutMs: options?.authTimeoutMs ?? 5000,
+    });
+    hubsToShutdown.push(hub);
+
+    async function createUserWithToken(
+      username: string,
+      role: "admin" | "user" = "user",
+    ) {
+      const id = randomUUID();
+      const nowDate = new Date(Date.now());
+      store.users.set(id, {
+        id,
+        username,
+        passwordHash: await hashPassword("password1234"),
+        role,
+        createdAt: nowDate,
+      });
+      const token = generateSessionToken();
+      await store.createSession(
+        id,
+        hashSessionToken(token),
+        new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      );
+      return { id, username, role, token };
+    }
+
+    return { store, defaultRoom, events, hub, createUserWithToken };
+  }
+
+  it("rejects invalid auth tokens, handles auth timeout, sends auth:ok + update_available + room:state, and skips auto-join if banned", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T22:00:00.000Z"));
+
+    const { store, defaultRoom, hub, createUserWithToken } = await setupWsEnv({
+      latestClientVersion: "0.2.0",
+      authTimeoutMs: 3000,
+    });
+    const alice = await createUserWithToken("alice", "admin");
+    const bannedUser = await createUserWithToken("banned_bob", "user");
+
+    // 1. Invalid token -> error + socket closed
+    const badSock = new FakeWsSocket();
+    hub.handleConnection(badSock);
+    badSock.receive({
+      type: "auth",
+      token: "0123456789abcdef0123456789abcdef",
+    });
+    await flushMicrotasks();
+    expect(badSock.closed).toBe(true);
+    expect(badSock.closeCode).toBe(4001);
+    expect(
+      badSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "INVALID_TOKEN"),
+    ).toBe(true);
+
+    // 2. Auth timeout closes idle unauthenticated socket
+    const idleSock = new FakeWsSocket();
+    hub.handleConnection(idleSock);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(idleSock.closed).toBe(true);
+    expect(
+      idleSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "AUTH_TIMEOUT"),
+    ).toBe(true);
+
+    // 3. Valid auth with older clientVersion receives auth:ok, client:update_available, room:state
+    const aliceSock = new FakeWsSocket();
+    hub.handleConnection(aliceSock);
+    aliceSock.receive({
+      type: "auth",
+      token: alice.token,
+      clientVersion: "0.1.0",
+    });
+    await flushMicrotasks();
+
+    const aliceMsgs = aliceSock.messages();
+    expect(aliceMsgs.map((m) => m.type)).toEqual([
+      "auth:ok",
+      "client:update_available",
+      "room:state",
+    ]);
+    const authOk = aliceMsgs[0];
+    expect(authOk?.type === "auth:ok" && authOk.defaultRoomId).toBe(
+      defaultRoom.id,
+    );
+    const updateMsg = aliceMsgs[1];
+    expect(
+      updateMsg?.type === "client:update_available" && updateMsg.version,
+    ).toBe("0.2.0");
+
+    // 4. Banned user from Główny gets auth:ok, NO update_available (current version), NO room:state
+    await store.banUserFromRoom({
+      roomId: defaultRoom.id,
+      userId: bannedUser.id,
+      bannedByUserId: alice.id,
+      reason: "Banned from default",
+      now: new Date(Date.now()),
+    });
+
+    const bannedSock = new FakeWsSocket();
+    hub.handleConnection(bannedSock);
+    bannedSock.receive({
+      type: "auth",
+      token: bannedUser.token,
+      clientVersion: "0.2.0",
+    });
+    await flushMicrotasks();
+
+    const bannedMsgs = bannedSock.messages();
+    expect(bannedMsgs.map((m) => m.type)).toEqual(["auth:ok"]);
+  });
+
+  it("tracks online/afk/offline presence with MSN/GG notifyToast ONLY on offline->online transition to other users", async () => {
+    const { defaultRoom, hub, createUserWithToken } = await setupWsEnv();
+    const alice = await createUserWithToken("alice", "admin");
+    const bob = await createUserWithToken("bob", "user");
+
+    const aliceSock = new FakeWsSocket();
+    hub.handleConnection(aliceSock);
+    aliceSock.receive({ type: "auth", token: alice.token });
+    await flushMicrotasks();
+    aliceSock.clearMessages();
+
+    // Bob comes online (offline -> online): Alice receives presence:update with notifyToast=true
+    const bobSock1 = new FakeWsSocket();
+    hub.handleConnection(bobSock1);
+    bobSock1.receive({ type: "auth", token: bob.token });
+    await flushMicrotasks();
+
+    const aliceNotif1 = aliceSock.messages();
+    expect(aliceNotif1).toHaveLength(1);
+    expect(aliceNotif1[0]).toMatchObject({
+      type: "presence:update",
+      userId: bob.id,
+      username: "bob",
+      status: "online",
+      roomId: defaultRoom.id,
+      notifyToast: true,
+    });
+    // Bob himself does NOT receive a toast for his own login
+    expect(
+      bobSock1.messages().some((m) => m.type === "presence:update"),
+    ).toBe(false);
+
+    // Bob opens a second socket -> notifyToast MUST be false
+    aliceSock.clearMessages();
+    const bobSock2 = new FakeWsSocket();
+    hub.handleConnection(bobSock2);
+    bobSock2.receive({ type: "auth", token: bob.token });
+    await flushMicrotasks();
+
+    expect(aliceSock.messages()[0]).toMatchObject({
+      type: "presence:update",
+      userId: bob.id,
+      status: "online",
+      notifyToast: false,
+    });
+
+    // Bob switches to AFK -> notifyToast=false
+    aliceSock.clearMessages();
+    bobSock1.receive({ type: "presence:set", status: "afk" });
+    await flushMicrotasks();
+    expect(hub.getUserPresence(bob.id)).toBe("afk");
+    expect(aliceSock.messages()[0]).toMatchObject({
+      type: "presence:update",
+      userId: bob.id,
+      status: "afk",
+      notifyToast: false,
+    });
+
+    // Bob switches back to online from AFK -> notifyToast=false
+    aliceSock.clearMessages();
+    bobSock1.receive({ type: "presence:set", status: "online" });
+    await flushMicrotasks();
+    expect(hub.getUserPresence(bob.id)).toBe("online");
+    expect(aliceSock.messages()[0]).toMatchObject({
+      type: "presence:update",
+      userId: bob.id,
+      status: "online",
+      notifyToast: false,
+    });
+
+    // Closing bobSock1 keeps Bob online because bobSock2 is still open
+    aliceSock.clearMessages();
+    bobSock1.disconnect();
+    expect(hub.getUserPresence(bob.id)).toBe("online");
+    expect(aliceSock.messages()).toHaveLength(0);
+
+    // Closing bobSock2 marks Bob offline with notifyToast=false
+    bobSock2.disconnect();
+    expect(hub.getUserPresence(bob.id)).toBe("offline");
+    expect(aliceSock.messages()[0]).toMatchObject({
+      type: "presence:update",
+      userId: bob.id,
+      status: "offline",
+      roomId: null,
+      notifyToast: false,
+    });
+  });
+
+  it("answers sync:ping immediately with sync:pong carrying clientTimeMs and serverTimeMs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_797_454_800_123);
+
+    const { hub } = await setupWsEnv();
+    const sock = new FakeWsSocket();
+    hub.handleConnection(sock);
+
+    sock.receive({ type: "sync:ping", clientTimeMs: 1_797_454_800_100 });
+    const msgs = sock.messages();
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toEqual({
+      type: "sync:pong",
+      clientTimeMs: 1_797_454_800_100,
+      serverTimeMs: 1_797_454_800_123,
+    });
+  });
+
+  it("forwards media:status events to all sockets in roomId and to submittedByUserId without duplicates", async () => {
+    const { store, defaultRoom, events, hub, createUserWithToken } =
+      await setupWsEnv();
+    const sender = await createUserWithToken("clip_sender");
+    const watcher = await createUserWithToken("room_watcher");
+    const outsider = await createUserWithToken("other_room_user");
+
+    const otherRoom = await store.createRoom({
+      slug: "other-room",
+      name: "Other Room",
+      passwordHash: null,
+      ownerId: outsider.id,
+      maxClipSec: 60,
+    });
+
+    const senderSock = new FakeWsSocket();
+    const watcherSock = new FakeWsSocket();
+    const outsiderSock = new FakeWsSocket();
+    for (const [sock, u] of [
+      [senderSock, sender],
+      [watcherSock, watcher],
+      [outsiderSock, outsider],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: u.token });
+    }
+    outsiderSock.receive({ type: "room:join", roomId: otherRoom.id });
+    await flushMicrotasks();
+
+    senderSock.clearMessages();
+    watcherSock.clearMessages();
+    outsiderSock.clearMessages();
+
+    // Case 1: sender is IN defaultRoom -> sender and watcher each get it ONCE; outsider does NOT
+    const jobId = randomUUID();
+    events.emit("media:status", {
+      type: "media:status",
+      jobId,
+      roomId: defaultRoom.id,
+      submittedByUserId: sender.id,
+      status: "processing",
+      stage: "downloading",
+      title: "Funny Cat",
+      serverTimeMs: Date.now(),
+    });
+
+    expect(senderSock.messages()).toHaveLength(1);
+    expect(watcherSock.messages()).toHaveLength(1);
+    expect(outsiderSock.messages()).toHaveLength(0);
+
+    // Case 2: sender switches to otherRoom -> still receives status for their submission in defaultRoom!
+    senderSock.receive({ type: "room:join", roomId: otherRoom.id });
+    await flushMicrotasks();
+    senderSock.clearMessages();
+    watcherSock.clearMessages();
+    outsiderSock.clearMessages();
+
+    events.emit("media:status", {
+      type: "media:status",
+      jobId,
+      roomId: defaultRoom.id,
+      submittedByUserId: sender.id,
+      status: "failed",
+      errorMessage: "Download failed",
+      serverTimeMs: Date.now(),
+    });
+
+    expect(senderSock.messages()).toHaveLength(1);
+    expect(watcherSock.messages()).toHaveLength(1);
+    expect(outsiderSock.messages()).toHaveLength(0);
+  });
+
+  it("handles room:join (password check, owner bypass, banned check), room:leave, and WS mod:ban / admin protection", async () => {
+    const { store, hub, createUserWithToken } = await setupWsEnv();
+    const admin = await createUserWithToken("boss_admin", "admin");
+    const owner = await createUserWithToken("vip_owner", "user");
+    const guest = await createUserWithToken("vip_guest", "user");
+
+    const vipRoom = await store.createRoom({
+      slug: "vip-lounge",
+      name: "VIP Lounge",
+      passwordHash: await hashPassword("vip-pass"),
+      ownerId: owner.id,
+      maxClipSec: 30,
+    });
+
+    const adminSock = new FakeWsSocket();
+    const ownerSock = new FakeWsSocket();
+    const guestSock = new FakeWsSocket();
+    for (const [sock, u] of [
+      [adminSock, admin],
+      [ownerSock, owner],
+      [guestSock, guest],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: u.token });
+    }
+    await flushMicrotasks();
+    adminSock.clearMessages();
+    ownerSock.clearMessages();
+    guestSock.clearMessages();
+
+    // Guest without password rejected
+    guestSock.receive({ type: "room:join", roomId: vipRoom.id });
+    await flushMicrotasks();
+    expect(
+      guestSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "INVALID_ROOM_PASSWORD"),
+    ).toBe(true);
+
+    // Guest with wrong password rejected
+    guestSock.clearMessages();
+    guestSock.receive({
+      type: "room:join",
+      roomId: vipRoom.id,
+      password: "wrong",
+    });
+    await waitForCondition(() => guestSock.messages().length > 0);
+    expect(
+      guestSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "INVALID_ROOM_PASSWORD"),
+    ).toBe(true);
+
+    // Guest with right password joins VIP room
+    guestSock.clearMessages();
+    guestSock.receive({
+      type: "room:join",
+      roomId: vipRoom.id,
+      password: "vip-pass",
+    });
+    await waitForCondition(() =>
+      guestSock
+        .messages()
+        .some((m) => m.type === "room:state" && m.room.id === vipRoom.id),
+    );
+    expect(hub.getRoomOnlineCount(vipRoom.id)).toBe(1);
+
+    // Owner joins without password and tries to ban global admin -> rejected
+    ownerSock.receive({ type: "room:join", roomId: vipRoom.id });
+    await flushMicrotasks();
+    expect(hub.getRoomOnlineCount(vipRoom.id)).toBe(2);
+
+    ownerSock.clearMessages();
+    ownerSock.receive({
+      type: "mod:ban",
+      roomId: vipRoom.id,
+      targetUserId: admin.id,
+    });
+    await flushMicrotasks();
+    expect(
+      ownerSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "CANNOT_MODERATE_ADMIN"),
+    ).toBe(true);
+
+    // Owner bans guest via WS -> guest ejected with ROOM_BANNED and cannot rejoin
+    guestSock.clearMessages();
+    ownerSock.receive({
+      type: "mod:ban",
+      roomId: vipRoom.id,
+      targetUserId: guest.id,
+      reason: "No VIP invite",
+    });
+    await flushMicrotasks();
+    expect(guestSock.closed).toBe(true);
+    expect(
+      guestSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "ROOM_BANNED"),
+    ).toBe(true);
+    expect(await store.isUserBanned(vipRoom.id, guest.id)).toBe(true);
+
+    // Owner leaves VIP room -> room count drops to 0
+    ownerSock.receive({ type: "room:leave", roomId: vipRoom.id });
+    await flushMicrotasks();
+    expect(hub.getRoomOnlineCount(vipRoom.id)).toBe(0);
+  });
+
+  it("schedules FIFO playback: prepare -> start at +2000ms -> played at +durationMs -> advance next clip", async () => {
+    vi.useFakeTimers();
+    const T0 = 1_797_454_800_000;
+    vi.setSystemTime(T0);
+
+    const { store, defaultRoom, events, hub, createUserWithToken } =
+      await setupWsEnv();
+    const sender = await createUserWithToken("dj_sender", "admin");
+    const listener = await createUserWithToken("listener", "user");
+
+    const senderSock = new FakeWsSocket();
+    const listenerSock = new FakeWsSocket();
+    hub.handleConnection(senderSock);
+    hub.handleConnection(listenerSock);
+    senderSock.receive({ type: "auth", token: sender.token });
+    listenerSock.receive({ type: "auth", token: listener.token });
+    await flushMicrotasks(10);
+    senderSock.clearMessages();
+    listenerSock.clearMessages();
+
+    // Enqueue Clip 1 (5s video) into idle room
+    const clip1 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: sender.id,
+      title: "First Banger",
+      kind: "video",
+      durationMs: 5000,
+    });
+    events.emit("media:enqueued", {
+      roomId: defaultRoom.id,
+      queueEntryId: clip1.queueEntry.id,
+    });
+    await flushMicrotasks(10);
+
+    // DB entry marked playing; both sender AND listener receive queue:state + playback:prepare
+    expect(store.queueEntries.get(clip1.queueEntry.id)?.status).toBe("playing");
+
+    for (const sock of [senderSock, listenerSock]) {
+      const msgs = sock.messages();
+      expect(msgs.map((m) => m.type)).toEqual([
+        "queue:state",
+        "playback:prepare",
+      ]);
+      const prepare = msgs[1];
+      expect(prepare).toEqual({
+        type: "playback:prepare",
+        roomId: defaultRoom.id,
+        queueEntryId: clip1.queueEntry.id,
+        clipId: clip1.mediaItem.id,
+        mediaUrl: `/api/media/${clip1.mediaItem.id}`,
+        mediaType: "video",
+        title: "First Banger",
+        durationMs: 5000,
+        sender: { id: sender.id, username: "dj_sender" },
+        serverTimeMs: T0,
+        startAtMs: T0 + PREBUFFER_LEAD_MS,
+      });
+    }
+
+    // Enqueue Clip 2 (3s gif) while Clip 1 is prebuffering
+    senderSock.clearMessages();
+    listenerSock.clearMessages();
+    const clip2 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: listener.id,
+      title: "Second Meme",
+      kind: "gif",
+      durationMs: 3000,
+    });
+    events.emit("media:enqueued", {
+      roomId: defaultRoom.id,
+      queueEntryId: clip2.queueEntry.id,
+    });
+    await flushMicrotasks(10);
+
+    // Clip 2 stays queued; queue:state broadcast with [Clip 2]
+    expect(store.queueEntries.get(clip2.queueEntry.id)?.status).toBe("queued");
+    const qMsgs = listenerSock.messages();
+    expect(qMsgs).toHaveLength(1);
+    expect(qMsgs[0]?.type === "queue:state" && qMsgs[0].queue).toHaveLength(1);
+
+    // Advance by PREBUFFER_LEAD_MS (2000ms) -> playback:start fires with exact startAtMs
+    senderSock.clearMessages();
+    listenerSock.clearMessages();
+    await vi.advanceTimersByTimeAsync(PREBUFFER_LEAD_MS);
+
+    const startMsg = listenerSock.messages()[0];
+    expect(startMsg).toEqual({
+      type: "playback:start",
+      roomId: defaultRoom.id,
+      queueEntryId: clip1.queueEntry.id,
+      clipId: clip1.mediaItem.id,
+      mediaUrl: `/api/media/${clip1.mediaItem.id}`,
+      mediaType: "video",
+      title: "First Banger",
+      durationMs: 5000,
+      sender: { id: sender.id, username: "dj_sender" },
+      serverTimeMs: T0 + PREBUFFER_LEAD_MS,
+      startAtMs: T0 + PREBUFFER_LEAD_MS,
+    });
+
+    // Late joiner connecting mid-clip receives room:state with nowPlaying preserving startAtMs
+    const lateUser = await createUserWithToken("late_friend");
+    const lateSock = new FakeWsSocket();
+    hub.handleConnection(lateSock);
+    lateSock.receive({ type: "auth", token: lateUser.token });
+    await flushMicrotasks(10);
+    const lateState = lateSock
+      .messages()
+      .find((m) => m.type === "room:state");
+    expect(lateState?.type === "room:state" && lateState.nowPlaying).toMatchObject(
+      {
+        queueEntryId: clip1.queueEntry.id,
+        startAtMs: T0 + PREBUFFER_LEAD_MS,
+      },
+    );
+
+    // Advance by Clip 1 duration (5000ms) -> Clip 1 marked played, Clip 2 immediately prepares!
+    listenerSock.clearMessages();
+    await vi.advanceTimersByTimeAsync(5000);
+    await flushMicrotasks(10);
+
+    expect(store.queueEntries.get(clip1.queueEntry.id)?.status).toBe("played");
+    expect(store.queueEntries.get(clip1.queueEntry.id)?.endedAt).not.toBeNull();
+    expect(store.queueEntries.get(clip2.queueEntry.id)?.status).toBe("playing");
+
+    const clip2Prepare = listenerSock
+      .messages()
+      .find((m) => m.type === "playback:prepare");
+    expect(clip2Prepare).toMatchObject({
+      type: "playback:prepare",
+      queueEntryId: clip2.queueEntry.id,
+      clipId: clip2.mediaItem.id,
+      mediaType: "gif",
+      durationMs: 3000,
+      sender: { id: listener.id, username: "listener" },
+      startAtMs: T0 + PREBUFFER_LEAD_MS + 5000 + PREBUFFER_LEAD_MS,
+    });
+
+    // Finish Clip 2 (2000ms prebuffer + 3000ms duration) -> room returns to idle
+    await vi.advanceTimersByTimeAsync(PREBUFFER_LEAD_MS + 3000);
+    await flushMicrotasks(10);
+    expect(store.queueEntries.get(clip2.queueEntry.id)?.status).toBe("played");
+    expect(hub.getRoomNowPlaying(defaultRoom.id)).toBeNull();
+  });
+
+  it("handles WS moderation messages (mod:skip, mod:clear_queue, mod:kick, mod:ban) and cancels prebuffer timers on skip", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_797_454_800_000);
+
+    const { store, defaultRoom, events, hub, createUserWithToken } =
+      await setupWsEnv();
+    const admin = await createUserWithToken("ws_admin", "admin");
+    const regular = await createUserWithToken("ws_regular", "user");
+
+    const adminSock = new FakeWsSocket();
+    const regularSock = new FakeWsSocket();
+    hub.handleConnection(adminSock);
+    hub.handleConnection(regularSock);
+    adminSock.receive({ type: "auth", token: admin.token });
+    regularSock.receive({ type: "auth", token: regular.token });
+    await flushMicrotasks(10);
+
+    const clip1 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: regular.id,
+      title: "Skip Me Before Start",
+      durationMs: 8000,
+    });
+    const clip2 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: admin.id,
+      title: "Next Up",
+      durationMs: 4000,
+    });
+    events.emit("media:enqueued", {
+      roomId: defaultRoom.id,
+      queueEntryId: clip1.queueEntry.id,
+    });
+    await flushMicrotasks(10);
+
+    // Regular user cannot mod:skip
+    regularSock.clearMessages();
+    regularSock.receive({ type: "mod:skip", roomId: defaultRoom.id });
+    await flushMicrotasks(10);
+    expect(
+      regularSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "FORBIDDEN"),
+    ).toBe(true);
+
+    // Admin skips Clip 1 DURING the 2000ms prebuffer window -> Clip 1 playback:start must NEVER fire!
+    adminSock.clearMessages();
+    await vi.advanceTimersByTimeAsync(500);
+    adminSock.receive({ type: "mod:skip", roomId: defaultRoom.id });
+    await flushMicrotasks(10);
+
+    expect(store.queueEntries.get(clip1.queueEntry.id)?.status).toBe("skipped");
+    expect(hub.getRoomNowPlaying(defaultRoom.id)?.queueEntryId).toBe(
+      clip2.queueEntry.id,
+    );
+
+    // Advance past Clip 1's original startAtMs (1500ms more) -> Clip 1 playback:start does NOT fire
+    adminSock.clearMessages();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(
+      adminSock
+        .messages()
+        .some(
+          (m) =>
+            m.type === "playback:start" &&
+            m.queueEntryId === clip1.queueEntry.id,
+        ),
+    ).toBe(false);
+
+    // Advance 500ms more -> Clip 2 playback:start DOES fire
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      adminSock
+        .messages()
+        .some(
+          (m) =>
+            m.type === "playback:start" &&
+            m.queueEntryId === clip2.queueEntry.id,
+        ),
+    ).toBe(true);
+
+    // Admin clears queue via WS mod:clear_queue
+    adminSock.clearMessages();
+    adminSock.receive({ type: "mod:clear_queue", roomId: defaultRoom.id });
+    await flushMicrotasks(10);
+    expect(hub.getRoomNowPlaying(defaultRoom.id)).toBeNull();
+    expect(
+      adminSock.messages().some((m) => m.type === "playback:clear"),
+    ).toBe(true);
+
+    // Admin kicks regular user via WS mod:kick
+    regularSock.clearMessages();
+    adminSock.receive({
+      type: "mod:kick",
+      roomId: defaultRoom.id,
+      targetUserId: regular.id,
+      reason: "AFK spam",
+    });
+    await flushMicrotasks(10);
+    expect(regularSock.closed).toBe(true);
+    expect(
+      regularSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "ROOM_KICKED"),
+    ).toBe(true);
+  });
+
+  it("wires GET /ws cleanly through @fastify/websocket", async () => {
+    const { store, defaultRoom, hub, createUserWithToken } = await setupWsEnv();
+    const user = await createUserWithToken("fastify_ws_user", "admin");
+
+    const app = Fastify({ logger: false });
+    await app.register(websocket);
+    app.get("/ws", { websocket: true }, (socket) => {
+      hub.handleConnection(socket);
+    });
+    app.addHook("onClose", async () => {
+      hub.shutdown();
+    });
+    await app.ready();
+
+    try {
+      const ws = await app.injectWS("/ws");
+      const received: unknown[] = [];
+
+      const authDone = new Promise<void>((resolve) => {
+        ws.on("message", (raw: Buffer) => {
+          const parsed = serverWsMessageSchema.parse(
+            JSON.parse(raw.toString("utf8")),
+          );
+          received.push(parsed);
+          if (parsed.type === "sync:pong") {
+            resolve();
+          }
+        });
+      });
+
+      ws.send(JSON.stringify({ type: "auth", token: user.token }));
+      ws.send(JSON.stringify({ type: "sync:ping", clientTimeMs: 123456 }));
+
+      await authDone;
+      ws.close();
+
+      expect(
+        received.some(
+          (m) =>
+            typeof m === "object" &&
+            m !== null &&
+            "type" in m &&
+            m.type === "sync:pong",
+        ),
+      ).toBe(true);
+      // Allow auth DB/store promises to finish and confirm room membership
+      await flushMicrotasks(10);
+      expect(await store.isRoomMember(defaultRoom.id, user.id)).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+});

@@ -1,0 +1,701 @@
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent, DragEvent, FormEvent } from "react";
+import {
+  DEFAULT_IMAGE_DISPLAY_SEC,
+  MAX_FILE_SIZE_MB,
+  MAX_IMAGE_DISPLAY_SEC,
+  MAX_QUEUE_PER_USER,
+  MIN_IMAGE_DISPLAY_SEC,
+  allowedMediaUrlSchema,
+  detectMediaProvider,
+} from "@media-share/shared";
+import type {
+  LinkPreviewResponse,
+  MediaKind,
+  MediaProcessingStage,
+  MediaProcessingStatus,
+  RoomSummary,
+} from "@media-share/shared";
+import { ApiClientError, apiClient } from "../services/apiClient";
+import { retroSounds } from "../services/retroSounds";
+import {
+  clampImageDisplaySec,
+  clampTrimRange,
+  formatBytes,
+  formatDurationSec,
+  validateLocalMediaFile,
+} from "../utils/mediaLimits";
+import {
+  FilmIcon,
+  ImageIcon,
+  LinkGlobeIcon,
+  ProviderBadge,
+} from "./RetroIcons";
+import { TrimRangeSlider } from "./TrimRangeSlider";
+
+export interface ActiveMediaJob {
+  jobId: string;
+  roomId: string;
+  status: MediaProcessingStatus;
+  stage?: MediaProcessingStage;
+  title?: string;
+  errorMessage?: string;
+  updatedAtMs: number;
+}
+
+interface MediaComposerProps {
+  serverBaseUrl: string;
+  token: string;
+  activeRoom: RoomSummary | null;
+  userQueueSlots: number;
+  activeJobs: readonly ActiveMediaJob[];
+  onTrackJob: (job: ActiveMediaJob) => void;
+  onDismissJob: (jobId: string) => void;
+  onMediaSubmitted: () => void;
+}
+
+type ComposerTab = "file" | "link";
+
+function stageLabel(job: ActiveMediaJob): string {
+  if (job.status === "failed") {
+    return `Błąd: ${job.errorMessage ?? "Nie udało się przetworzyć mediów"}`;
+  }
+  if (job.status === "ready" || job.stage === "enqueued") {
+    return "Dodano do kolejki!";
+  }
+  switch (job.stage) {
+    case "downloading":
+      return "Pobieranie...";
+    case "transcoding":
+      return "Transkodowanie...";
+    case "sanitizing":
+      return "Sanityzacja...";
+    default:
+      return "Przetwarzanie...";
+  }
+}
+
+export function MediaComposer({
+  serverBaseUrl,
+  token,
+  activeRoom,
+  userQueueSlots,
+  activeJobs,
+  onTrackJob,
+  onDismissJob,
+  onMediaSubmitted,
+}: MediaComposerProps) {
+  const [tab, setTab] = useState<ComposerTab>("file");
+  const roomMaxClipSec = activeRoom?.maxClipSec ?? 60;
+  const slotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
+
+  // --- Local file tab state ---
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [localMediaKind, setLocalMediaKind] = useState<MediaKind | null>(null);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
+  const [localTitle, setLocalTitle] = useState("");
+  const [localVideoDurationSec, setLocalVideoDurationSec] = useState<number>(
+    roomMaxClipSec,
+  );
+  const [localStartSec, setLocalStartSec] = useState(0);
+  const [localEndSec, setLocalEndSec] = useState(Math.min(15, roomMaxClipSec));
+  const [localDisplaySec, setLocalDisplaySec] = useState(
+    DEFAULT_IMAGE_DISPLAY_SEC,
+  );
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  // --- Link tab state ---
+  const linkVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [linkPreview, setLinkPreview] = useState<LinkPreviewResponse | null>(
+    null,
+  );
+  const [linkTitle, setLinkTitle] = useState("");
+  const [linkStartSec, setLinkStartSec] = useState(0);
+  const [linkEndSec, setLinkEndSec] = useState(Math.min(15, roomMaxClipSec));
+  const [linkSubmitting, setLinkSubmitting] = useState(false);
+
+  // Revoke object URL whenever localPreviewUrl changes or unmounts.
+  useEffect(() => {
+    return () => {
+      if (localPreviewUrl) {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
+    };
+  }, [localPreviewUrl]);
+
+  // Re-clamp existing trim selections whenever the active room's maxClipSec changes.
+  useEffect(() => {
+    setLocalEndSec((prevEnd) => {
+      const clamped = clampTrimRange(
+        localStartSec,
+        prevEnd,
+        roomMaxClipSec,
+        localVideoDurationSec,
+      );
+      return clamped.endSec;
+    });
+    setLinkEndSec((prevEnd) => {
+      const clamped = clampTrimRange(
+        linkStartSec,
+        prevEnd,
+        roomMaxClipSec,
+        linkPreview?.durationSec,
+      );
+      return clamped.endSec;
+    });
+  }, [roomMaxClipSec, localStartSec, localVideoDurationSec, linkStartSec, linkPreview?.durationSec]);
+
+  function clearLocalSelection() {
+    setSelectedFile(null);
+    setLocalMediaKind(null);
+    setLocalPreviewUrl(null);
+    setLocalTitle("");
+    setLocalError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
+
+  function applyLocalFile(file: File) {
+    setLocalError(null);
+    const check = validateLocalMediaFile({
+      name: file.name,
+      type: file.type,
+      size: file.size,
+    });
+    if (!check.ok) {
+      retroSounds.playErrorBonk();
+      setLocalError(check.error);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    setSelectedFile(file);
+    setLocalMediaKind(check.mediaKind);
+    setLocalPreviewUrl(objectUrl);
+    setLocalTitle(file.name.replace(/\.[^.]+$/, "").slice(0, 255));
+    setLocalDisplaySec(DEFAULT_IMAGE_DISPLAY_SEC);
+    setLocalStartSec(0);
+    setLocalEndSec(Math.min(15, roomMaxClipSec));
+    setLocalVideoDurationSec(roomMaxClipSec);
+    retroSounds.playClick();
+  }
+
+  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (file) {
+      applyLocalFile(file);
+    }
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+    const file = event.dataTransfer.files[0];
+    if (file) {
+      applyLocalFile(file);
+    }
+  }
+
+  async function handleUploadSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeRoom || !selectedFile || !localMediaKind) {
+      return;
+    }
+    setLocalError(null);
+    setUploading(true);
+
+    try {
+      if (localMediaKind === "video") {
+        const clamped = clampTrimRange(
+          localStartSec,
+          localEndSec,
+          roomMaxClipSec,
+          localVideoDurationSec,
+        );
+        await apiClient.uploadMedia(serverBaseUrl, token, {
+          file: selectedFile,
+          roomId: activeRoom.id,
+          title: localTitle.trim() || undefined,
+          startSec: clamped.startSec,
+          endSec: clamped.endSec,
+        });
+      } else {
+        await apiClient.uploadMedia(serverBaseUrl, token, {
+          file: selectedFile,
+          roomId: activeRoom.id,
+          title: localTitle.trim() || undefined,
+          displaySec: clampImageDisplaySec(localDisplaySec),
+        });
+      }
+      retroSounds.playNewClipPop();
+      clearLocalSelection();
+      onMediaSubmitted();
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      if (err instanceof ApiClientError) {
+        setLocalError(err.message);
+      } else {
+        setLocalError("Wysyłanie pliku nie powiodło się.");
+      }
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handlePreviewLink(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLinkError(null);
+
+    const parsed = allowedMediaUrlSchema.safeParse(linkUrl);
+    if (!parsed.success) {
+      retroSounds.playErrorBonk();
+      setLinkError(
+        parsed.error.issues[0]?.message ??
+          "Dozwolone są tylko linki YouTube, TikTok, Reddit i Facebook.",
+      );
+      return;
+    }
+
+    setPreviewLoading(true);
+    try {
+      const preview = await apiClient.previewLink(serverBaseUrl, token, {
+        url: parsed.data,
+      });
+      const clamped = clampTrimRange(
+        preview.defaultStartSec,
+        preview.defaultEndSec,
+        roomMaxClipSec,
+        preview.durationSec,
+      );
+      setLinkPreview(preview);
+      setLinkTitle(preview.title);
+      setLinkStartSec(clamped.startSec);
+      setLinkEndSec(clamped.endSec);
+      retroSounds.playSuccess();
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setLinkPreview(null);
+      if (err instanceof ApiClientError) {
+        setLinkError(err.message);
+      } else {
+        setLinkError("Nie udało się pobrać podglądu linku.");
+      }
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleEnqueueLink() {
+    if (!activeRoom || !linkPreview) {
+      return;
+    }
+    setLinkError(null);
+    setLinkSubmitting(true);
+
+    try {
+      const clamped = clampTrimRange(
+        linkStartSec,
+        linkEndSec,
+        roomMaxClipSec,
+        linkPreview.durationSec,
+      );
+      const result = await apiClient.enqueueLink(serverBaseUrl, token, {
+        roomId: activeRoom.id,
+        source: "link",
+        url: linkPreview.url,
+        startSec: clamped.startSec,
+        endSec: clamped.endSec,
+        title: linkTitle.trim() || linkPreview.title,
+      });
+
+      retroSounds.playNewClipPop();
+      if (result.kind === "job") {
+        onTrackJob({
+          jobId: result.job.jobId,
+          roomId: result.job.roomId,
+          status: result.job.status,
+          stage: result.job.stage,
+          title: result.job.title ?? (linkTitle.trim() || linkPreview.title),
+          errorMessage: result.job.errorMessage,
+          updatedAtMs: Date.now(),
+        });
+      }
+      setLinkUrl("");
+      setLinkPreview(null);
+      setLinkTitle("");
+      onMediaSubmitted();
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      if (err instanceof ApiClientError) {
+        setLinkError(err.message);
+      } else {
+        setLinkError("Nie udało się dodać linku do kolejki.");
+      }
+    } finally {
+      setLinkSubmitting(false);
+    }
+  }
+
+  const detectedProvider = detectMediaProvider(linkUrl);
+
+  return (
+    <section className="aero-panel composer-card" aria-label="Dodawanie mediów do kolejki">
+      <div className="composer-top-row">
+        <div className="aero-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "file"}
+            className={`aero-tab ${tab === "file" ? "active" : ""}`}
+            onClick={() => {
+              retroSounds.playClick();
+              setTab("file");
+            }}
+          >
+            <FilmIcon size={15} />
+            Plik lokalny
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "link"}
+            className={`aero-tab ${tab === "link" ? "active" : ""}`}
+            onClick={() => {
+              retroSounds.playClick();
+              setTab("link");
+            }}
+          >
+            <LinkGlobeIcon size={15} />
+            Link YT · TikTok · Reddit · FB
+          </button>
+        </div>
+
+        <span className="aero-pill">
+          Limit pokoju: maks. {roomMaxClipSec}s · plik ≤ {MAX_FILE_SIZE_MB} MB
+        </span>
+      </div>
+
+      {activeJobs.length > 0 && (
+        <div className="job-status-list" aria-live="polite">
+          {activeJobs.map((job) => (
+            <div
+              key={job.jobId}
+              className={`job-banner ${job.status === "ready" ? "ready" : job.status === "failed" ? "failed" : ""}`}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                {job.status === "processing" && <span className="job-spinner" />}
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <strong>{job.title ?? "Przetwarzanie klipu"}</strong> — {stageLabel(job)}
+                </span>
+              </span>
+              {job.status !== "processing" && (
+                <button
+                  type="button"
+                  className="aero-btn aero-btn-xs"
+                  onClick={() => onDismissJob(job.jobId)}
+                >
+                  OK
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === "file" ? (
+        !selectedFile ? (
+          <div>
+            <div
+              className={`dropzone ${isDragging ? "dragging" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => fileInputRef.current?.click()}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
+            >
+              <div style={{ display: "flex", gap: 10 }}>
+                <FilmIcon size={24} />
+                <ImageIcon size={24} />
+              </div>
+              <strong>Przeciągnij i upuść plik wideo, obrazek lub GIF</strong>
+              <span className="queue-sub">
+                lub kliknij, aby wybrać z dysku (MP4, WebM, MOV, MKV, JPG, PNG, WebP, GIF · do {MAX_FILE_SIZE_MB} MB)
+              </span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime,video/x-matroska,image/jpeg,image/png,image/webp,image/gif"
+                style={{ display: "none" }}
+                onChange={handleFileChange}
+              />
+            </div>
+
+            {localError && (
+              <div className="aero-alert aero-alert-error" style={{ marginTop: 8 }}>
+                {localError}
+              </div>
+            )}
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleUploadSubmit(e)}>
+            <div className="preview-split">
+              <div className="media-preview-box">
+                {localMediaKind === "video" && localPreviewUrl ? (
+                  <video
+                    ref={localVideoRef}
+                    src={localPreviewUrl}
+                    controls
+                    playsInline
+                    onLoadedMetadata={(e) => {
+                      const dur = e.currentTarget.duration;
+                      if (Number.isFinite(dur) && dur > 0) {
+                        setLocalVideoDurationSec(dur);
+                        const clamped = clampTrimRange(0, dur, roomMaxClipSec, dur);
+                        setLocalStartSec(clamped.startSec);
+                        setLocalEndSec(clamped.endSec);
+                      }
+                    }}
+                  />
+                ) : localPreviewUrl ? (
+                  <img src={localPreviewUrl} alt={localTitle || selectedFile.name} />
+                ) : null}
+              </div>
+
+              <div className="composer-controls">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span className="aero-pill">
+                    {selectedFile.name} ({formatBytes(selectedFile.size)})
+                  </span>
+                  <button
+                    type="button"
+                    className="aero-btn aero-btn-xs"
+                    onClick={clearLocalSelection}
+                    disabled={uploading}
+                  >
+                    Zmień plik
+                  </button>
+                </div>
+
+                <label className="aero-label">
+                  Tytuł klipu (opcjonalnie)
+                  <input
+                    type="text"
+                    className="aero-input"
+                    value={localTitle}
+                    onChange={(e) => setLocalTitle(e.target.value)}
+                    maxLength={255}
+                    placeholder="Nazwa widoczna na pasku overlay"
+                  />
+                </label>
+
+                {localMediaKind === "video" ? (
+                  <TrimRangeSlider
+                    totalDurationSec={localVideoDurationSec}
+                    roomMaxClipSec={roomMaxClipSec}
+                    startSec={localStartSec}
+                    endSec={localEndSec}
+                    onChange={(nextStart, nextEnd) => {
+                      setLocalStartSec(nextStart);
+                      setLocalEndSec(nextEnd);
+                    }}
+                    onScrubPreview={(timeSec) => {
+                      if (localVideoRef.current) {
+                        localVideoRef.current.currentTime = timeSec;
+                      }
+                    }}
+                  />
+                ) : (
+                  <div className="trim-box">
+                    <div className="trim-header">
+                      <span>Czas wyświetlania obrazka / GIF</span>
+                      <span className="aero-pill">{localDisplaySec}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Czas wyświetlania w sekundach"
+                      min={MIN_IMAGE_DISPLAY_SEC}
+                      max={MAX_IMAGE_DISPLAY_SEC}
+                      step={1}
+                      value={localDisplaySec}
+                      onChange={(e) =>
+                        setLocalDisplaySec(clampImageDisplaySec(Number(e.target.value)))
+                      }
+                      style={{ width: "100%", accentColor: "#1685d4" }}
+                    />
+                    <div className="trim-numeric-row">
+                      <span className="queue-sub">Min: {MIN_IMAGE_DISPLAY_SEC}s</span>
+                      <span className="queue-sub">Maks: {MAX_IMAGE_DISPLAY_SEC}s</span>
+                    </div>
+                  </div>
+                )}
+
+                {localError && (
+                  <div className="aero-alert aero-alert-error">{localError}</div>
+                )}
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button
+                    type="submit"
+                    className="aero-btn aero-btn-green"
+                    disabled={uploading || !activeRoom || slotsFull}
+                    title={
+                      slotsFull
+                        ? `Osiągnięto limit ${MAX_QUEUE_PER_USER} klipów w kolejce`
+                        : "Wyślij i dodaj do kolejki pokoju"
+                    }
+                  >
+                    {uploading
+                      ? "Wysyłanie i przetwarzanie..."
+                      : slotsFull
+                        ? `Limit kolejki (${MAX_QUEUE_PER_USER}/${MAX_QUEUE_PER_USER})`
+                        : "Wyślij do pokoju"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        )
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <form onSubmit={(e) => void handlePreviewLink(e)}>
+            <div className="link-input-row">
+              <input
+                type="url"
+                className="aero-input"
+                value={linkUrl}
+                onChange={(e) => {
+                  setLinkUrl(e.target.value);
+                  setLinkError(null);
+                }}
+                placeholder="Wklej link z YouTube, TikTok, Reddit lub Facebook..."
+                required
+              />
+              <button
+                type="submit"
+                className="aero-btn aero-btn-primary"
+                disabled={previewLoading || linkUrl.trim().length === 0}
+              >
+                {previewLoading ? "Sprawdzanie..." : "Podgląd linku"}
+              </button>
+            </div>
+            {detectedProvider && (
+              <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 6 }}>
+                <span className="queue-sub">Wykryto źródło:</span>
+                <ProviderBadge provider={detectedProvider} />
+              </div>
+            )}
+          </form>
+
+          {linkError && (
+            <div className="aero-alert aero-alert-error">{linkError}</div>
+          )}
+
+          {linkPreview && (
+            <div className="preview-split">
+              <div className="media-preview-box">
+                {linkPreview.previewStreamUrl ? (
+                  <video
+                    ref={linkVideoRef}
+                    src={linkPreview.previewStreamUrl}
+                    poster={linkPreview.thumbnailUrl ?? undefined}
+                    controls
+                    playsInline
+                  />
+                ) : linkPreview.thumbnailUrl ? (
+                  <img src={linkPreview.thumbnailUrl} alt={linkPreview.title} />
+                ) : (
+                  <div className="overlay-idle">
+                    <FilmIcon size={28} />
+                    <span>Brak miniatury</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="composer-controls">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                  <ProviderBadge provider={linkPreview.provider} />
+                  {linkPreview.durationSec !== null && (
+                    <span className="aero-pill">
+                      Długość źródła: {formatDurationSec(linkPreview.durationSec)}
+                    </span>
+                  )}
+                </div>
+
+                <label className="aero-label">
+                  Tytuł klipu
+                  <input
+                    type="text"
+                    className="aero-input"
+                    value={linkTitle}
+                    onChange={(e) => setLinkTitle(e.target.value)}
+                    maxLength={255}
+                  />
+                </label>
+
+                <TrimRangeSlider
+                  totalDurationSec={linkPreview.durationSec ?? roomMaxClipSec}
+                  roomMaxClipSec={roomMaxClipSec}
+                  startSec={linkStartSec}
+                  endSec={linkEndSec}
+                  onChange={(nextStart, nextEnd) => {
+                    setLinkStartSec(nextStart);
+                    setLinkEndSec(nextEnd);
+                  }}
+                  onScrubPreview={(timeSec) => {
+                    if (linkVideoRef.current) {
+                      linkVideoRef.current.currentTime = timeSec;
+                    }
+                  }}
+                />
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="aero-btn"
+                    onClick={() => {
+                      setLinkPreview(null);
+                      setLinkError(null);
+                    }}
+                    disabled={linkSubmitting}
+                  >
+                    Anuluj
+                  </button>
+                  <button
+                    type="button"
+                    className="aero-btn aero-btn-green"
+                    disabled={linkSubmitting || !activeRoom || slotsFull}
+                    onClick={() => void handleEnqueueLink()}
+                  >
+                    {linkSubmitting
+                      ? "Dodawanie..."
+                      : slotsFull
+                        ? `Limit kolejki (${MAX_QUEUE_PER_USER}/${MAX_QUEUE_PER_USER})`
+                        : "Dodaj do kolejki"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
