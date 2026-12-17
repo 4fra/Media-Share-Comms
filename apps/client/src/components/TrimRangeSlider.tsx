@@ -1,5 +1,12 @@
+import { useEffect, useState } from "react";
 import { MIN_VIDEO_DURATION_SEC } from "@media-share/shared";
-import { clampTrimRange, formatDurationSec } from "../utils/mediaLimits";
+import {
+  clampTrimRange,
+  formatDurationSec,
+  formatSecondsInputValue,
+  parseDecimalSeconds,
+  roundSeconds,
+} from "../utils/mediaLimits";
 
 interface TrimRangeSliderProps {
   totalDurationSec: number;
@@ -21,13 +28,30 @@ export function TrimRangeSlider({
   const safeTotal = Math.max(
     MIN_VIDEO_DURATION_SEC,
     Number.isFinite(totalDurationSec) && totalDurationSec > 0
-      ? totalDurationSec
+      ? roundSeconds(totalDurationSec)
       : roomMaxClipSec,
   );
 
   const clamped = clampTrimRange(startSec, endSec, roomMaxClipSec, safeTotal);
   const startPercent = Math.min(100, Math.max(0, (clamped.startSec / safeTotal) * 100));
   const endPercent = Math.min(100, Math.max(startPercent, (clamped.endSec / safeTotal) * 100));
+
+  const [editingField, setEditingField] = useState<"start" | "end" | null>(null);
+  const [startDraft, setStartDraft] = useState(() =>
+    formatSecondsInputValue(clamped.startSec),
+  );
+  const [endDraft, setEndDraft] = useState(() =>
+    formatSecondsInputValue(clamped.endSec),
+  );
+
+  useEffect(() => {
+    if (editingField !== "start") {
+      setStartDraft(formatSecondsInputValue(clamped.startSec));
+    }
+    if (editingField !== "end") {
+      setEndDraft(formatSecondsInputValue(clamped.endSec));
+    }
+  }, [clamped.startSec, clamped.endSec, editingField]);
 
   function handleStartChange(nextStartRaw: number) {
     let nextEnd = clamped.endSec;
@@ -52,6 +76,49 @@ export function TrimRangeSlider({
     onChange(next.startSec, next.endSec);
     onScrubPreview?.(next.endSec);
   }
+
+  function handleStartInputChange(raw: string) {
+    setStartDraft(raw);
+    const parsed = parseDecimalSeconds(raw);
+    if (parsed !== null) {
+      handleStartChange(parsed);
+    }
+  }
+
+  function handleEndInputChange(raw: string) {
+    setEndDraft(raw);
+    const parsed = parseDecimalSeconds(raw);
+    if (parsed !== null) {
+      handleEndChange(parsed);
+    }
+  }
+
+  function commitStartDraft() {
+    const parsed = parseDecimalSeconds(startDraft);
+    if (parsed !== null) {
+      handleStartChange(parsed);
+    } else {
+      setStartDraft(formatSecondsInputValue(clamped.startSec));
+    }
+    setEditingField(null);
+  }
+
+  function commitEndDraft() {
+    const parsed = parseDecimalSeconds(endDraft);
+    if (parsed !== null) {
+      handleEndChange(parsed);
+    } else {
+      setEndDraft(formatSecondsInputValue(clamped.endSec));
+    }
+    setEditingField(null);
+  }
+
+  const maxStartBound = Math.max(
+    clamped.startSec,
+    roundSeconds(Math.max(0, safeTotal - MIN_VIDEO_DURATION_SEC)),
+  );
+  const minEndBound = Math.min(clamped.endSec, MIN_VIDEO_DURATION_SEC);
+  const maxEndBound = Math.max(clamped.endSec, roundSeconds(safeTotal));
 
   return (
     <div className="trim-box">
@@ -102,10 +169,20 @@ export function TrimRangeSlider({
             type="number"
             className="aero-input"
             min={0}
-            max={Math.max(0, Number((safeTotal - MIN_VIDEO_DURATION_SEC).toFixed(1)))}
-            step={0.5}
-            value={clamped.startSec}
-            onChange={(e) => handleStartChange(Number(e.target.value))}
+            max={maxStartBound}
+            step="any"
+            inputMode="decimal"
+            value={startDraft}
+            onFocus={() => setEditingField("start")}
+            onChange={(e) => handleStartInputChange(e.target.value)}
+            onBlur={commitStartDraft}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitStartDraft();
+                e.currentTarget.blur();
+              }
+            }}
           />
         </label>
 
@@ -118,11 +195,21 @@ export function TrimRangeSlider({
           <input
             type="number"
             className="aero-input"
-            min={MIN_VIDEO_DURATION_SEC}
-            max={Number(safeTotal.toFixed(1))}
-            step={0.5}
-            value={clamped.endSec}
-            onChange={(e) => handleEndChange(Number(e.target.value))}
+            min={minEndBound}
+            max={maxEndBound}
+            step="any"
+            inputMode="decimal"
+            value={endDraft}
+            onFocus={() => setEditingField("end")}
+            onChange={(e) => handleEndInputChange(e.target.value)}
+            onBlur={commitEndDraft}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitEndDraft();
+                e.currentTarget.blur();
+              }
+            }}
           />
         </label>
       </div>

@@ -64,21 +64,31 @@ export const queueEntrySchema = z.object({
 });
 export type QueueEntry = z.infer<typeof queueEntrySchema>;
 
+const DURATION_EPSILON = 1e-6;
+
 export const videoTrimRangeSchema = z
   .object({
-    startSec: z.number().min(0),
-    endSec: z.number().positive(),
+    startSec: z.number().finite().min(0),
+    endSec: z.number().finite().positive(),
   })
   .superRefine((val, ctx) => {
+    if (val.endSec <= val.startSec) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endSec"],
+        message: "endSec must be greater than startSec",
+      });
+      return;
+    }
     const duration = val.endSec - val.startSec;
-    if (duration < MIN_VIDEO_DURATION_SEC) {
+    if (duration + DURATION_EPSILON < MIN_VIDEO_DURATION_SEC) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["endSec"],
         message: `Clip duration must be at least ${MIN_VIDEO_DURATION_SEC}s`,
       });
     }
-    if (duration > MAX_VIDEO_DURATION_SEC) {
+    if (duration - DURATION_EPSILON > MAX_VIDEO_DURATION_SEC) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["endSec"],
@@ -90,6 +100,7 @@ export type VideoTrimRange = z.infer<typeof videoTrimRangeSchema>;
 
 export const imageDisplaySecSchema = z
   .number()
+  .finite()
   .min(
     MIN_IMAGE_DISPLAY_SEC,
     `Image/GIF display time must be at least ${MIN_IMAGE_DISPLAY_SEC}s`,
@@ -113,8 +124,8 @@ export const uploadMediaFieldsSchema = z
         `File size cannot exceed ${MAX_FILE_SIZE_BYTES} bytes (50 MB)`,
       ),
     title: z.string().trim().min(1).max(255).optional(),
-    startSec: z.number().min(0).optional(),
-    endSec: z.number().positive().optional(),
+    startSec: z.number().finite().min(0).optional(),
+    endSec: z.number().finite().positive().optional(),
     displaySec: imageDisplaySecSchema.optional(),
   })
   .superRefine((val, ctx) => {
@@ -129,15 +140,23 @@ export const uploadMediaFieldsSchema = z
           });
           return;
         }
+        if (val.endSec <= val.startSec) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["endSec"],
+            message: "endSec must be greater than startSec",
+          });
+          return;
+        }
         const duration = val.endSec - val.startSec;
-        if (duration < MIN_VIDEO_DURATION_SEC) {
+        if (duration + DURATION_EPSILON < MIN_VIDEO_DURATION_SEC) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ["endSec"],
             message: `Video trim duration must be at least ${MIN_VIDEO_DURATION_SEC}s`,
           });
         }
-        if (duration > MAX_VIDEO_DURATION_SEC) {
+        if (duration - DURATION_EPSILON > MAX_VIDEO_DURATION_SEC) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ["endSec"],
@@ -164,11 +183,11 @@ export const linkPreviewResponseSchema = z.object({
   url: allowedMediaUrlSchema,
   provider: mediaProviderSchema,
   title: z.string().min(1).max(255),
-  durationSec: z.number().positive().nullable(),
+  durationSec: z.number().finite().positive().nullable(),
   thumbnailUrl: z.string().url().nullable(),
   previewStreamUrl: z.string().min(1).nullable(),
-  defaultStartSec: z.number().min(0),
-  defaultEndSec: z.number().positive(),
+  defaultStartSec: z.number().finite().min(0),
+  defaultEndSec: z.number().finite().positive(),
 });
 export type LinkPreviewResponse = z.infer<typeof linkPreviewResponseSchema>;
 
@@ -177,20 +196,28 @@ export const enqueueVideoLinkRequestSchema = z
     roomId: uuidSchema,
     source: z.literal("link"),
     url: allowedMediaUrlSchema,
-    startSec: z.number().min(0).default(0),
-    endSec: z.number().positive(),
+    startSec: z.number().finite().min(0).default(0),
+    endSec: z.number().finite().positive(),
     title: z.string().trim().min(1).max(255).optional(),
   })
   .superRefine((val, ctx) => {
+    if (val.endSec <= val.startSec) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endSec"],
+        message: "endSec must be greater than startSec",
+      });
+      return;
+    }
     const duration = val.endSec - val.startSec;
-    if (duration < MIN_VIDEO_DURATION_SEC) {
+    if (duration + DURATION_EPSILON < MIN_VIDEO_DURATION_SEC) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["endSec"],
         message: `Clip duration must be at least ${MIN_VIDEO_DURATION_SEC}s`,
       });
     }
-    if (duration > MAX_VIDEO_DURATION_SEC) {
+    if (duration - DURATION_EPSILON > MAX_VIDEO_DURATION_SEC) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["endSec"],
@@ -217,19 +244,27 @@ export const enqueueVideoMediaRequestSchema = z
     roomId: uuidSchema,
     source: z.literal("upload"),
     mediaItemId: uuidSchema,
-    startSec: z.number().min(0),
-    endSec: z.number().positive(),
+    startSec: z.number().finite().min(0),
+    endSec: z.number().finite().positive(),
   })
   .superRefine((val, ctx) => {
+    if (val.endSec <= val.startSec) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endSec"],
+        message: "endSec must be greater than startSec",
+      });
+      return;
+    }
     const duration = val.endSec - val.startSec;
-    if (duration < MIN_VIDEO_DURATION_SEC) {
+    if (duration + DURATION_EPSILON < MIN_VIDEO_DURATION_SEC) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["endSec"],
         message: `Clip duration must be at least ${MIN_VIDEO_DURATION_SEC}s`,
       });
     }
-    if (duration > MAX_VIDEO_DURATION_SEC) {
+    if (duration - DURATION_EPSILON > MAX_VIDEO_DURATION_SEC) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["endSec"],

@@ -21,6 +21,8 @@ import type { AppEnv } from "../../src/config/env.js";
 import type { AppDatabase } from "../../src/db/index.js";
 import type { MediaItemRow, QueueEntryRow } from "../../src/db/schema.js";
 import {
+  ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
+  HTTPS_YTDLP_FORMAT_SELECTOR,
   MediaHttpError,
   ProcessExecutionError,
   defaultProcessRunner,
@@ -28,6 +30,7 @@ import {
   type CreateMediaAndEnqueueInput,
   type DnsLookupFn,
   type ExecFileCallOptions,
+  type ExecFileOutput,
   type MediaPipelineService,
   type MediaProcessRunner,
   type MediaRepository,
@@ -316,6 +319,13 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
   let failBinary: string | null;
   let probeDurationSec: number;
   let dnsLookupImpl: DnsLookupFn;
+  let customExecFile:
+    | ((
+        binary: string,
+        args: readonly string[],
+        options: ExecFileCallOptions,
+      ) => Promise<ExecFileOutput | null>)
+    | null;
 
   beforeEach(async () => {
     storageDir = await mkdtemp(path.join(os.tmpdir(), "media-pipeline-test-"));
@@ -323,6 +333,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     failBinary = null;
     probeDurationSec = 120;
     runnerCalls = [];
+    customExecFile = null;
     dnsLookupImpl = async () => [{ address: "142.250.190.46", family: 4 }];
 
     repository = new InMemoryMediaRepository(() => {
@@ -348,6 +359,13 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     const fakeRunner: MediaProcessRunner = {
       async execFile(binary, args, options) {
         runnerCalls.push({ binary, args, options });
+
+        if (customExecFile) {
+          const override = await customExecFile(binary, args, options);
+          if (override !== null) {
+            return override;
+          }
+        }
 
         if (failBinary === binary) {
           throw new ProcessExecutionError(
@@ -522,12 +540,14 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "--no-playlist",
       "--no-warnings",
       "--skip-download",
+      "--js-runtimes",
+      "node",
       "--socket-timeout",
       "15",
       "--retries",
       "2",
       "--use-extractors",
-      "youtube,youtube:clip,tiktok,tiktok:vm,reddit,facebook,facebook:reel,facebookredirecturl,-generic",
+      "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo,-generic",
       "--",
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s",
     ]);
@@ -1026,5 +1046,176 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(retryCalls[0]?.join(" ")).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(retryCalls[1]?.join(" ")).toContain("aresample=48000");
     expect(retryCalls[1]?.join(" ")).not.toContain("loudnorm");
+  });
+
+  it("quotes HTTPS url filter in yt-dlp format selector and supports fractional startSec/endSec/displaySec", async () => {
+    expect(HTTPS_YTDLP_FORMAT_SELECTOR).toContain("url^='https://'");
+    expect(HTTPS_YTDLP_FORMAT_SELECTOR).not.toContain("url^=https://]");
+
+    // Link enqueue with fractional seconds
+    const enqueueRes = await app.inject({
+      method: "POST",
+      url: "/api/media/enqueue",
+      payload: {
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://youtu.be/dQw4w9WgXcQ",
+        startSec: 1.5,
+        endSec: 6.5,
+      },
+    });
+    expect(enqueueRes.statusCode).toBe(202);
+    await service.waitForBackgroundJobs();
+
+    const ytdlpCall = runnerCalls.find((c) => c.binary === "yt-dlp");
+    expect(ytdlpCall?.args).toContain("--js-runtimes");
+    expect(ytdlpCall?.args).toContain("node");
+    expect(ytdlpCall?.args).toContain("*1.5-6.5");
+    expect(ytdlpCall?.args).toContain(HTTPS_YTDLP_FORMAT_SELECTOR);
+
+    const linkFfmpeg = runnerCalls.find((c) => c.binary === "ffmpeg");
+    expect(linkFfmpeg?.args).toContain("-t");
+    expect(linkFfmpeg?.args).toContain("5");
+
+    // Multipart upload with comma decimals (startSec="1,5", endSec="6,5") and fractional displaySec
+    runnerCalls = [];
+    const mpVideo = buildMultipartPayload({
+      fields: {
+        roomId: ROOM_ID,
+        title: "Comma Fractional Clip",
+        startSec: "1,5",
+        endSec: "6,5",
+      },
+      file: {
+        fieldName: "file",
+        fileName: "clip.mp4",
+        contentType: "video/mp4",
+        data: VALID_MP4_BYTES,
+      },
+    });
+    const upVideo = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": mpVideo.contentType },
+      payload: mpVideo.body,
+    });
+    expect(upVideo.statusCode).toBe(201);
+    const upFfmpeg = runnerCalls.find((c) => c.binary === "ffmpeg");
+    expect(upFfmpeg?.args).toContain("-ss");
+    expect(upFfmpeg?.args).toContain("1.5");
+    expect(upFfmpeg?.args).toContain("-t");
+    expect(upFfmpeg?.args).toContain("5");
+
+    const mpImage = buildMultipartPayload({
+      fields: {
+        roomId: ROOM_ID,
+        title: "Fractional Image",
+        displaySec: "4,5",
+      },
+      file: {
+        fieldName: "file",
+        fileName: "meme.png",
+        contentType: "image/png",
+        data: VALID_PNG_BYTES,
+      },
+    });
+    const upImage = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": mpImage.contentType },
+      payload: mpImage.body,
+    });
+    expect(upImage.statusCode).toBe(201);
+    expect(uploadMediaResponseSchema.parse(upImage.json()).mediaItem.durationMs).toBe(4500);
+  });
+
+  it("uses --impersonate chrome for Reddit and falls back cleanly without --impersonate or onto v.redd.it HLS", async () => {
+    // 1. Reddit share link uses extractors with generic and retries without --impersonate when unavailable
+    let impersonateRetried = false;
+    customExecFile = async (binary, args) => {
+      if (binary === "yt-dlp" && args.includes("--impersonate")) {
+        impersonateRetried = true;
+        throw new ProcessExecutionError(
+          "yt-dlp",
+          "impersonate unavailable",
+          1,
+          false,
+          'YoutubeDLError: Impersonate target "chrome" is not available',
+        );
+      }
+      return null;
+    };
+
+    const sharePreview = await app.inject({
+      method: "POST",
+      url: "/api/media/preview-link",
+      payload: { url: "https://www.reddit.com/r/videos/s/ShareId123" },
+    });
+    expect(sharePreview.statusCode).toBe(200);
+    expect(impersonateRetried).toBe(true);
+    expect(runnerCalls).toHaveLength(2);
+    expect(runnerCalls[0]?.args).toContain("--impersonate");
+    expect(runnerCalls[0]?.args).toContain(ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC);
+    expect(runnerCalls[1]?.args).not.toContain("--impersonate");
+
+    // 2. v.redd.it falls back to SSRF-validated HLSPlaylist.m3u8 on preview and download when www.reddit.com returns 403
+    runnerCalls = [];
+    customExecFile = async (binary, args) => {
+      if (binary === "yt-dlp") {
+        const target = args[args.length - 1] ?? "";
+        if (!target.includes("HLSPlaylist.m3u8")) {
+          throw new ProcessExecutionError(
+            "yt-dlp",
+            "reddit blocked",
+            1,
+            false,
+            "ERROR: [Reddit] zv89llsvexdz: Account authentication is required.",
+          );
+        }
+        if (args.includes("--dump-single-json")) {
+          return {
+            stdout: JSON.stringify({
+              title: "HLSPlaylist",
+              duration: 11,
+              thumbnail: null,
+            }),
+            stderr: "",
+          };
+        }
+      }
+      return null;
+    };
+
+    const vreddPreview = await app.inject({
+      method: "POST",
+      url: "/api/media/preview-link",
+      payload: { url: "https://v.redd.it/zv89llsvexdz" },
+    });
+    expect(vreddPreview.statusCode).toBe(200);
+    const previewBody = linkPreviewResponseSchema.parse(vreddPreview.json());
+    expect(previewBody.url).toBe("https://v.redd.it/zv89llsvexdz/HLSPlaylist.m3u8");
+    expect(previewBody.title).toBe("Reddit video (zv89llsvexdz)");
+    expect(previewBody.durationSec).toBe(11);
+
+    const statusEvents: WsServerMediaStatus[] = [];
+    events.on("media:status", (evt) => statusEvents.push(evt));
+    const vreddEnqueue = await app.inject({
+      method: "POST",
+      url: "/api/media/enqueue",
+      payload: {
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://v.redd.it/zv89llsvexdz",
+        startSec: 1.5,
+        endSec: 6.5,
+      },
+    });
+    expect(vreddEnqueue.statusCode).toBe(202);
+    await service.waitForBackgroundJobs();
+    expect(statusEvents.map((e) => e.status)).toEqual([
+      "processing",
+      "processing",
+      "ready",
+    ]);
   });
 });

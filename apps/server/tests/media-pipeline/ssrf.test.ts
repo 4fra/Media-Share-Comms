@@ -180,16 +180,19 @@ describe("SSRF Protection (ssrf.ts)", () => {
   });
 
   describe("parseTimestampSecFromUrl", () => {
-    it("parses numeric, suffix, HMS, start, and hash timestamps", () => {
+    it("parses numeric, fractional, suffix, HMS, start, and hash timestamps", () => {
       expect(
         parseTimestampSecFromUrl("https://youtu.be/abc?t=90"),
       ).toBe(90);
       expect(
+        parseTimestampSecFromUrl("https://youtu.be/abc?t=12.5"),
+      ).toBe(12.5);
+      expect(
         parseTimestampSecFromUrl("https://www.youtube.com/watch?v=abc&t=45s"),
       ).toBe(45);
       expect(
-        parseTimestampSecFromUrl("https://www.youtube.com/watch?v=abc&t=1m30s"),
-      ).toBe(90);
+        parseTimestampSecFromUrl("https://www.youtube.com/watch?v=abc&t=1m30.25s"),
+      ).toBe(90.25);
       expect(
         parseTimestampSecFromUrl(
           "https://www.youtube.com/watch?v=abc&t=1h2m3s",
@@ -373,6 +376,94 @@ describe("SSRF Protection (ssrf.ts)", () => {
           fetchFn: loopFetch,
         }),
       ).rejects.toThrow(/redirect loop/i);
+    });
+
+    it("falls back from HEAD 403 to GET for Reddit share/short links while still validating hops", async () => {
+      const methods: string[] = [];
+      const fetchFn: RedirectFetchFn = async (url, method) => {
+        methods.push(`${method}:${url}`);
+        if (method === "HEAD") {
+          return { status: 403, location: null };
+        }
+        if (url === "https://www.reddit.com/r/videos/s/ShareToken1") {
+          return {
+            status: 302,
+            location: "https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
+          };
+        }
+        return { status: 403, location: null };
+      };
+
+      const resolved = await resolveSafeMediaRedirects(
+        "https://www.reddit.com/r/videos/s/ShareToken1",
+        { dnsLookup: publicDns, fetchFn },
+      );
+      expect(resolved.href).toBe(
+        "https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
+      );
+      expect(methods).toEqual([
+        "HEAD:https://www.reddit.com/r/videos/s/ShareToken1",
+        "GET:https://www.reddit.com/r/videos/s/ShareToken1",
+        "HEAD:https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
+        "GET:https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
+      ]);
+    });
+
+    it("returns validated URL immediately on HTTP 429 without retrying GET", async () => {
+      const methods: string[] = [];
+      const fetchFn: RedirectFetchFn = async (url, method) => {
+        methods.push(`${method}:${url}`);
+        return { status: 429, location: null };
+      };
+
+      const resolved = await resolveSafeMediaRedirects(
+        "https://old.reddit.com/r/videos/comments/6rrwyj/test/",
+        { dnsLookup: publicDns, fetchFn },
+      );
+      expect(resolved.href).toBe(
+        "https://old.reddit.com/r/videos/comments/6rrwyj/test/",
+      );
+      expect(methods).toEqual([
+        "HEAD:https://old.reddit.com/r/videos/comments/6rrwyj/test/",
+      ]);
+    });
+
+    it("stops on Reddit /over18 and /login interstitial redirects while still blocking unsafe redirect targets", async () => {
+      const over18Fetch: RedirectFetchFn = async () => ({
+        status: 302,
+        location: "https://www.reddit.com/over18?dest=https%3A%2F%2Fwww.reddit.com%2Fr%2Fvideos%2Fcomments%2Fabc%2F",
+      });
+
+      const resolvedOver18 = await resolveSafeMediaRedirects(
+        "https://www.reddit.com/r/videos/comments/abc/test/",
+        { dnsLookup: publicDns, fetchFn: over18Fetch },
+      );
+      expect(resolvedOver18.href).toBe(
+        "https://www.reddit.com/r/videos/comments/abc/test/",
+      );
+
+      const loginFetch: RedirectFetchFn = async () => ({
+        status: 302,
+        location: "https://www.reddit.com/login/?dest=%2Fr%2Fvideos",
+      });
+      const resolvedLogin = await resolveSafeMediaRedirects(
+        "https://www.reddit.com/r/videos/comments/abc/test/",
+        { dnsLookup: publicDns, fetchFn: loginFetch },
+      );
+      expect(resolvedLogin.href).toBe(
+        "https://www.reddit.com/r/videos/comments/abc/test/",
+      );
+
+      const evilOver18Fetch: RedirectFetchFn = async () => ({
+        status: 302,
+        location: "http://127.0.0.1/over18",
+      });
+      await expect(
+        resolveSafeMediaRedirects(
+          "https://www.reddit.com/r/videos/comments/abc/test/",
+          { dnsLookup: publicDns, fetchFn: evilOver18Fetch },
+        ),
+      ).rejects.toBeInstanceOf(SsrfError);
     });
   });
 });

@@ -15,6 +15,9 @@ import {
   clampImageDisplaySec,
   clampTrimRange,
   countUserActiveSlots,
+  formatDurationSec,
+  formatSecondsInputValue,
+  parseDecimalSeconds,
   resolveAuthenticatedMediaUrl,
   shouldPlayOverlayForEvent,
   shouldSuppressOverlay,
@@ -71,6 +74,21 @@ describe("trim range & image display clamping", () => {
     expect(globalLimited.durationSec).toBe(MAX_VIDEO_DURATION_SEC);
   });
 
+  it("preserves fractional trim seconds without IEEE-754 drift", () => {
+    const hundredths = clampTrimRange(1.25, 6.75, 60, 30);
+    expect(hundredths.startSec).toBe(1.25);
+    expect(hundredths.endSec).toBe(6.75);
+    expect(hundredths.durationSec).toBe(5.5);
+
+    const exactOne = clampTrimRange(9.3, 10.3, 60, 30);
+    expect(exactOne.startSec).toBe(9.3);
+    expect(exactOne.endSec).toBe(10.3);
+    expect(exactOne.durationSec).toBe(1);
+
+    const exactRange = clampTrimRange(12.5, 27.3, 60, 60);
+    expect(exactRange.durationSec).toBe(14.8);
+  });
+
   it("enforces minimum 1s duration and clamps within source video length", () => {
     const tooShort = clampTrimRange(12, 12.2, 60, 40);
     expect(tooShort.startSec).toBe(12);
@@ -83,12 +101,35 @@ describe("trim range & image display clamping", () => {
     expect(nearEnd.durationSec).toBe(1);
   });
 
-  it("clamps image/GIF display duration strictly to 3..15s", () => {
+  it("clamps image/GIF display duration strictly to 3..15s while preserving decimals", () => {
     expect(clampImageDisplaySec(0)).toBe(MIN_IMAGE_DISPLAY_SEC);
     expect(clampImageDisplaySec(2.4)).toBe(MIN_IMAGE_DISPLAY_SEC);
-    expect(clampImageDisplaySec(7.2)).toBe(7);
+    expect(clampImageDisplaySec(3.5)).toBe(3.5);
+    expect(clampImageDisplaySec(7.2)).toBe(7.2);
+    expect(clampImageDisplaySec(7.25)).toBe(7.25);
     expect(clampImageDisplaySec(99)).toBe(MAX_IMAGE_DISPLAY_SEC);
     expect(clampImageDisplaySec(Number.NaN)).toBe(DEFAULT_IMAGE_DISPLAY_SEC);
+  });
+
+  it("parses dot and comma decimal inputs and formats durations cleanly", () => {
+    expect(parseDecimalSeconds("1.5")).toBe(1.5);
+    expect(parseDecimalSeconds("1,5")).toBe(1.5);
+    expect(parseDecimalSeconds(" 12.25 ")).toBe(12.25);
+    expect(parseDecimalSeconds("0")).toBe(0);
+
+    expect(parseDecimalSeconds("")).toBeNull();
+    expect(parseDecimalSeconds("-1")).toBeNull();
+    expect(parseDecimalSeconds("1,2,3")).toBeNull();
+    expect(parseDecimalSeconds("abc")).toBeNull();
+
+    expect(formatSecondsInputValue(1.5)).toBe("1.5");
+    expect(formatSecondsInputValue(12.0)).toBe("12");
+    expect(formatSecondsInputValue(7.25)).toBe("7.25");
+
+    expect(formatDurationSec(1.2)).toBe("1.2s");
+    expect(formatDurationSec(1.25)).toBe("1.25s");
+    expect(formatDurationSec(5)).toBe("5s");
+    expect(formatDurationSec(90)).toBe("1:30");
   });
 });
 

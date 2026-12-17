@@ -41,6 +41,8 @@ describe("allowedMediaUrlSchema & domain detection", () => {
     ["https://vt.tiktok.com/ZS8abc123/", "tiktok"],
     ["https://www.reddit.com/r/videos/comments/abc123/test/", "reddit"],
     ["https://old.reddit.com/r/funny/comments/xyz/", "reddit"],
+    ["https://www.reddit.com/r/videos/s/abc123XYZ", "reddit"],
+    ["https://www.reddit.com/video/zv89llsvexdz", "reddit"],
     ["https://redd.it/abc123", "reddit"],
     ["https://v.redd.it/abcdef12345", "reddit"],
     ["https://www.facebook.com/watch/?v=1234567890", "facebook"],

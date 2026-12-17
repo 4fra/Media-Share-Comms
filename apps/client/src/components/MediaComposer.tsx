@@ -24,6 +24,8 @@ import {
   clampTrimRange,
   formatBytes,
   formatDurationSec,
+  formatSecondsInputValue,
+  parseDecimalSeconds,
   validateLocalMediaFile,
 } from "../utils/mediaLimits";
 import {
@@ -120,6 +122,10 @@ export function MediaComposer({
   const [localDisplaySec, setLocalDisplaySec] = useState(
     DEFAULT_IMAGE_DISPLAY_SEC,
   );
+  const [displayEditing, setDisplayEditing] = useState(false);
+  const [displayDraft, setDisplayDraft] = useState(() =>
+    formatSecondsInputValue(DEFAULT_IMAGE_DISPLAY_SEC),
+  );
   const [localError, setLocalError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
@@ -191,6 +197,12 @@ export function MediaComposer({
     };
   }, [localPreviewUrl]);
 
+  useEffect(() => {
+    if (!displayEditing) {
+      setDisplayDraft(formatSecondsInputValue(localDisplaySec));
+    }
+  }, [localDisplaySec, displayEditing]);
+
   // Re-clamp existing trim selections whenever the active room's maxClipSec changes.
   useEffect(() => {
     setLocalEndSec((prevEnd) => {
@@ -243,6 +255,8 @@ export function MediaComposer({
     setLocalPreviewUrl(objectUrl);
     setLocalTitle(file.name.replace(/\.[^.]+$/, "").slice(0, 255));
     setLocalDisplaySec(DEFAULT_IMAGE_DISPLAY_SEC);
+    setDisplayEditing(false);
+    setDisplayDraft(formatSecondsInputValue(DEFAULT_IMAGE_DISPLAY_SEC));
     setLocalStartSec(0);
     setLocalEndSec(Math.min(15, roomMaxClipSec));
     setLocalVideoDurationSec(roomMaxClipSec);
@@ -587,14 +601,14 @@ export function MediaComposer({
                   <div className="trim-box">
                     <div className="trim-header">
                       <span>Czas wyświetlania obrazka / GIF</span>
-                      <span className="aero-pill">{localDisplaySec}s</span>
+                      <span className="aero-pill">{formatSecondsInputValue(localDisplaySec)}s</span>
                     </div>
                     <input
                       type="range"
                       aria-label="Czas wyświetlania w sekundach"
                       min={MIN_IMAGE_DISPLAY_SEC}
                       max={MAX_IMAGE_DISPLAY_SEC}
-                      step={1}
+                      step={0.1}
                       value={localDisplaySec}
                       onChange={(e) =>
                         setLocalDisplaySec(clampImageDisplaySec(Number(e.target.value)))
@@ -603,6 +617,50 @@ export function MediaComposer({
                     />
                     <div className="trim-numeric-row">
                       <span className="queue-sub">Min: {MIN_IMAGE_DISPLAY_SEC}s</span>
+                      <label className="trim-num-field">
+                        Czas (s):
+                        <input
+                          type="number"
+                          className="aero-input"
+                          aria-label="Czas wyświetlania w sekundach (pole liczbowe)"
+                          min={MIN_IMAGE_DISPLAY_SEC}
+                          max={MAX_IMAGE_DISPLAY_SEC}
+                          step="any"
+                          inputMode="decimal"
+                          value={displayDraft}
+                          onFocus={() => setDisplayEditing(true)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setDisplayDraft(raw);
+                            const parsed = parseDecimalSeconds(raw);
+                            if (parsed !== null) {
+                              setLocalDisplaySec(clampImageDisplaySec(parsed));
+                            }
+                          }}
+                          onBlur={() => {
+                            const parsed = parseDecimalSeconds(displayDraft);
+                            if (parsed !== null) {
+                              setLocalDisplaySec(clampImageDisplaySec(parsed));
+                            } else {
+                              setDisplayDraft(formatSecondsInputValue(localDisplaySec));
+                            }
+                            setDisplayEditing(false);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const parsed = parseDecimalSeconds(displayDraft);
+                              if (parsed !== null) {
+                                setLocalDisplaySec(clampImageDisplaySec(parsed));
+                              } else {
+                                setDisplayDraft(formatSecondsInputValue(localDisplaySec));
+                              }
+                              setDisplayEditing(false);
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      </label>
                       <span className="queue-sub">Maks: {MAX_IMAGE_DISPLAY_SEC}s</span>
                     </div>
                   </div>

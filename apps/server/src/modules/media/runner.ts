@@ -19,36 +19,101 @@ export const MAX_VIDEO_HEIGHT = 720;
 export const MAX_VIDEO_FPS = 30;
 export const FFMPEG_THREADS = 4;
 
+const BASE_YTDLP_EXTRACTORS =
+  "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo";
+
 /**
  * Strictly restricts yt-dlp to the supported provider extractors and disables
  * the generic HTML scraper whenever the redirect resolver has produced a
  * canonical provider URL.
  */
-export const ALLOWED_YTDLP_EXTRACTORS =
-  "youtube,youtube:clip,tiktok,tiktok:vm,reddit,facebook,facebook:reel,facebookredirecturl,-generic";
+export const ALLOWED_YTDLP_EXTRACTORS = `${BASE_YTDLP_EXTRACTORS},-generic`;
 
 /**
- * Strictly requires HTTPS stream URLs (`url^=https://`) and prefers <=720p <=30fps
- * streams directly at download time to avoid pulling 4K60 unnecessarily.
+ * Allows the generic extractor alongside supported provider extractors for
+ * shortlinks, share links, and direct v.redd.it HLS/DASH playlist fallbacks.
+ */
+export const ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC = `${BASE_YTDLP_EXTRACTORS},generic`;
+
+/**
+ * Strictly requires HTTPS stream URLs (`url^='https://'`) and prefers <=720p <=30fps
+ * streams directly at download time to avoid pulling 4K60 unnecessarily, with
+ * video-only fallbacks for silent clips.
  */
 export const HTTPS_YTDLP_FORMAT_SELECTOR =
-  "bv*[url^=https://][height<=720][fps<=30]+ba[url^=https://]/bv*[url^=https://][height<=720]+ba[url^=https://]/b[url^=https://][height<=720]/bv*[url^=https://]+ba[url^=https://]/b[url^=https://]";
+  "bv*[url^='https://'][height<=720][fps<=30]+ba[url^='https://']/bv*[url^='https://'][height<=720]+ba[url^='https://']/b[url^='https://'][height<=720]/bv*[url^='https://']+ba[url^='https://']/b[url^='https://']/bv*[url^='https://'][height<=720][fps<=30]/bv*[url^='https://'][height<=720]/bv*[url^='https://']";
 
 const SHORTLINK_HOSTS = new Set([
   "redd.it",
   "v.redd.it",
   "fb.watch",
   "fb.com",
+  "vm.tiktok.com",
+  "vt.tiktok.com",
 ]);
 
-function isShortlinkFallbackUrl(safeUrl: SafeMediaUrl): boolean {
+export function isShortlinkFallbackUrl(safeUrl: SafeMediaUrl): boolean {
   if (SHORTLINK_HOSTS.has(safeUrl.hostname)) {
     return true;
   }
-  return (
-    safeUrl.provider === "facebook" &&
-    /\/share\/[rvp]\//i.test(safeUrl.href)
-  );
+  let pathname = "";
+  try {
+    pathname = new URL(safeUrl.href).pathname;
+  } catch {
+    pathname = safeUrl.href;
+  }
+  if (safeUrl.provider === "reddit") {
+    return (
+      /^\/(?:r|user)\/[^/]+\/s\/[^/?#]+/i.test(pathname) ||
+      /^\/video\/[a-z0-9_-]+/i.test(pathname)
+    );
+  }
+  return safeUrl.provider === "facebook" && /\/share\/[rvp]\//i.test(pathname);
+}
+
+export function isDirectVReddItPlaylistUrl(rawHref: string): boolean {
+  try {
+    const parsed = new URL(rawHref);
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    return (
+      host === "v.redd.it" &&
+      /^\/[a-zA-Z0-9_-]{6,32}\/(?:HLSPlaylist\.m3u8|DASHPlaylist\.mpd)$/i.test(
+        parsed.pathname,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function extractVReddItVideoId(rawHref: string): string | null {
+  try {
+    const parsed = new URL(rawHref);
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    if (host === "v.redd.it") {
+      const match =
+        /^\/([a-zA-Z0-9_-]{6,32})(?:\/(?:HLSPlaylist\.m3u8|DASHPlaylist\.mpd))?\/?$/i.exec(
+          parsed.pathname,
+        );
+      return match?.[1] ?? null;
+    }
+    if (host === "reddit.com" || host.endsWith(".reddit.com")) {
+      const match = /^\/video\/([a-zA-Z0-9_-]{6,32})\/?$/i.exec(
+        parsed.pathname,
+      );
+      return match?.[1] ?? null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildVReddItFallbackUrls(videoId: string): readonly string[] {
+  return [
+    `https://v.redd.it/${videoId}/HLSPlaylist.m3u8`,
+    `https://v.redd.it/${videoId}/DASHPlaylist.mpd`,
+  ];
 }
 
 export interface ExecFileCallOptions {
@@ -136,6 +201,37 @@ export function formatSecondsArg(seconds: number): string {
   return Number(clamped.toFixed(3)).toString();
 }
 
+const IMPERSONATION_FALLBACK_RE =
+  /impersonate target .* is not available|no impersonate target|curl:\s*\(6\)/i;
+
+async function execYtDlpWithOptionalImpersonate(
+  runner: MediaProcessRunner,
+  safeUrl: SafeMediaUrl,
+  buildArgs: (useImpersonate: boolean) => string[],
+  options: ExecFileCallOptions,
+): Promise<ExecFileOutput> {
+  const shouldTryImpersonate =
+    safeUrl.provider === "reddit" && !isDirectVReddItPlaylistUrl(safeUrl.href);
+
+  try {
+    return await runner.execFile(
+      "yt-dlp",
+      buildArgs(shouldTryImpersonate),
+      options,
+    );
+  } catch (err) {
+    if (
+      shouldTryImpersonate &&
+      err instanceof ProcessExecutionError &&
+      !err.killed &&
+      IMPERSONATION_FALLBACK_RE.test(err.stderr)
+    ) {
+      return await runner.execFile("yt-dlp", buildArgs(false), options);
+    }
+    throw err;
+  }
+}
+
 const ytdlpMetadataSchema = z
   .object({
     title: z.unknown().optional(),
@@ -166,28 +262,42 @@ export async function fetchLinkMetadata(
   runner: MediaProcessRunner,
   safeUrl: SafeMediaUrl,
 ): Promise<LinkMetadataResult> {
-  const args: string[] = [
-    "--ignore-config",
-    "--dump-single-json",
-    "--no-playlist",
-    "--no-warnings",
-    "--skip-download",
-    "--socket-timeout",
-    "15",
-    "--retries",
-    "2",
-  ];
+  const extractors = isShortlinkFallbackUrl(safeUrl)
+    ? ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC
+    : ALLOWED_YTDLP_EXTRACTORS;
 
-  if (!isShortlinkFallbackUrl(safeUrl)) {
-    args.push("--use-extractors", ALLOWED_YTDLP_EXTRACTORS);
-  }
+  const buildArgs = (useImpersonate: boolean): string[] => {
+    const args: string[] = [
+      "--ignore-config",
+      "--dump-single-json",
+      "--no-playlist",
+      "--no-warnings",
+      "--skip-download",
+      "--js-runtimes",
+      "node",
+      "--socket-timeout",
+      "15",
+      "--retries",
+      "2",
+      "--use-extractors",
+      extractors,
+    ];
+    if (useImpersonate) {
+      args.push("--impersonate", "chrome");
+    }
+    args.push("--", safeUrl.href);
+    return args;
+  };
 
-  args.push("--", safeUrl.href);
-
-  const { stdout } = await runner.execFile("yt-dlp", args, {
-    timeoutMs: PREVIEW_TIMEOUT_MS,
-    maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
-  });
+  const { stdout } = await execYtDlpWithOptionalImpersonate(
+    runner,
+    safeUrl,
+    buildArgs,
+    {
+      timeoutMs: PREVIEW_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
 
   let rawJson: unknown;
   try {
@@ -248,31 +358,39 @@ export async function downloadLinkSection(
 ): Promise<string> {
   const sectionSpec = `*${formatSecondsArg(startSec)}-${formatSecondsArg(endSec)}`;
   const outputTemplate = path.join(outputDir, "source.%(ext)s");
+  const extractors = isShortlinkFallbackUrl(safeUrl)
+    ? ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC
+    : ALLOWED_YTDLP_EXTRACTORS;
 
-  const args: string[] = [
-    "--ignore-config",
-    "--no-playlist",
-    "--no-warnings",
-    "--socket-timeout",
-    "15",
-    "--retries",
-    "2",
-    "--download-sections",
-    sectionSpec,
-    "--force-keyframes-at-cuts",
-    "--max-filesize",
-    `${MAX_FILE_SIZE_MB}M`,
-    "-f",
-    HTTPS_YTDLP_FORMAT_SELECTOR,
-  ];
+  const buildArgs = (useImpersonate: boolean): string[] => {
+    const args: string[] = [
+      "--ignore-config",
+      "--no-playlist",
+      "--no-warnings",
+      "--js-runtimes",
+      "node",
+      "--socket-timeout",
+      "15",
+      "--retries",
+      "2",
+      "--download-sections",
+      sectionSpec,
+      "--force-keyframes-at-cuts",
+      "--max-filesize",
+      `${MAX_FILE_SIZE_MB}M`,
+      "-f",
+      HTTPS_YTDLP_FORMAT_SELECTOR,
+      "--use-extractors",
+      extractors,
+    ];
+    if (useImpersonate) {
+      args.push("--impersonate", "chrome");
+    }
+    args.push("-o", outputTemplate, "--", safeUrl.href);
+    return args;
+  };
 
-  if (!isShortlinkFallbackUrl(safeUrl)) {
-    args.push("--use-extractors", ALLOWED_YTDLP_EXTRACTORS);
-  }
-
-  args.push("-o", outputTemplate, "--", safeUrl.href);
-
-  await runner.execFile("yt-dlp", args, {
+  await execYtDlpWithOptionalImpersonate(runner, safeUrl, buildArgs, {
     timeoutMs: DOWNLOAD_TIMEOUT_MS,
     maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
   });
