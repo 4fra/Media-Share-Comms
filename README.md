@@ -255,6 +255,15 @@ pnpm --filter client dev
 # Open http://localhost:1420 in your browser
 ```
 
+### Auto-aktualizacje, wydanie 1-click i Admin Push (PL)
+
+- **Automatyczne aktualizacje (Ed25519):** klient desktopowy Tauri v2 pobiera podpisane paczki z `GitHub Releases` (`latest.json`). 5 sekund po zalogowaniu sprawdza w tle dostępność nowej wersji; możesz też wywołać sprawdzenie ręcznie z dolnego paska albo z zasobnika systemowego (tray) i śledzić pasek postępu pobierania.
+- **Wydanie jednym kliknięciem (1-Click Release):** na GitHubie otwórz **Actions -> Release Desktop Client -> Run workflow**, podaj opcjonalną wersję (np. `0.2.0`), notatki wydania (`release_notes`) i zostaw `draft: false`. Workflow automatycznie podbije wersję (`scripts/bump-version.mjs`), zbuduje i podpisze instalatory dla Windowsa (`.exe`) oraz Linuksa (`.AppImage`) i opublikuje `latest.json`. Lokalnie wersję podbijesz też poleceniem:
+  ```bash
+  pnpm release:bump 0.2.0
+  ```
+- **Admin Push (powiadomienie znajomych na żywo):** po opublikowaniu wydania na GitHubie wejdź w aplikacji do zakładki **Admin / Diagnostyka**, kliknij **„Pobierz najnowszą wersję z GitHuba”**, a potem **„Wyślij powiadomienie do znajomych”** — wszyscy podłączeni użytkownicy ze starszą wersją natychmiast dostaną okno aktualizacji.
+
 ---
 
 ## 6. First Login & Sharing with Friends
@@ -306,3 +315,23 @@ cargo test
   1. Export a Netscape `cookies.txt` containing your YouTube and/or Reddit cookies (e.g. using the *"Get cookies.txt LOCALLY"* browser extension — use a throwaway/secondary account if you prefer).
   2. Save it next to `docker-compose.yml` as `./cookies.txt` (gitignored, and ensure it is readable by the non-root container user `uid 1001`, e.g. `chmod 644 cookies.txt`), uncomment `- ./cookies.txt:/app/cookies.txt:ro` in `docker-compose.yml`, and set `YTDLP_COOKIES_FILE=/app/cookies.txt` in `.env`. (Reddit requests automatically pass `--impersonate chrome` alongside cookies when `curl_cffi` is available.)
   3. Restart the server: `docker compose up -d server`. (The server copies `cookies.txt` to a private per-job temp file in `/tmp` so the read-only mount stays untouched.)
+
+### Szybkie wysyłanie z menu kontekstowego (PPM / Right-Click)
+
+Aplikacja desktopowa automatycznie rejestruje wpis **„Wyślij do Media Share Comms”** w menu kontekstowym systemowego menedżera plików (bez uprawnień administratora/root):
+
+- **Windows 10 / 11:** wpisy per-user pod `HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\MediaShareCommsSend` oraz `AppUserModelId` dla cichych powiadomień WinRT (automatycznie sprzątane podczas odinstalowania instalatora NSIS).
+- **Linux (Arch Linux, KDE Plasma 6/5 na Wayland/X11, GNOME, Cinnamon, XFCE, MATE, LXQt/LXDE, XDG):**
+  - **Dolphin (KDE):** `$XDG_DATA_HOME/kio/servicemenus/` (Plasma 6, z `chmod +x`) oraz `$XDG_DATA_HOME/kservices5/ServiceMenus/` (Plasma 5)
+  - **Files / Nautilus (GNOME):** bez-zależnościowy skrypt `$XDG_DATA_HOME/nautilus/scripts/Wyślij do Media Share Comms` oraz rozszerzenie `nautilus-python` (Nautilus 3.0 i 4.0) w `$XDG_DATA_HOME/nautilus-python/extensions/`
+  - **Nemo (Cinnamon):** `$XDG_DATA_HOME/nemo/actions/`
+  - **Thunar (XFCE):** bezpieczny wpis w `$XDG_CONFIG_HOME/Thunar/uca.xml` (zachowuje istniejące akcje)
+  - **Caja (MATE) / PCManFM(-Qt) / uniwersalny XDG:** skrypty Caja, akcje `file-manager/actions` oraz wpis `NoDisplay=true` w `applications/`
+  - **AppImage:** automatycznie używa ścieżki `$APPIMAGE` zamiast tymczasowego punktu montowania.
+
+#### Jak to działa i sterowanie CLI
+- Kliknięcie **Wyślij do Media Share Comms** wywołuje binarkę w trybie bezokienkowym (`--send-file <ścieżka>...`), nie otwiera głównego okna ani nie przejmuje fokusu — wysyła media bezpośrednio do aktywnego pokoju (klipy wideo są automatycznie przycinane do limitu pokoju na serwerze, obrazy używają domyślnego czasu ekspozycji) i pokazuje systemowe powiadomienie z wynikiem.
+- Integrację można włączyć lub wyłączyć checkboxem **Menu PPM** w pasku sterowania odbiornika (obok **Autostart**) lub z terminala:
+  - `--register-context-menu` — ręczna rejestracja wpisów bez uruchamiania GUI
+  - `--unregister-context-menu` — usunięcie wszystkich wpisów menu kontekstowego
+  - `--send-file <plik1> [plik2...]` — natychmiastowa bezokienkowa wysyłka do aktywnego pokoju

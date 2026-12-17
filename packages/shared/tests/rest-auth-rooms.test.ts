@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   NUDGE_COOLDOWN_SEC,
+  adminBroadcastUpdateRequestSchema,
+  adminBroadcastUpdateResponseSchema,
   adminCleanupResponseSchema,
   adminStatsResponseSchema,
   banUserRequestSchema,
@@ -296,5 +298,81 @@ describe("Admin Diagnostics REST schemas", () => {
         cleanedAt: SAMPLE_ISO,
       }).success,
     ).toBe(true);
+  });
+
+  it("validates adminBroadcastUpdateRequestSchema and adminBroadcastUpdateResponseSchema", () => {
+    const minimalReq = adminBroadcastUpdateRequestSchema.safeParse({
+      version: "0.2.0",
+    });
+    expect(minimalReq.success).toBe(true);
+    if (minimalReq.success) {
+      expect(minimalReq.data.mandatory).toBe(false);
+    }
+
+    const fullReq = adminBroadcastUpdateRequestSchema.safeParse({
+      version: " 0.2.1-rc.1 ",
+      notes: "  Floating overlay resize + room chat  ",
+      mandatory: true,
+    });
+    expect(fullReq.success).toBe(true);
+    if (fullReq.success) {
+      expect(fullReq.data.version).toBe("0.2.1-rc.1");
+      expect(fullReq.data.notes).toBe("Floating overlay resize + room chat");
+      expect(fullReq.data.mandatory).toBe(true);
+    }
+
+    for (const badVersion of ["0.2", "v0.2.0", "1.2.3.4", "latest", "", "   "]) {
+      expect(
+        adminBroadcastUpdateRequestSchema.safeParse({ version: badVersion })
+          .success,
+      ).toBe(false);
+    }
+
+    expect(
+      adminBroadcastUpdateRequestSchema.safeParse({
+        version: "0.2.0",
+        notes: "a".repeat(4001),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      adminBroadcastUpdateResponseSchema.safeParse({
+        version: "0.2.0",
+        notifiedClients: 5,
+        publishedAt: SAMPLE_ISO,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      adminBroadcastUpdateResponseSchema.safeParse({
+        version: "0.2.0",
+        notifiedClients: 0,
+        publishedAt: SAMPLE_ISO,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      adminBroadcastUpdateResponseSchema.safeParse({
+        version: "0.2.0",
+        notifiedClients: -1,
+        publishedAt: SAMPLE_ISO,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      adminBroadcastUpdateResponseSchema.safeParse({
+        version: "",
+        notifiedClients: 1,
+        publishedAt: SAMPLE_ISO,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      adminBroadcastUpdateResponseSchema.safeParse({
+        version: "0.2.0",
+        notifiedClients: 1,
+        publishedAt: "not-a-date",
+      }).success,
+    ).toBe(false);
   });
 });

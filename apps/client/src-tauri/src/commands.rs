@@ -12,6 +12,7 @@ use tauri::Emitter;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::chat_overlay;
 use crate::overlay::{self, OverlayCommandEvent, OverlayPosition};
 use crate::tray::{self, PresenceStatus};
 
@@ -38,6 +39,43 @@ pub struct UpdaterProgressEvent {
     pub content_length: Option<u64>,
 }
 
+/// Translates raw Tauri updater errors into clear, actionable Polish diagnostic messages.
+pub fn classify_updater_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+
+    if raw.contains("REPLACE_WITH_")
+        || lower.contains("invalid public key")
+        || lower.contains("pubkey")
+        || lower.contains("base64")
+    {
+        return "Auto-updater nie jest skonfigurowany (brak poprawnego klucza podpisu Ed25519 w tauri.conf.json)."
+            .to_string();
+    }
+
+    if lower.contains("404")
+        || lower.contains("could not fetch a valid release json")
+        || lower.contains("status code 404")
+    {
+        return "Brak opublikowanych wydań klienta na GitHub Releases (404). Uruchom workflow 'Release Desktop Client', aby opublikować pierwszą wersję."
+            .to_string();
+    }
+
+    if lower.contains("signature") || lower.contains("verify") {
+        return "Nieprawidłowy podpis kryptograficzny pakietu aktualizacji.".to_string();
+    }
+
+    if lower.contains("dns")
+        || lower.contains("connect")
+        || lower.contains("timed out")
+        || lower.contains("network")
+        || lower.contains("error sending request")
+    {
+        return "Brak połączenia z GitHub Releases (sprawdź dostęp do internetu).".to_string();
+    }
+
+    format!("Błąd sprawdzania aktualizacji: {raw}")
+}
+
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -49,8 +87,11 @@ pub fn show_overlay(app: AppHandle, payload: serde_json::Value) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn hide_overlay(app: AppHandle) -> Result<(), String> {
-    overlay::hide_overlay(&app)
+pub fn hide_overlay(
+    app: AppHandle,
+    expected_queue_entry_id: Option<String>,
+) -> Result<(), String> {
+    overlay::hide_overlay(&app, expected_queue_entry_id)
 }
 
 #[tauri::command]
@@ -67,11 +108,33 @@ pub fn save_overlay_position(
 }
 
 #[tauri::command]
+pub fn resize_overlay_for_aspect(
+    app: AppHandle,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    overlay::resize_overlay_for_aspect(&app, width, height)
+}
+
+#[tauri::command]
 pub fn send_overlay_command(
     app: AppHandle,
     command: OverlayCommandEvent,
 ) -> Result<(), String> {
     overlay::send_overlay_command(&app, command)
+}
+
+#[tauri::command]
+pub fn push_chat_overlay_message(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    chat_overlay::push_chat_overlay_message(&app, payload)
+}
+
+#[tauri::command]
+pub fn hide_chat_overlay(app: AppHandle) -> Result<(), String> {
+    chat_overlay::hide_chat_overlay(&app)
 }
 
 #[tauri::command]
@@ -90,12 +153,12 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
     {
         let updater = app
             .updater()
-            .map_err(|err| format!("Failed to initialize updater: {err}"))?;
+            .map_err(|err| classify_updater_error(&err.to_string()))?;
 
         match updater
             .check()
             .await
-            .map_err(|err| format!("Failed to check for updates: {err}"))?
+            .map_err(|err| classify_updater_error(&err.to_string()))?
         {
             Some(update) => Ok(UpdateCheckResult {
                 available: true,
@@ -127,14 +190,14 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     {
         let updater = app
             .updater()
-            .map_err(|err| format!("Failed to initialize updater: {err}"))?;
+            .map_err(|err| classify_updater_error(&err.to_string()))?;
 
         let Some(update) = updater
             .check()
             .await
-            .map_err(|err| format!("Failed to check for updates: {err}"))?
+            .map_err(|err| classify_updater_error(&err.to_string()))?
         else {
-            return Err("No update is currently available".to_string());
+            return Err("Brak dostępnej aktualizacji do zainstalowania.".to_string());
         };
 
         let downloaded = Arc::new(AtomicU64::new(0));
@@ -155,7 +218,11 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                         downloaded_bytes: total,
                         content_length,
                     };
-                    let _ = app_chunk.emit(UPDATER_PROGRESS_EVENT, &progress);
+                    let _ = app_chunk.emit_to(
+                        overlay::MAIN_WINDOW_LABEL,
+                        UPDATER_PROGRESS_EVENT,
+                        &progress,
+                    );
                 },
                 move || {
                     let total = downloaded_finish.load(Ordering::Relaxed);
@@ -165,11 +232,15 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                         downloaded_bytes: total,
                         content_length: Some(total),
                     };
-                    let _ = app_finish.emit(UPDATER_PROGRESS_EVENT, &progress);
+                    let _ = app_finish.emit_to(
+                        overlay::MAIN_WINDOW_LABEL,
+                        UPDATER_PROGRESS_EVENT,
+                        &progress,
+                    );
                 },
             )
             .await
-            .map_err(|err| format!("Failed to download and install update: {err}"))?;
+            .map_err(|err| classify_updater_error(&err.to_string()))?;
 
         let total = downloaded.load(Ordering::Relaxed);
         let restarting = UpdaterProgressEvent {
@@ -178,20 +249,82 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
             downloaded_bytes: total,
             content_length: Some(total),
         };
-        let _ = app.emit(UPDATER_PROGRESS_EVENT, &restarting);
+        let _ = app.emit_to(
+            overlay::MAIN_WINDOW_LABEL,
+            UPDATER_PROGRESS_EVENT,
+            &restarting,
+        );
         app.restart();
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = app;
-        Err("Auto-updater is only supported on desktop platforms".to_string())
+        Err("Auto-updater jest obsługiwany wyłącznie na platformach desktopowych.".to_string())
     }
+}
+
+#[tauri::command]
+pub fn sync_quick_send_session(
+    app: tauri::AppHandle,
+    session: crate::quick_send::QuickSendSession,
+) -> Result<(), String> {
+    crate::quick_send::sync_quick_send_session(&app, session)
+}
+
+#[tauri::command]
+pub fn clear_quick_send_session(app: tauri::AppHandle) -> Result<(), String> {
+    crate::quick_send::clear_quick_send_session(&app)
+}
+
+#[tauri::command]
+pub fn get_context_menu_status() -> crate::context_menu::ContextMenuStatus {
+    crate::context_menu::get_context_menu_status()
+}
+
+#[tauri::command]
+pub fn set_context_menu_enabled(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<crate::context_menu::ContextMenuStatus, String> {
+    crate::context_menu::set_context_menu_enabled(&app, enabled)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_updater_errors_into_polish_diagnostics() {
+        assert_eq!(
+            classify_updater_error("Invalid base64 pubkey REPLACE_WITH_ED25519_PUBLIC_KEY"),
+            "Auto-updater nie jest skonfigurowany (brak poprawnego klucza podpisu Ed25519 w tauri.conf.json)."
+        );
+        assert_eq!(
+            classify_updater_error("invalid public key encoding"),
+            "Auto-updater nie jest skonfigurowany (brak poprawnego klucza podpisu Ed25519 w tauri.conf.json)."
+        );
+        assert_eq!(
+            classify_updater_error("Could not fetch a valid release JSON from the remote"),
+            "Brak opublikowanych wydań klienta na GitHub Releases (404). Uruchom workflow 'Release Desktop Client', aby opublikować pierwszą wersję."
+        );
+        assert_eq!(
+            classify_updater_error("HTTP response status code 404 Not Found"),
+            "Brak opublikowanych wydań klienta na GitHub Releases (404). Uruchom workflow 'Release Desktop Client', aby opublikować pierwszą wersję."
+        );
+        assert_eq!(
+            classify_updater_error("Signature verification failed"),
+            "Nieprawidłowy podpis kryptograficzny pakietu aktualizacji."
+        );
+        assert_eq!(
+            classify_updater_error("error sending request for url: dns error"),
+            "Brak połączenia z GitHub Releases (sprawdź dostęp do internetu)."
+        );
+        assert_eq!(
+            classify_updater_error("unexpected JSON payload"),
+            "Błąd sprawdzania aktualizacji: unexpected JSON payload"
+        );
+    }
 
     #[test]
     fn update_check_result_serde_matches_ts_contract() {

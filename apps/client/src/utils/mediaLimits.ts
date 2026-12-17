@@ -17,7 +17,12 @@ import type {
   QueueEntry,
 } from "@media-share/shared";
 
-export const CLIENT_VERSION = "0.1.0";
+declare const __APP_VERSION__: string | undefined;
+
+export const CLIENT_VERSION =
+  typeof __APP_VERSION__ === "string" && __APP_VERSION__.trim()
+    ? __APP_VERSION__
+    : "0.1.0";
 
 export interface ClampedTrimRange {
   startSec: number;

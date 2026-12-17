@@ -4,6 +4,7 @@ import path from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  adminBroadcastUpdateResponseSchema,
   adminCleanupResponseSchema,
   adminStatsResponseSchema,
 } from "@media-share/shared";
@@ -27,7 +28,7 @@ function createTestAuthBridge(): ServerAuthBridge {
       const header = request.headers.authorization;
       if (header === "Bearer admin-token") {
         return {
-          token: "admin-token",
+          sessionId: "admin-session",
           user: {
             id: "00000000-0000-4000-8000-000000000001",
             username: "root_admin",
@@ -38,7 +39,7 @@ function createTestAuthBridge(): ServerAuthBridge {
       }
       if (header === "Bearer user-token") {
         return {
-          token: "user-token",
+          sessionId: "user-session",
           user: {
             id: "00000000-0000-4000-8000-000000000002",
             username: "regular_joe",
@@ -64,7 +65,7 @@ describe("Admin Diagnostics & Retention Endpoints", () => {
     }
   });
 
-  async function setupAdminApp() {
+  async function setupAdminApp(options?: { withCoordinator?: boolean }) {
     const storageDir = await mkdtemp(path.join(os.tmpdir(), "msc-admin-test-"));
     tempDirs.push(storageDir);
 
@@ -105,9 +106,18 @@ describe("Admin Diagnostics & Retention Endpoints", () => {
       },
     };
 
+    const broadcastClientUpdate = vi.fn(
+      (input: { version: string; notes?: string; mandatory: boolean }) => ({
+        version: input.version,
+        notifiedClients: 4,
+        publishedAt: new Date(nowMs).toISOString(),
+      }),
+    );
+
     const coordinatorStub = {
       getActiveRoomsCount: () => 2,
       getOnlineUsersCount: () => 5,
+      broadcastClientUpdate,
     } as unknown as WsHubCoordinator;
 
     const readYtdlpVersion = vi.fn(async () => "2026.12.01");
@@ -124,7 +134,8 @@ describe("Admin Diagnostics & Retention Endpoints", () => {
       events,
       storageDir,
       maxStorageBytes: 2 * 1024 * 1024 * 1024,
-      getCoordinator: () => coordinatorStub,
+      getCoordinator: () =>
+        options?.withCoordinator === false ? null : coordinatorStub,
       getYtdlpVersion: cachedYtdlpProvider,
       now: () => nowMs,
     });
@@ -138,6 +149,7 @@ describe("Admin Diagnostics & Retention Endpoints", () => {
       storageDir,
       rows,
       readYtdlpVersion,
+      broadcastClientUpdate,
       setNowMs: (next: number) => {
         nowMs = next;
       },
@@ -280,6 +292,76 @@ describe("Admin Diagnostics & Retention Endpoints", () => {
       expect((await stat(freshPath)).size).toBe(1024);
     } finally {
       await app.close();
+    }
+  });
+
+  it("enforces admin role, validates semver, handles unavailable hub, and broadcasts live update on POST /api/admin/broadcast-update", async () => {
+    const { app, broadcastClientUpdate, getNowMs } = await setupAdminApp();
+
+    try {
+      const unauthRes = await app.inject({
+        method: "POST",
+        url: "/api/admin/broadcast-update",
+        payload: { version: "0.2.0" },
+      });
+      expect(unauthRes.statusCode).toBe(401);
+
+      const forbiddenRes = await app.inject({
+        method: "POST",
+        url: "/api/admin/broadcast-update",
+        headers: { authorization: "Bearer user-token" },
+        payload: { version: "0.2.0" },
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+      expect(forbiddenRes.json().error.code).toBe("FORBIDDEN");
+
+      const invalidRes = await app.inject({
+        method: "POST",
+        url: "/api/admin/broadcast-update",
+        headers: { authorization: "Bearer admin-token" },
+        payload: { version: "v-invalid" },
+      });
+      expect(invalidRes.statusCode).toBe(400);
+      expect(invalidRes.json().error.code).toBe("VALIDATION_ERROR");
+
+      const okRes = await app.inject({
+        method: "POST",
+        url: "/api/admin/broadcast-update",
+        headers: { authorization: "Bearer admin-token" },
+        payload: {
+          version: "0.2.0",
+          notes: "Walkie-talkie chat and constant-area overlay!",
+          mandatory: true,
+        },
+      });
+      expect(okRes.statusCode).toBe(200);
+      const body = adminBroadcastUpdateResponseSchema.parse(okRes.json());
+      expect(body).toEqual({
+        version: "0.2.0",
+        notifiedClients: 4,
+        publishedAt: new Date(getNowMs()).toISOString(),
+      });
+      expect(broadcastClientUpdate).toHaveBeenCalledWith({
+        version: "0.2.0",
+        notes: "Walkie-talkie chat and constant-area overlay!",
+        mandatory: true,
+      });
+    } finally {
+      await app.close();
+    }
+
+    const { app: noHubApp } = await setupAdminApp({ withCoordinator: false });
+    try {
+      const unavailableRes = await noHubApp.inject({
+        method: "POST",
+        url: "/api/admin/broadcast-update",
+        headers: { authorization: "Bearer admin-token" },
+        payload: { version: "0.2.0" },
+      });
+      expect(unavailableRes.statusCode).toBe(503);
+      expect(unavailableRes.json().error.code).toBe("WS_HUB_UNAVAILABLE");
+    } finally {
+      await noHubApp.close();
     }
   });
 });

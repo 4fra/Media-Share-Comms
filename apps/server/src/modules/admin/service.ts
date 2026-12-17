@@ -3,6 +3,8 @@ import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
+  AdminBroadcastUpdateRequest,
+  AdminBroadcastUpdateResponse,
   AdminCleanupResponse,
   AdminStatsResponse,
 } from "@media-share/shared";
@@ -20,6 +22,18 @@ import type { AdminRepository } from "./repository.js";
 
 const DEFAULT_YTDLP_VERSION_TTL_MS = 60 * 60 * 1000;
 const YTDLP_VERSION_TIMEOUT_MS = 5000;
+
+export class AdminServiceError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.name = "AdminServiceError";
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
 
 function isEnoentError(err: unknown): boolean {
   return (
@@ -157,6 +171,9 @@ export interface AdminServiceDeps {
 export interface AdminService {
   getStats(): Promise<AdminStatsResponse>;
   runManualCleanup(): Promise<AdminCleanupResponse>;
+  broadcastClientUpdate(
+    input: AdminBroadcastUpdateRequest,
+  ): AdminBroadcastUpdateResponse;
 }
 
 export function createAdminService(deps: AdminServiceDeps): AdminService {
@@ -217,6 +234,25 @@ export function createAdminService(deps: AdminServiceDeps): AdminService {
         staleTempRemoved,
         cleanedAt: nowDate.toISOString(),
       };
+    },
+
+    broadcastClientUpdate(
+      input: AdminBroadcastUpdateRequest,
+    ): AdminBroadcastUpdateResponse {
+      const coordinator = deps.getCoordinator();
+      if (!coordinator) {
+        throw new AdminServiceError(
+          503,
+          "WS_HUB_UNAVAILABLE",
+          "WebSocket hub is not available",
+        );
+      }
+
+      return coordinator.broadcastClientUpdate({
+        version: input.version,
+        notes: input.notes,
+        mandatory: input.mandatory,
+      });
     },
   };
 }

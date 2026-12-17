@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -26,16 +26,30 @@ pub const MIN_OVERLAY_WIDTH: u32 = 240;
 pub const MIN_OVERLAY_HEIGHT: u32 = 160;
 pub const OVERLAY_MARGIN_PX: i32 = 24;
 
+pub const DEFAULT_OVERLAY_AREA_LOGICAL: f64 = 100_000.0;
+pub const MIN_OVERLAY_AREA_LOGICAL: f64 = 36_000.0;
+pub const MAX_OVERLAY_AREA_LOGICAL: f64 = 900_000.0;
+pub const OVERLAY_CHROME_HEIGHT_LOGICAL: f64 = 34.0;
+pub const MIN_OVERLAY_ASPECT_RATIO: f64 = 0.35;
+pub const MAX_OVERLAY_ASPECT_RATIO: f64 = 3.0;
+pub const MIN_STAGE_WIDTH_LOGICAL: f64 = 200.0;
+pub const MIN_STAGE_HEIGHT_LOGICAL: f64 = 120.0;
+pub const MAX_MONITOR_FRACTION: f64 = 0.78;
+
 const PERSIST_DEBOUNCE_MS: u64 = 250;
 const WINDOWS_MINIMIZED_COORD_THRESHOLD: i32 = -30_000;
+const PROGRAMMATIC_RESIZE_GRACE_MS: u64 = 750;
+const PROGRAMMATIC_RESIZE_TOLERANCE_PX: u32 = 6;
 
 /// Persistent overlay window rectangle in physical screen coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OverlayPosition {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_area_logical: Option<f64>,
 }
 
 /// Physical bounds of an attached display used for pure screen-clamping math.
@@ -68,11 +82,14 @@ pub enum OverlayCommandEvent {
     },
 }
 
-/// Managed Tauri state for cached overlay position and debounced disk persistence.
+/// Managed Tauri state for cached overlay position, debounced disk persistence,
+/// active entry race protection, and programmatic aspect resize tracking.
 pub struct OverlayState {
     position_path: PathBuf,
     cached: Mutex<Option<OverlayPosition>>,
     debounce_tx: Mutex<mpsc::Sender<OverlayPosition>>,
+    active_entry_id: Mutex<Option<String>>,
+    last_programmatic_resize: Mutex<Option<(u32, u32, Instant)>>,
 }
 
 impl OverlayState {
@@ -105,6 +122,8 @@ impl OverlayState {
             position_path,
             cached: Mutex::new(initial),
             debounce_tx: Mutex::new(tx),
+            active_entry_id: Mutex::new(None),
+            last_programmatic_resize: Mutex::new(None),
         }
     }
 
@@ -172,7 +191,12 @@ fn overlap_area(pos: OverlayPosition, monitor: MonitorBounds) -> i64 {
     w * h
 }
 
-fn top_right_with_size(monitor: MonitorBounds, width: u32, height: u32) -> OverlayPosition {
+fn top_right_with_size(
+    monitor: MonitorBounds,
+    width: u32,
+    height: u32,
+    target_area_logical: Option<f64>,
+) -> OverlayPosition {
     let width = clamp_dimension(width, MIN_OVERLAY_WIDTH, monitor.width);
     let height = clamp_dimension(height, MIN_OVERLAY_HEIGHT, monitor.height);
 
@@ -193,6 +217,7 @@ fn top_right_with_size(monitor: MonitorBounds, width: u32, height: u32) -> Overl
         y,
         width,
         height,
+        target_area_logical,
     }
 }
 
@@ -210,13 +235,126 @@ fn clamp_into_monitor(pos: OverlayPosition, monitor: MonitorBounds) -> OverlayPo
         y: i64::from(pos.y).clamp(min_y, max_y) as i32,
         width,
         height,
+        target_area_logical: pos.target_area_logical,
     }
+}
+
+fn pick_monitor_for_rect(pos: OverlayPosition, monitors: &[MonitorBounds]) -> MonitorBounds {
+    monitors
+        .iter()
+        .copied()
+        .map(|monitor| (monitor, overlap_area(pos, monitor)))
+        .filter(|(_, area)| *area > 0)
+        .max_by_key(|(monitor, area)| (*area, monitor.is_primary))
+        .map(|(monitor, _)| monitor)
+        .or_else(|| monitors.iter().copied().find(|m| m.is_primary))
+        .or_else(|| monitors.first().copied())
+        .unwrap_or(MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+        })
 }
 
 /// Computes the default top-right overlay placement on the primary monitor
 /// with a 24px inset margin.
 pub fn default_overlay_position(primary: MonitorBounds) -> OverlayPosition {
-    top_right_with_size(primary, DEFAULT_OVERLAY_WIDTH, DEFAULT_OVERLAY_HEIGHT)
+    top_right_with_size(primary, DEFAULT_OVERLAY_WIDTH, DEFAULT_OVERLAY_HEIGHT, None)
+}
+
+/// Computes a new overlay rectangle preserving the user's logical media stage
+/// area (`target_area_logical`, defaulting to `DEFAULT_OVERLAY_AREA_LOGICAL`)
+/// for a given media `aspect_ratio`, while pinning the nearest monitor corner
+/// anchor and clamping to `MAX_MONITOR_FRACTION` of the display work area.
+pub fn compute_constant_area_overlay_rect(
+    current: OverlayPosition,
+    monitor: MonitorBounds,
+    aspect_ratio: f64,
+    scale_factor: f64,
+) -> OverlayPosition {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
+        scale_factor
+    } else {
+        1.0
+    };
+
+    let raw_area = current
+        .target_area_logical
+        .filter(|a| a.is_finite())
+        .unwrap_or(DEFAULT_OVERLAY_AREA_LOGICAL);
+    let area = raw_area.clamp(MIN_OVERLAY_AREA_LOGICAL, MAX_OVERLAY_AREA_LOGICAL);
+
+    let r = if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+        aspect_ratio
+    } else {
+        16.0 / 9.0
+    }
+    .clamp(MIN_OVERLAY_ASPECT_RATIO, MAX_OVERLAY_ASPECT_RATIO);
+
+    let mut stage_w = (area * r).sqrt();
+    let mut stage_h = (area / r).sqrt();
+
+    if stage_w < MIN_STAGE_WIDTH_LOGICAL {
+        stage_w = MIN_STAGE_WIDTH_LOGICAL;
+        stage_h = (stage_w / r).max(MIN_STAGE_HEIGHT_LOGICAL);
+    }
+    if stage_h < MIN_STAGE_HEIGHT_LOGICAL {
+        stage_h = MIN_STAGE_HEIGHT_LOGICAL;
+        stage_w = (stage_h * r).max(MIN_STAGE_WIDTH_LOGICAL);
+    }
+
+    let chrome_phys = (OVERLAY_CHROME_HEIGHT_LOGICAL * scale).round();
+    let mut stage_w_phys = stage_w * scale;
+    let mut stage_h_phys = stage_h * scale;
+
+    let max_w_phys =
+        (f64::from(monitor.width) * MAX_MONITOR_FRACTION).max(f64::from(MIN_OVERLAY_WIDTH));
+    let max_stage_h_phys = ((f64::from(monitor.height) * MAX_MONITOR_FRACTION) - chrome_phys)
+        .max(f64::from(MIN_OVERLAY_HEIGHT));
+    let downscale = (max_w_phys / stage_w_phys)
+        .min(max_stage_h_phys / stage_h_phys)
+        .min(1.0);
+    stage_w_phys *= downscale;
+    stage_h_phys *= downscale;
+
+    let new_w = (stage_w_phys.round() as u32)
+        .clamp(MIN_OVERLAY_WIDTH, monitor.width.max(MIN_OVERLAY_WIDTH));
+    let new_h = ((stage_h_phys + chrome_phys).round() as u32)
+        .clamp(MIN_OVERLAY_HEIGHT, monitor.height.max(MIN_OVERLAY_HEIGHT));
+
+    let anchor_right = i64::from(current.x) * 2 + i64::from(current.width)
+        >= i64::from(monitor.x) * 2 + i64::from(monitor.width);
+    let anchor_bottom = i64::from(current.y) * 2 + i64::from(current.height)
+        >= i64::from(monitor.y) * 2 + i64::from(monitor.height);
+
+    let desired_x = if anchor_right {
+        i64::from(current.x) + i64::from(current.width) - i64::from(new_w)
+    } else {
+        i64::from(current.x)
+    };
+    let desired_y = if anchor_bottom {
+        i64::from(current.y) + i64::from(current.height) - i64::from(new_h)
+    } else {
+        i64::from(current.y)
+    };
+
+    let min_x = i64::from(monitor.x);
+    let max_x = (i64::from(monitor.x) + i64::from(monitor.width) - i64::from(new_w)).max(min_x);
+    let min_y = i64::from(monitor.y);
+    let max_y = (i64::from(monitor.y) + i64::from(monitor.height) - i64::from(new_h)).max(min_y);
+
+    let x = desired_x.clamp(min_x, max_x) as i32;
+    let y = desired_y.clamp(min_y, max_y) as i32;
+
+    OverlayPosition {
+        x,
+        y,
+        width: new_w,
+        height: new_h,
+        target_area_logical: Some(area),
+    }
 }
 
 /// Clamps an optional saved overlay rectangle onto currently attached monitors.
@@ -246,6 +384,7 @@ pub fn clamp_overlay_to_monitors(
                     y: pos.y,
                     width,
                     height,
+                    target_area_logical: pos.target_area_logical,
                 }
             }
             None => OverlayPosition {
@@ -253,6 +392,7 @@ pub fn clamp_overlay_to_monitors(
                 y: OVERLAY_MARGIN_PX,
                 width: DEFAULT_OVERLAY_WIDTH,
                 height: DEFAULT_OVERLAY_HEIGHT,
+                target_area_logical: None,
             },
         };
     };
@@ -267,6 +407,7 @@ pub fn clamp_overlay_to_monitors(
         y: raw.y,
         width,
         height,
+        target_area_logical: raw.target_area_logical,
     };
 
     let best_monitor = monitors
@@ -278,7 +419,12 @@ pub fn clamp_overlay_to_monitors(
 
     match best_monitor {
         Some((target, _)) => clamp_into_monitor(sanitized, target),
-        None => top_right_with_size(primary, sanitized.width, sanitized.height),
+        None => top_right_with_size(
+            primary,
+            sanitized.width,
+            sanitized.height,
+            sanitized.target_area_logical,
+        ),
     }
 }
 
@@ -310,7 +456,7 @@ pub fn write_position_to_path(path: &Path, pos: OverlayPosition) -> io::Result<(
     fs::write(path, serialized)
 }
 
-fn monitor_to_bounds(monitor: &Monitor, primary: Option<&Monitor>) -> MonitorBounds {
+pub(crate) fn monitor_to_bounds(monitor: &Monitor, primary: Option<&Monitor>) -> MonitorBounds {
     let work_area = monitor.work_area();
     let (x, y, width, height) = if work_area.size.width > 0 && work_area.size.height > 0 {
         (
@@ -341,7 +487,7 @@ fn monitor_to_bounds(monitor: &Monitor, primary: Option<&Monitor>) -> MonitorBou
     }
 }
 
-fn collect_monitors_from_webview(window: &WebviewWindow) -> Vec<MonitorBounds> {
+pub(crate) fn collect_monitors_from_webview(window: &WebviewWindow) -> Vec<MonitorBounds> {
     let primary = window.primary_monitor().ok().flatten();
     let available = window.available_monitors().unwrap_or_default();
 
@@ -414,6 +560,7 @@ pub fn merge_overlay_geometry_update(
         y,
         width,
         height,
+        target_area_logical: previous.and_then(|prev| prev.target_area_logical),
     })
 }
 
@@ -442,7 +589,7 @@ pub fn configure_webview_autoplay(window: &WebviewWindow) {
 /// Configures platform-specific window hints so mapping/showing the overlay
 /// never steals keyboard focus from games, voice chats, or editors, while
 /// still allowing the user to grab, drag, resize, or click the overlay at will.
-fn configure_overlay_no_focus_steal(window: &WebviewWindow) {
+pub(crate) fn configure_overlay_no_focus_steal(window: &WebviewWindow) {
     #[cfg(target_os = "linux")]
     {
         use gtk::prelude::GtkWindowExt;
@@ -463,7 +610,7 @@ fn configure_overlay_no_focus_steal(window: &WebviewWindow) {
 
 /// Applies overlay size and position best-effort so Wayland compositors (which
 /// may reject or ignore `set_position`) never block displaying the overlay.
-fn apply_position_best_effort(window: &WebviewWindow, pos: OverlayPosition) {
+pub(crate) fn apply_position_best_effort(window: &WebviewWindow, pos: OverlayPosition) {
     if let Err(err) = window.set_size(Size::Physical(PhysicalSize::new(pos.width, pos.height))) {
         eprintln!("[overlay] Ignoring non-fatal set_size failure: {err}");
     }
@@ -474,7 +621,7 @@ fn apply_position_best_effort(window: &WebviewWindow, pos: OverlayPosition) {
 
 /// Shows the overlay window without activating/stealing focus from the currently
 /// active desktop application, keeping it always-on-top and user-draggable.
-fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), String> {
     configure_overlay_no_focus_steal(window);
 
     #[cfg(target_os = "windows")]
@@ -512,6 +659,49 @@ fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), String> {
         .map_err(|err| format!("Failed to show overlay window: {err}"))
 }
 
+/// Hides a window cleanly across platforms, forcing Win32 `SW_HIDE` on Windows
+/// because `show_overlay_without_focus` displays the window via Win32 without
+/// flipping tao's internal `WindowFlags::VISIBLE` state.
+pub(crate) fn hide_window_platform(window: &WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+        if let Ok(raw_hwnd) = window.hwnd() {
+            let hwnd = raw_hwnd.0 as HWND;
+            // SAFETY: `hwnd` is a valid top-level window handle owned by this Tauri window.
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            let _ = window.hide();
+            return Ok(());
+        }
+    }
+
+    window
+        .hide()
+        .map_err(|err| format!("Failed to hide overlay window: {err}"))
+}
+
+/// Checks real native window visibility across platforms (`IsWindowVisible` on Windows
+/// since Win32 `SW_SHOWNOACTIVATE` does not update tao's cached `VISIBLE` flag).
+pub(crate) fn is_window_visible_platform(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        if let Ok(raw_hwnd) = window.hwnd() {
+            let hwnd = raw_hwnd.0 as HWND;
+            // SAFETY: `hwnd` is a valid top-level window handle owned by this Tauri window.
+            return unsafe { IsWindowVisible(hwnd) != 0 };
+        }
+    }
+
+    window.is_visible().unwrap_or(false)
+}
+
 /// Initializes managed overlay state, loads persisted coordinates, configures
 /// WebView autoplay policies, and applies non-focus-stealing overlay hints.
 pub fn init_overlay(app: &AppHandle) -> tauri::Result<()> {
@@ -541,7 +731,7 @@ pub fn init_overlay(app: &AppHandle) -> tauri::Result<()> {
 /// Handles `WindowEvent::Moved` and `WindowEvent::Resized` for the overlay window,
 /// scheduling debounced persistence whenever the visible overlay changes geometry.
 pub fn handle_overlay_window_moved_or_resized(window: &Window) {
-    if !window.is_visible().unwrap_or(false) {
+    if !is_window_visible_platform(window) {
         return;
     }
 
@@ -553,7 +743,7 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
     let state = window.app_handle().state::<OverlayState>();
     let previous = state.cached_position();
 
-    let Some(next) = merge_overlay_geometry_update(
+    let Some(mut next) = merge_overlay_geometry_update(
         previous,
         reported_pos,
         (size.width, size.height),
@@ -561,6 +751,55 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
     ) else {
         return;
     };
+
+    let size_changed = previous.map_or(true, |prev| {
+        prev.width != next.width || prev.height != next.height
+    });
+
+    if size_changed {
+        let is_recent_programmatic = {
+            let mut guard = state
+                .last_programmatic_resize
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((pw, ph, at)) = *guard {
+                if at.elapsed() <= Duration::from_millis(PROGRAMMATIC_RESIZE_GRACE_MS)
+                    && pw.abs_diff(next.width) <= PROGRAMMATIC_RESIZE_TOLERANCE_PX
+                    && ph.abs_diff(next.height) <= PROGRAMMATIC_RESIZE_TOLERANCE_PX
+                {
+                    true
+                } else {
+                    if at.elapsed() > Duration::from_millis(PROGRAMMATIC_RESIZE_GRACE_MS) {
+                        *guard = None;
+                    }
+                    false
+                }
+            } else {
+                false
+            }
+        };
+
+        if is_recent_programmatic {
+            next.target_area_logical = previous.and_then(|p| p.target_area_logical);
+        } else {
+            let raw_scale = window.scale_factor().unwrap_or(1.0);
+            let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+                raw_scale
+            } else {
+                1.0
+            };
+            let chrome_phys = (OVERLAY_CHROME_HEIGHT_LOGICAL * scale).round();
+            let stage_w_logical = f64::from(next.width) / scale;
+            let stage_h_logical = (f64::from(next.height) - chrome_phys)
+                .max(MIN_STAGE_HEIGHT_LOGICAL * scale)
+                / scale;
+            let new_area = (stage_w_logical * stage_h_logical)
+                .clamp(MIN_OVERLAY_AREA_LOGICAL, MAX_OVERLAY_AREA_LOGICAL);
+            next.target_area_logical = Some(new_area);
+        }
+    } else {
+        next.target_area_logical = previous.and_then(|p| p.target_area_logical);
+    }
 
     if previous == Some(next) {
         return;
@@ -591,7 +830,8 @@ pub fn save_overlay_position(
     app: &AppHandle,
     pos: OverlayPosition,
 ) -> Result<OverlayPosition, String> {
-    let clamped = if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+    let state = app.state::<OverlayState>();
+    let mut clamped = if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
         let monitors = collect_monitors_from_webview(&overlay_window);
         let clamped = clamp_overlay_to_monitors(Some(pos), &monitors);
         apply_position_best_effort(&overlay_window, clamped);
@@ -600,12 +840,75 @@ pub fn save_overlay_position(
         clamp_overlay_to_monitors(Some(pos), &[])
     };
 
-    let state = app.state::<OverlayState>();
+    if clamped.target_area_logical.is_none() {
+        if let Some(prev) = state.cached_position() {
+            if prev.width == clamped.width && prev.height == clamped.height {
+                clamped.target_area_logical = prev.target_area_logical;
+            }
+        }
+    }
+
     state
         .persist_now(clamped)
         .map_err(|err| format!("Failed to persist overlay position: {err}"))?;
 
     Ok(clamped)
+}
+
+/// Resizes the overlay window to match the given media aspect ratio while
+/// maintaining constant logical stage area and preserving the nearest monitor corner anchor.
+pub fn resize_overlay_for_aspect(
+    app: &AppHandle,
+    media_width: u32,
+    media_height: u32,
+) -> Result<(), String> {
+    if media_width == 0 || media_height == 0 {
+        return Err("Media dimensions must be greater than zero".to_string());
+    }
+
+    let overlay_window = app
+        .get_webview_window(OVERLAY_WINDOW_LABEL)
+        .ok_or_else(|| "Overlay window is not available".to_string())?;
+
+    let state = app.state::<OverlayState>();
+    let monitors = collect_monitors_from_webview(&overlay_window);
+
+    let current = if let Some(cached) = state.cached_position() {
+        clamp_overlay_to_monitors(Some(cached), &monitors)
+    } else if let (Ok(pos), Ok(size)) = (overlay_window.outer_position(), overlay_window.outer_size()) {
+        if is_valid_window_geometry(pos.x, pos.y, size.width, size.height) {
+            clamp_overlay_to_monitors(
+                Some(OverlayPosition {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                    target_area_logical: None,
+                }),
+                &monitors,
+            )
+        } else {
+            clamp_overlay_to_monitors(None, &monitors)
+        }
+    } else {
+        clamp_overlay_to_monitors(None, &monitors)
+    };
+
+    let monitor = pick_monitor_for_rect(current, &monitors);
+    let scale_factor = overlay_window.scale_factor().unwrap_or(1.0);
+    let aspect_ratio = f64::from(media_width) / f64::from(media_height);
+
+    let next = compute_constant_area_overlay_rect(current, monitor, aspect_ratio, scale_factor);
+
+    if let Ok(mut guard) = state.last_programmatic_resize.lock() {
+        *guard = Some((next.width, next.height, Instant::now()));
+    }
+
+    apply_position_best_effort(&overlay_window, next);
+    state.set_cached(next);
+    state.schedule_persist(next);
+
+    Ok(())
 }
 
 /// Positions the overlay using clamped saved/default top-right coordinates (best-effort
@@ -616,6 +919,14 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
         .ok_or_else(|| "Overlay window is not available".to_string())?;
 
     let state = app.state::<OverlayState>();
+    let entry_id = payload
+        .get("queueEntryId")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    if let Ok(mut guard) = state.active_entry_id.lock() {
+        *guard = entry_id;
+    }
+
     let saved = state.cached_position();
     let monitors = collect_monitors_from_webview(&overlay_window);
     let clamped = clamp_overlay_to_monitors(saved, &monitors);
@@ -639,8 +950,23 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
     Ok(())
 }
 
-/// Emits `overlay:command` `{ type: "stop" }` to the overlay window and hides it.
-pub fn hide_overlay(app: &AppHandle) -> Result<(), String> {
+/// Emits `overlay:command` `{ type: "stop" }` to the overlay window and hides it,
+/// unless `expected_entry_id` identifies an older clip that has already been superseded.
+pub fn hide_overlay(app: &AppHandle, expected_entry_id: Option<String>) -> Result<(), String> {
+    let state = app.state::<OverlayState>();
+    {
+        let mut guard = state
+            .active_entry_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let (Some(expected), Some(current)) = (expected_entry_id.as_deref(), guard.as_deref()) {
+            if current != expected {
+                return Ok(());
+            }
+        }
+        *guard = None;
+    }
+
     let _ = app.emit_to(
         OVERLAY_WINDOW_LABEL,
         OVERLAY_COMMAND_EVENT,
@@ -648,9 +974,7 @@ pub fn hide_overlay(app: &AppHandle) -> Result<(), String> {
     );
 
     if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-        overlay_window
-            .hide()
-            .map_err(|err| format!("Failed to hide overlay window: {err}"))?;
+        hide_window_platform(&overlay_window)?;
     }
 
     Ok(())
@@ -690,6 +1014,7 @@ mod tests {
                 y: OVERLAY_MARGIN_PX,
                 width: DEFAULT_OVERLAY_WIDTH,
                 height: DEFAULT_OVERLAY_HEIGHT,
+                target_area_logical: None,
             }
         );
     }
@@ -711,6 +1036,7 @@ mod tests {
                 y: 40 + OVERLAY_MARGIN_PX,
                 width: DEFAULT_OVERLAY_WIDTH,
                 height: DEFAULT_OVERLAY_HEIGHT,
+                target_area_logical: None,
             }
         );
     }
@@ -722,6 +1048,7 @@ mod tests {
             y: 120,
             width: 500,
             height: 300,
+            target_area_logical: Some(133_000.0),
         };
         let clamped = clamp_overlay_to_monitors(Some(saved_on_unplugged_right), &[primary_1080p()]);
         assert_eq!(
@@ -731,6 +1058,7 @@ mod tests {
                 y: OVERLAY_MARGIN_PX,
                 width: 500,
                 height: 300,
+                target_area_logical: Some(133_000.0),
             }
         );
     }
@@ -742,6 +1070,7 @@ mod tests {
             y: -900,
             width: 420,
             height: 260,
+            target_area_logical: None,
         };
         let clamped = clamp_overlay_to_monitors(Some(offscreen), &[primary_1080p()]);
         assert_eq!(clamped, default_overlay_position(primary_1080p()));
@@ -754,6 +1083,7 @@ mod tests {
             y: -50,
             width: 420,
             height: 260,
+            target_area_logical: None,
         };
         assert_eq!(
             clamp_overlay_to_monitors(Some(partially_top_left), &[primary_1080p()]),
@@ -762,6 +1092,7 @@ mod tests {
                 y: 0,
                 width: 420,
                 height: 260,
+                target_area_logical: None,
             }
         );
 
@@ -770,6 +1101,7 @@ mod tests {
             y: 950,
             width: 420,
             height: 260,
+            target_area_logical: None,
         };
         assert_eq!(
             clamp_overlay_to_monitors(Some(partially_bottom_right), &[primary_1080p()]),
@@ -778,6 +1110,7 @@ mod tests {
                 y: 1080 - 260,
                 width: 420,
                 height: 260,
+                target_area_logical: None,
             }
         );
     }
@@ -789,6 +1122,7 @@ mod tests {
             y: 100,
             width: 3000,
             height: 2000,
+            target_area_logical: None,
         };
         assert_eq!(
             clamp_overlay_to_monitors(Some(oversized), &[primary_1080p()]),
@@ -797,6 +1131,7 @@ mod tests {
                 y: 0,
                 width: 1920,
                 height: 1080,
+                target_area_logical: None,
             }
         );
     }
@@ -815,6 +1150,7 @@ mod tests {
             y: 180,
             width: 480,
             height: 280,
+            target_area_logical: None,
         };
         let clamped = clamp_overlay_to_monitors(Some(saved), &[left_secondary, primary_1080p()]);
         assert_eq!(clamped, saved);
@@ -827,6 +1163,7 @@ mod tests {
             y: 200,
             width: 0,
             height: 50,
+            target_area_logical: None,
         };
         let clamped = clamp_overlay_to_monitors(Some(tiny), &[primary_1080p()]);
         assert_eq!(
@@ -836,6 +1173,7 @@ mod tests {
                 y: 200,
                 width: DEFAULT_OVERLAY_WIDTH,
                 height: MIN_OVERLAY_HEIGHT,
+                target_area_logical: None,
             }
         );
     }
@@ -849,6 +1187,7 @@ mod tests {
                 y: OVERLAY_MARGIN_PX,
                 width: DEFAULT_OVERLAY_WIDTH,
                 height: DEFAULT_OVERLAY_HEIGHT,
+                target_area_logical: None,
             }
         );
     }
@@ -867,6 +1206,7 @@ mod tests {
             y: 24,
             width: 420,
             height: 260,
+            target_area_logical: Some(100_000.0),
         };
         let json = serde_json::to_string(&pos).expect("serialize OverlayPosition");
         let parsed: OverlayPosition =
@@ -884,6 +1224,136 @@ mod tests {
         assert_eq!(read_position_from_path(&file_path), Some(pos));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn deserializes_legacy_overlay_position_without_target_area_logical() {
+        let legacy_json = r#"{"x":1476,"y":24,"width":420,"height":260}"#;
+        let parsed: OverlayPosition =
+            serde_json::from_str(legacy_json).expect("deserialize legacy OverlayPosition");
+        assert_eq!(
+            parsed,
+            OverlayPosition {
+                x: 1476,
+                y: 24,
+                width: 420,
+                height: 260,
+                target_area_logical: None,
+            }
+        );
+
+        let reserialized = serde_json::to_string(&parsed).expect("reserialize legacy position");
+        assert!(!reserialized.contains("target_area_logical"));
+    }
+
+    #[test]
+    fn constant_area_overlay_rect_keeps_equal_stage_area_across_aspects() {
+        let monitor = primary_1080p();
+        let current = default_overlay_position(monitor);
+
+        for (ratio, label) in [
+            (16.0 / 9.0, "16:9"),
+            (9.0 / 16.0, "9:16"),
+            (1.0, "1:1"),
+        ] {
+            let rect = compute_constant_area_overlay_rect(current, monitor, ratio, 1.0);
+            let stage_h = f64::from(rect.height) - OVERLAY_CHROME_HEIGHT_LOGICAL;
+            let stage_area = f64::from(rect.width) * stage_h;
+            let rel_err = (stage_area - DEFAULT_OVERLAY_AREA_LOGICAL).abs()
+                / DEFAULT_OVERLAY_AREA_LOGICAL;
+            assert!(
+                rel_err <= 0.02,
+                "{label} stage area {stage_area} drifted by {rel_err:.4} (rect: {rect:?})"
+            );
+            assert_eq!(rect.target_area_logical, Some(DEFAULT_OVERLAY_AREA_LOGICAL));
+        }
+
+        // Also verify HiDPI (1.5x) maintains logical area accurately.
+        let hidpi_monitor = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            is_primary: true,
+        };
+        let hidpi_rect =
+            compute_constant_area_overlay_rect(current, hidpi_monitor, 9.0 / 16.0, 1.5);
+        let logical_w = f64::from(hidpi_rect.width) / 1.5;
+        let logical_stage_h =
+            (f64::from(hidpi_rect.height) - (OVERLAY_CHROME_HEIGHT_LOGICAL * 1.5).round()) / 1.5;
+        let logical_area = logical_w * logical_stage_h;
+        let hidpi_err = (logical_area - DEFAULT_OVERLAY_AREA_LOGICAL).abs()
+            / DEFAULT_OVERLAY_AREA_LOGICAL;
+        assert!(hidpi_err <= 0.02, "HiDPI logical area {logical_area} drifted");
+    }
+
+    #[test]
+    fn constant_area_overlay_rect_pins_top_right_corner_anchor() {
+        let monitor = primary_1080p();
+        let initial = default_overlay_position(monitor);
+        let initial_right_edge = initial.x + initial.width as i32;
+
+        let landscape = compute_constant_area_overlay_rect(initial, monitor, 16.0 / 9.0, 1.0);
+        assert_eq!(landscape.x + landscape.width as i32, initial_right_edge);
+        assert_eq!(landscape.y, initial.y);
+
+        let portrait = compute_constant_area_overlay_rect(landscape, monitor, 9.0 / 16.0, 1.0);
+        assert_eq!(portrait.x + portrait.width as i32, initial_right_edge);
+        assert_eq!(portrait.y, initial.y);
+
+        // Bottom-left anchor preservation check
+        let bottom_left = OverlayPosition {
+            x: 24,
+            y: 1080 - 24 - 260,
+            width: 420,
+            height: 260,
+            target_area_logical: Some(120_000.0),
+        };
+        let bottom_left_bottom_edge = bottom_left.y + bottom_left.height as i32;
+        let resized_bl =
+            compute_constant_area_overlay_rect(bottom_left, monitor, 9.0 / 16.0, 1.0);
+        assert_eq!(resized_bl.x, 24);
+        assert_eq!(
+            resized_bl.y + resized_bl.height as i32,
+            bottom_left_bottom_edge
+        );
+    }
+
+    #[test]
+    fn constant_area_overlay_rect_clamps_small_monitors_and_extreme_ratios() {
+        let small_monitor = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            is_primary: true,
+        };
+        let large_pref = OverlayPosition {
+            x: 100,
+            y: 40,
+            width: 500,
+            height: 400,
+            target_area_logical: Some(900_000.0),
+        };
+
+        let clamped_wide = compute_constant_area_overlay_rect(large_pref, small_monitor, 12.0, 1.0);
+        assert!(clamped_wide.width <= (640.0 * MAX_MONITOR_FRACTION).round() as u32 + 1);
+        assert!(clamped_wide.height <= (480.0 * MAX_MONITOR_FRACTION).round() as u32 + 1);
+        assert!(clamped_wide.x >= small_monitor.x);
+        assert!(clamped_wide.y >= small_monitor.y);
+        assert!(clamped_wide.x + clamped_wide.width as i32 <= small_monitor.width as i32);
+        assert!(clamped_wide.y + clamped_wide.height as i32 <= small_monitor.height as i32);
+
+        let clamped_tall = compute_constant_area_overlay_rect(large_pref, small_monitor, 0.05, 1.0);
+        assert!(clamped_tall.width >= MIN_OVERLAY_WIDTH);
+        assert!(clamped_tall.height >= MIN_OVERLAY_HEIGHT);
+        assert!(clamped_tall.width <= small_monitor.width);
+        assert!(clamped_tall.height <= small_monitor.height);
+
+        // Non-finite aspect ratios fall back cleanly to 16:9 without NaN panic
+        let nan_aspect = compute_constant_area_overlay_rect(large_pref, primary_1080p(), f64::NAN, 1.0);
+        assert!(nan_aspect.width >= MIN_OVERLAY_WIDTH);
+        assert!(nan_aspect.height >= MIN_OVERLAY_HEIGHT);
     }
 
     #[test]
@@ -956,6 +1426,7 @@ mod tests {
             y: 24,
             width: 420,
             height: 260,
+            target_area_logical: Some(100_000.0),
         };
 
         // Wayland returns Err for outer_position, but outer_size succeeds after resize
@@ -966,6 +1437,7 @@ mod tests {
                 y: 24,
                 width: 560,
                 height: 340,
+                target_area_logical: Some(100_000.0),
             })
         );
 
@@ -977,6 +1449,7 @@ mod tests {
                 y: 24,
                 width: 500,
                 height: 300,
+                target_area_logical: Some(100_000.0),
             })
         );
 
@@ -988,6 +1461,7 @@ mod tests {
                 y: 0,
                 width: 500,
                 height: 300,
+                target_area_logical: Some(100_000.0),
             })
         );
 

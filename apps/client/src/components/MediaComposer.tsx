@@ -46,6 +46,54 @@ export interface ActiveMediaJob {
   updatedAtMs: number;
 }
 
+export interface DropDataTransferItemLike {
+  kind: string;
+  getAsFile?: () => File | null;
+}
+
+export interface DropDataTransferLike {
+  files?: ArrayLike<File> | null;
+  items?: ArrayLike<DropDataTransferItemLike> | null;
+}
+
+/**
+ * Extracts a dropped File from a DataTransfer object, checking `files[0]` first
+ * and falling back to scanning `items` (Windows WebView2 / Chromium compatibility).
+ */
+export function extractDroppedFile(
+  dataTransfer: DropDataTransferLike | null | undefined,
+): File | null {
+  if (!dataTransfer) {
+    return null;
+  }
+
+  const directFile = dataTransfer.files?.[0];
+  if (directFile) {
+    return directFile;
+  }
+
+  if (dataTransfer.items) {
+    for (let i = 0; i < dataTransfer.items.length; i += 1) {
+      const item = dataTransfer.items[i];
+      if (item && item.kind === "file" && typeof item.getAsFile === "function") {
+        const file = item.getAsFile();
+        if (file) {
+          return file;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function hasFilesTransfer(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer || !dataTransfer.types) {
+    return false;
+  }
+  return Array.from(dataTransfer.types).includes("Files");
+}
+
 interface MediaComposerProps {
   serverBaseUrl: string;
   token: string;
@@ -109,6 +157,7 @@ export function MediaComposer({
   // --- Local file tab state ---
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const dragDepthRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [localMediaKind, setLocalMediaKind] = useState<MediaKind | null>(null);
@@ -185,6 +234,110 @@ export function MediaComposer({
     window.addEventListener("paste", onPaste);
     return () => {
       window.removeEventListener("paste", onPaste);
+    };
+  }, []);
+
+  const windowDropHandlersRef = useRef<{
+    onDragEnter: (event: globalThis.DragEvent) => void;
+    onDragOver: (event: globalThis.DragEvent) => void;
+    onDragLeave: (event: globalThis.DragEvent) => void;
+    onDrop: (event: globalThis.DragEvent) => void;
+    onDragEnd: () => void;
+  }>({
+    onDragEnter: () => {},
+    onDragOver: () => {},
+    onDragLeave: () => {},
+    onDrop: () => {},
+    onDragEnd: () => {},
+  });
+
+  windowDropHandlersRef.current = {
+    onDragEnter: (event: globalThis.DragEvent) => {
+      if (document.querySelector(".aero-modal-backdrop") || uploading) {
+        dragDepthRef.current = 0;
+        setIsDragging(false);
+        return;
+      }
+      if (!hasFilesTransfer(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDragging(true);
+    },
+    onDragOver: (event: globalThis.DragEvent) => {
+      if (document.querySelector(".aero-modal-backdrop") || uploading) {
+        dragDepthRef.current = 0;
+        setIsDragging(false);
+        return;
+      }
+      if (!hasFilesTransfer(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "copy";
+      }
+      setIsDragging(true);
+    },
+    onDragLeave: (event: globalThis.DragEvent) => {
+      if (dragDepthRef.current === 0 && !hasFilesTransfer(event.dataTransfer)) {
+        return;
+      }
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0 || event.relatedTarget === null) {
+        dragDepthRef.current = 0;
+        setIsDragging(false);
+      }
+    },
+    onDrop: (event: globalThis.DragEvent) => {
+      const filesTransfer = hasFilesTransfer(event.dataTransfer);
+      const file = extractDroppedFile(event.dataTransfer);
+      dragDepthRef.current = 0;
+      setIsDragging(false);
+
+      if (filesTransfer || file) {
+        event.preventDefault();
+      }
+      if (document.querySelector(".aero-modal-backdrop") || uploading) {
+        return;
+      }
+      if (file) {
+        setTab("file");
+        applyLocalFile(file);
+      }
+    },
+    onDragEnd: () => {
+      dragDepthRef.current = 0;
+      setIsDragging(false);
+    },
+  };
+
+  useEffect(() => {
+    const onDragEnter = (e: globalThis.DragEvent) =>
+      windowDropHandlersRef.current.onDragEnter(e);
+    const onDragOver = (e: globalThis.DragEvent) =>
+      windowDropHandlersRef.current.onDragOver(e);
+    const onDragLeave = (e: globalThis.DragEvent) =>
+      windowDropHandlersRef.current.onDragLeave(e);
+    const onDrop = (e: globalThis.DragEvent) =>
+      windowDropHandlersRef.current.onDrop(e);
+    const onDragEnd = () => windowDropHandlersRef.current.onDragEnd();
+
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onDrop);
+    window.addEventListener("dragend", onDragEnd);
+    window.addEventListener("blur", onDragEnd);
+
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
+      window.removeEventListener("dragend", onDragEnd);
+      window.removeEventListener("blur", onDragEnd);
     };
   }, []);
 
@@ -272,9 +425,15 @@ export function MediaComposer({
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
     setIsDragging(false);
-    const file = event.dataTransfer.files[0];
+    if (document.querySelector(".aero-modal-backdrop") || uploading) {
+      return;
+    }
+    const file = extractDroppedFile(event.dataTransfer);
     if (file) {
+      setTab("file");
       applyLocalFile(file);
     }
   }
@@ -422,7 +581,24 @@ export function MediaComposer({
   const detectedProvider = detectMediaProvider(linkUrl);
 
   return (
-    <section className="aero-panel composer-card" aria-label="Dodawanie mediów do kolejki">
+    <section
+      className="aero-panel composer-card"
+      style={{ position: "relative" }}
+      aria-label="Dodawanie mediów do kolejki"
+    >
+      {isDragging && (
+        <div className="dropzone-global-active" aria-live="polite">
+          <div style={{ display: "flex", gap: 10 }}>
+            <FilmIcon size={26} />
+            <ImageIcon size={26} />
+          </div>
+          <strong>Upuść plik tutaj, aby wczytać go do kolejki!</strong>
+          <span className="queue-sub">
+            Obsługiwane: MP4, WebM, MOV, MKV, JPG, PNG, WebP, GIF · do {MAX_FILE_SIZE_MB} MB
+          </span>
+        </div>
+      )}
+
       <div className="composer-top-row">
         <div className="aero-tabs" role="tablist">
           <button
@@ -491,10 +667,12 @@ export function MediaComposer({
             <div
               className={`dropzone ${isDragging ? "dragging" : ""}`}
               onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
+                if (hasFilesTransfer(e.dataTransfer)) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  setIsDragging(true);
+                }
               }}
-              onDragLeave={() => setIsDragging(false)}
               onDrop={handleDrop}
               onClick={() => fileInputRef.current?.click()}
               role="button"

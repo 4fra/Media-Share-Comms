@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_MESSAGE_MAX_LENGTH,
   clientWsMessageSchema,
   serverWsMessageSchema,
 } from "../src/index.js";
@@ -8,6 +9,7 @@ const USER_ID = "11111111-1111-4111-8111-111111111111";
 const ROOM_ID = "22222222-2222-4222-8222-222222222222";
 const QUEUE_ID = "33333333-3333-4333-8333-333333333333";
 const CLIP_ID = "44444444-4444-4444-8444-444444444444";
+const MSG_ID = "55555555-5555-4555-8555-555555555555";
 const ISO = "2026-12-16T21:00:00.000Z";
 const NOW_MS = 1797454800000;
 
@@ -28,6 +30,7 @@ describe("Client -> Server WebSocket schemas", () => {
       { type: "playback:vote_skip", roomId: ROOM_ID, queueEntryId: QUEUE_ID },
       { type: "playback:vote_skip", roomId: ROOM_ID },
       { type: "room:nudge", roomId: ROOM_ID },
+      { type: "chat:send", roomId: ROOM_ID, text: "Hello chat!" },
     ];
 
     for (const msg of validMessages) {
@@ -60,6 +63,52 @@ describe("Client -> Server WebSocket schemas", () => {
         type: "queue:cancel",
         roomId: ROOM_ID,
         queueEntryId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates chat:send text trimming and length limits", () => {
+    const trimmed = clientWsMessageSchema.safeParse({
+      type: "chat:send",
+      roomId: ROOM_ID,
+      text: "  yo everyone  ",
+    });
+    expect(trimmed.success).toBe(true);
+    if (trimmed.success && trimmed.data.type === "chat:send") {
+      expect(trimmed.data.text).toBe("yo everyone");
+    }
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "chat:send",
+        roomId: ROOM_ID,
+        text: "a".repeat(CHAT_MESSAGE_MAX_LENGTH),
+      }).success,
+    ).toBe(true);
+
+    // Empty / whitespace-only rejected
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "chat:send",
+        roomId: ROOM_ID,
+        text: "",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "chat:send",
+        roomId: ROOM_ID,
+        text: "   \n\t  ",
+      }).success,
+    ).toBe(false);
+
+    // > 400 chars rejected
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "chat:send",
+        roomId: ROOM_ID,
+        text: "a".repeat(CHAT_MESSAGE_MAX_LENGTH + 1),
       }).success,
     ).toBe(false);
   });
@@ -171,6 +220,80 @@ describe("Server -> Client WebSocket schemas", () => {
         mandatory: false,
         publishedAt: ISO,
       },
+      {
+        type: "chat:message",
+        message: {
+          id: MSG_ID,
+          roomId: ROOM_ID,
+          sender: { id: USER_ID, username: "Danrejk" },
+          text: "Hello room!",
+          createdAt: ISO,
+        },
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "room:state",
+        room: {
+          id: ROOM_ID,
+          slug: "glowny",
+          name: "Główny",
+          isDefault: true,
+          hasPassword: false,
+          ownerId: null,
+          maxClipSec: 60,
+          memberCount: 1,
+          createdAt: ISO,
+        },
+        members: [
+          {
+            userId: USER_ID,
+            username: "Danrejk",
+            role: "admin",
+            status: "online",
+            isRoomOwner: true,
+            joinedAt: ISO,
+          },
+        ],
+        queue: [],
+        nowPlaying: null,
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "room:state",
+        room: {
+          id: ROOM_ID,
+          slug: "glowny",
+          name: "Główny",
+          isDefault: true,
+          hasPassword: false,
+          ownerId: null,
+          maxClipSec: 60,
+          memberCount: 1,
+          createdAt: ISO,
+        },
+        members: [
+          {
+            userId: USER_ID,
+            username: "Danrejk",
+            role: "admin",
+            status: "online",
+            isRoomOwner: true,
+            joinedAt: ISO,
+          },
+        ],
+        queue: [],
+        nowPlaying: null,
+        chatMessages: [
+          {
+            id: MSG_ID,
+            roomId: ROOM_ID,
+            sender: { id: USER_ID, username: "Danrejk" },
+            text: "History message",
+            createdAt: ISO,
+          },
+        ],
+        serverTimeMs: NOW_MS,
+      },
     ];
 
     for (const msg of validMessages) {
@@ -178,7 +301,7 @@ describe("Server -> Client WebSocket schemas", () => {
     }
   });
 
-  it("rejects invalid server playback duration > 60s and unknown types", () => {
+  it("rejects invalid server playback duration > 60s, invalid chat:message, and unknown types", () => {
     expect(
       serverWsMessageSchema.safeParse({
         type: "playback:start",
@@ -203,6 +326,34 @@ describe("Server -> Client WebSocket schemas", () => {
         votes: 0,
         required: 0,
         voterUserIds: [],
+        serverTimeMs: NOW_MS,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      serverWsMessageSchema.safeParse({
+        type: "chat:message",
+        message: {
+          id: MSG_ID,
+          roomId: ROOM_ID,
+          sender: { id: USER_ID, username: "Danrejk" },
+          text: "   ",
+          createdAt: ISO,
+        },
+        serverTimeMs: NOW_MS,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      serverWsMessageSchema.safeParse({
+        type: "chat:message",
+        message: {
+          id: MSG_ID,
+          roomId: ROOM_ID,
+          sender: { id: USER_ID, username: "Danrejk" },
+          text: "a".repeat(CHAT_MESSAGE_MAX_LENGTH + 1),
+          createdAt: ISO,
+        },
         serverTimeMs: NOW_MS,
       }).success,
     ).toBe(false);

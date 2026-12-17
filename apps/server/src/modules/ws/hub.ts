@@ -1,4 +1,8 @@
+import { randomUUID } from "node:crypto";
 import {
+  CHAT_RATE_LIMIT_MAX_MESSAGES,
+  CHAT_RATE_LIMIT_WINDOW_MS,
+  CHAT_ROOM_HISTORY_LIMIT,
   MAX_VIDEO_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
   NUDGE_COOLDOWN_MS,
@@ -8,6 +12,7 @@ import {
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
+  ChatMessage,
   ClientWsMessage,
   PlaybackPayload,
   PresenceStatus,
@@ -25,6 +30,8 @@ import {
 } from "../rooms/permissions.js";
 import { toRoomMembers, toRoomSummary } from "../rooms/service.js";
 import type {
+  BroadcastClientUpdateInput,
+  BroadcastClientUpdateResult,
   CancelClipActor,
   CancelQueuedClipResult,
   ModerationActor,
@@ -74,6 +81,7 @@ interface ClientConnection {
   socket: WsSocketLike;
   user: UserPublic | null;
   sessionId: string | null;
+  clientVersion: string | null;
   activeRoomId: string | null;
   authTimer: ReturnType<typeof setTimeout> | null;
   closed: boolean;
@@ -147,11 +155,13 @@ function toQueueEntry(record: WsQueueEntryRecord): QueueEntry {
 export class WsHub implements WsHubCoordinator {
   private readonly repo: WsRepository;
   private readonly events: ServerEventBus;
-  private readonly latestClientVersion: string;
+  private latestClientVersion: string;
+  private latestClientUpdateNotes: string | undefined;
+  private latestClientUpdateMandatory = false;
   private readonly logger: WsLoggerLike | undefined;
   private readonly now: () => number;
   private readonly authTimeoutMs: number;
-  private readonly publishedAtIso: string;
+  private publishedAtIso: string;
 
   private nextConnId = 1;
   private shuttingDown = false;
@@ -162,6 +172,8 @@ export class WsHub implements WsHubCoordinator {
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
   private readonly roomPlayback = new Map<string, ActiveRoomPlayback>();
   private readonly roomLocks = new Map<string, Promise<void>>();
+  private readonly roomChatHistory = new Map<string, ChatMessage[]>();
+  private readonly userChatTimestamps = new Map<string, number[]>();
 
   private readonly onMediaStatusListener: (event: WsServerMediaStatus) => void;
   private readonly onMediaEnqueuedListener: (payload: {
@@ -214,6 +226,7 @@ export class WsHub implements WsHubCoordinator {
       socket,
       user: null,
       sessionId: null,
+      clientVersion: null,
       activeRoomId: null,
       authTimer: null,
       closed: false,
@@ -382,6 +395,11 @@ export class WsHub implements WsHubCoordinator {
       ...active.payload,
       serverTimeMs: this.now(),
     };
+  }
+
+  getRoomChatHistory(roomId: string): ChatMessage[] {
+    const history = this.roomChatHistory.get(roomId);
+    return history ? [...history] : [];
   }
 
   async skipClip(
@@ -750,6 +768,58 @@ export class WsHub implements WsHubCoordinator {
     this.broadcastToRoom(roomId, stateMsg);
   }
 
+  broadcastClientUpdate(
+    input: BroadcastClientUpdateInput,
+  ): BroadcastClientUpdateResult {
+    const publishedAt = new Date(this.now()).toISOString();
+    const normalizedNotes =
+      input.notes !== undefined && input.notes.trim().length > 0
+        ? input.notes.trim()
+        : undefined;
+
+    this.latestClientVersion = input.version;
+    this.latestClientUpdateNotes = normalizedNotes;
+    this.latestClientUpdateMandatory = input.mandatory;
+    this.publishedAtIso = publishedAt;
+
+    const payload: ServerWsMessage = {
+      type: "client:update_available",
+      version: input.version,
+      notes:
+        normalizedNotes ?? `Client version ${input.version} is available.`,
+      mandatory: input.mandatory,
+      publishedAt,
+    };
+    const encoded = JSON.stringify(payload);
+
+    let notifiedClients = 0;
+    for (const conn of [...this.allConnections]) {
+      if (
+        conn.closed ||
+        !conn.user ||
+        conn.socket.readyState !== WS_READY_STATE_OPEN
+      ) {
+        continue;
+      }
+      if (
+        conn.clientVersion !== null &&
+        !isSemverOlder(conn.clientVersion, input.version)
+      ) {
+        continue;
+      }
+      this.sendRaw(conn, encoded);
+      if (!conn.closed) {
+        notifiedClients += 1;
+      }
+    }
+
+    return {
+      version: input.version,
+      notifiedClients,
+      publishedAt,
+    };
+  }
+
   shutdown(): void {
     if (this.shuttingDown) {
       return;
@@ -784,6 +854,8 @@ export class WsHub implements WsHubCoordinator {
     this.userLastNudgeAtMs.clear();
     this.roomConnections.clear();
     this.roomLocks.clear();
+    this.roomChatHistory.clear();
+    this.userChatTimestamps.clear();
   }
 
   private async handleClientMessage(
@@ -848,6 +920,9 @@ export class WsHub implements WsHubCoordinator {
         break;
       case "room:nudge":
         await this.handleRoomNudge(conn, message.roomId);
+        break;
+      case "chat:send":
+        await this.handleChatSend(conn, message.roomId, message.text);
         break;
       case "sync:ping":
         this.send(conn, {
@@ -926,6 +1001,7 @@ export class WsHub implements WsHubCoordinator {
 
     conn.user = user;
     conn.sessionId = session.sessionId;
+    conn.clientVersion = clientVersion ?? null;
 
     if (existingConns) {
       existingConns.add(conn);
@@ -951,8 +1027,10 @@ export class WsHub implements WsHubCoordinator {
       this.send(conn, {
         type: "client:update_available",
         version: this.latestClientVersion,
-        notes: `Client version ${this.latestClientVersion} is available.`,
-        mandatory: false,
+        notes:
+          this.latestClientUpdateNotes ??
+          `Client version ${this.latestClientVersion} is available.`,
+        mandatory: this.latestClientUpdateMandatory,
         publishedAt: this.publishedAtIso,
       });
     }
@@ -1424,6 +1502,89 @@ export class WsHub implements WsHubCoordinator {
     }
   }
 
+  private async handleChatSend(
+    conn: ClientConnection,
+    roomId: string,
+    text: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+    if (conn.activeRoomId !== roomId) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Join the room before sending chat messages",
+      });
+      return;
+    }
+
+    const banned = await this.repo.isUserBanned(roomId, actor.id);
+    if (conn.closed) {
+      return;
+    }
+    if (conn.activeRoomId !== roomId) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Join the room before sending chat messages",
+      });
+      return;
+    }
+    if (banned) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_BANNED",
+        message: "You are banned from this room",
+      });
+      return;
+    }
+
+    const nowMs = this.now();
+    const prevTimestamps = this.userChatTimestamps.get(actor.id) ?? [];
+    const recentTimestamps = prevTimestamps.filter(
+      (ts) => nowMs - ts < CHAT_RATE_LIMIT_WINDOW_MS,
+    );
+    if (recentTimestamps.length >= CHAT_RATE_LIMIT_MAX_MESSAGES) {
+      this.userChatTimestamps.set(actor.id, recentTimestamps);
+      this.send(conn, {
+        type: "error",
+        code: "CHAT_RATE_LIMITED",
+        message:
+          "Piszesz za szybko — odczekaj chwilę przed kolejną wiadomością.",
+      });
+      return;
+    }
+
+    recentTimestamps.push(nowMs);
+    this.userChatTimestamps.set(actor.id, recentTimestamps);
+
+    const chatMessage: ChatMessage = {
+      id: randomUUID(),
+      roomId,
+      sender: {
+        id: actor.id,
+        username: actor.username,
+      },
+      text: text.trim(),
+      createdAt: new Date(nowMs).toISOString(),
+    };
+
+    const history = this.roomChatHistory.get(roomId) ?? [];
+    history.push(chatMessage);
+    if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
+      history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
+    }
+    this.roomChatHistory.set(roomId, history);
+
+    this.broadcastToRoom(roomId, {
+      type: "chat:message",
+      message: chatMessage,
+      serverTimeMs: nowMs,
+    });
+  }
+
   private async reconcileVoteSkipForRoom(
     roomId: string,
     inactiveUserId?: string,
@@ -1714,6 +1875,7 @@ export class WsHub implements WsHubCoordinator {
       queue,
       nowPlaying: this.getRoomNowPlaying(room.id),
       voteSkip: this.getRoomVoteSkipState(room.id),
+      chatMessages: this.getRoomChatHistory(room.id),
       serverTimeMs: this.now(),
     };
   }

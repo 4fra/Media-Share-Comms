@@ -1,7 +1,12 @@
-import type { ActivePresenceStatus, PlaybackPayload } from "@media-share/shared";
+import type {
+  ActivePresenceStatus,
+  ChatMessage,
+  PlaybackPayload,
+} from "@media-share/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   disable as disableAutostart,
   enable as enableAutostart,
@@ -20,6 +25,13 @@ export interface UpdateCheckResult {
   available: boolean;
   version?: string;
   notes?: string;
+}
+
+export interface UpdaterProgressEvent {
+  stage: "downloading" | "installing" | "restarting" | string;
+  chunkLength: number;
+  downloadedBytes: number;
+  contentLength?: number;
 }
 
 /**
@@ -45,9 +57,8 @@ export type OverlayCommandEvent =
 export type Unsubscribe = () => void;
 
 /**
- * Frozen contract between `tauri-native` (implementation owner) and
- * `client-ui` (consumer) for Stage 2 parallel swarm execution, extended with
- * UI-level theme synchronization in `feat/v0.1-qol`.
+ * Frozen contract between `tauri-native-release` (implementation owner) and
+ * `client-ui` (consumer) for Wave 2 parallel swarm execution.
  */
 export interface NativeBridge {
   isTauriRuntime(): boolean;
@@ -56,15 +67,22 @@ export interface NativeBridge {
   getAutostartEnabled(): Promise<boolean>;
   setAutostartEnabled(enabled: boolean): Promise<void>;
 
-  // Overlay lifecycle, positioning, and Main -> Overlay command channel
+  // Overlay lifecycle, positioning, aspect sizing, and Main -> Overlay command channel
   showOverlay(payload: PlaybackPayload): Promise<void>;
-  hideOverlay(): Promise<void>;
+  hideOverlay(expectedQueueEntryId?: string): Promise<void>;
   getOverlayPosition(): Promise<OverlayPosition | null>;
   saveOverlayPosition(pos: OverlayPosition): Promise<void>;
+  resizeOverlayForAspect(width: number, height: number): Promise<void>;
   sendOverlayCommand(command: OverlayCommandEvent): Promise<void>;
   onOverlayCommand(handler: (command: OverlayCommandEvent) => void): Unsubscribe;
 
-  // Theme sync between Main and Overlay windows
+  // Dedicated transparent click-through Walkie-Talkie chat overlay
+  pushChatOverlayMessage(message: ChatMessage): Promise<void>;
+  hideChatOverlay(): Promise<void>;
+  onChatOverlayMessage(handler: (message: ChatMessage) => void): Unsubscribe;
+  onChatOverlayClear(handler: () => void): Unsubscribe;
+
+  // Theme sync between Main, Media Overlay, and Chat Overlay windows
   broadcastTheme(theme: AeroTheme): Promise<void>;
   onThemeChange(handler: (theme: AeroTheme) => void): Unsubscribe;
 
@@ -73,23 +91,44 @@ export interface NativeBridge {
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
   onTrayAction(handler: (action: TrayActionEvent) => void): Unsubscribe;
 
-  // Ed25519 signed auto-updater
+  // App metadata & Ed25519 signed auto-updater
+  getAppVersion(): Promise<string>;
   checkForUpdates(): Promise<UpdateCheckResult>;
   installAvailableUpdate(): Promise<void>;
+  onUpdaterProgress(handler: (progress: UpdaterProgressEvent) => void): Unsubscribe;
+
+  // Quick-send context menu session & OS explorer menu integration
+  syncQuickSendSession(session: QuickSendSessionPayload): Promise<void>;
+  clearQuickSendSession(): Promise<void>;
+  getContextMenuStatus(): Promise<ContextMenuStatus>;
+  setContextMenuEnabled(enabled: boolean): Promise<ContextMenuStatus>;
 }
 
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
+const CHAT_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:chat-overlay";
 const THEME_BROADCAST_CHANNEL = "media-share-comms:theme";
 const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
 const THEME_STORAGE_KEY = "msc:theme";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
+const CHAT_OVERLAY_MESSAGE_EVENT = "chat_overlay:message";
+const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const THEME_CHANGE_EVENT = "ui:theme";
 const TRAY_ACTION_EVENT = "tray:action";
+const UPDATER_PROGRESS_EVENT = "updater:progress";
 const OVERLAY_WINDOW_LABEL = "overlay";
+const CHAT_OVERLAY_WINDOW_LABEL = "chat_overlay";
 const MAIN_WINDOW_LABEL = "main";
 
 function isTauriEnvironment(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function getCurrentTauriWindowLabel(): string | null {
+  try {
+    return getCurrentWebviewWindow().label;
+  } catch {
+    return null;
+  }
 }
 
 function subscribeTauriEvent<T>(
@@ -198,9 +237,11 @@ export const nativeBridge: NativeBridge = {
     await nativeBridge.sendOverlayCommand({ type: "prepare", payload });
   },
 
-  async hideOverlay() {
+  async hideOverlay(expectedQueueEntryId) {
     if (isTauriEnvironment()) {
-      await invoke<void>("hide_overlay");
+      await invoke<void>("hide_overlay", {
+        expectedQueueEntryId: expectedQueueEntryId ?? null,
+      });
       return;
     }
     await nativeBridge.sendOverlayCommand({ type: "stop" });
@@ -232,6 +273,19 @@ export const nativeBridge: NativeBridge = {
         // Ignore storage quota or restricted browser context errors.
       }
     }
+  },
+
+  async resizeOverlayForAspect(width, height) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+    await invoke<void>("resize_overlay_for_aspect", {
+      width: Math.round(width),
+      height: Math.round(height),
+    });
   },
 
   async sendOverlayCommand(command) {
@@ -268,12 +322,93 @@ export const nativeBridge: NativeBridge = {
     };
   },
 
+  async pushChatOverlayMessage(message) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("push_chat_overlay_message", { payload: message });
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "message", message });
+      channel.close();
+    }
+  },
+
+  async hideChatOverlay() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("hide_chat_overlay");
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "clear" });
+      channel.close();
+    }
+  },
+
+  onChatOverlayMessage(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<ChatMessage>(
+        CHAT_OVERLAY_MESSAGE_EVENT,
+        CHAT_OVERLAY_WINDOW_LABEL,
+        handler,
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown; message?: ChatMessage } | null;
+      if (data?.type === "message" && data.message) {
+        handler(data.message);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  onChatOverlayClear(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<unknown>(
+        CHAT_OVERLAY_CLEAR_EVENT,
+        CHAT_OVERLAY_WINDOW_LABEL,
+        () => {
+          handler();
+        },
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown } | null;
+      if (data?.type === "clear") {
+        handler();
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
   async broadcastTheme(theme) {
     if (isTauriEnvironment()) {
       try {
         await emitTo(OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
       } catch {
         // Ignore if overlay webview is not yet listening.
+      }
+      try {
+        await emitTo(CHAT_OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
+      } catch {
+        // Ignore if chat_overlay webview is not yet listening.
       }
     }
     if (typeof BroadcastChannel !== "undefined") {
@@ -287,17 +422,25 @@ export const nativeBridge: NativeBridge = {
     const cleanups: Unsubscribe[] = [];
 
     if (isTauriEnvironment()) {
-      cleanups.push(
-        subscribeTauriEvent<{ theme?: unknown }>(
-          THEME_CHANGE_EVENT,
-          OVERLAY_WINDOW_LABEL,
-          (payload) => {
-            if (payload?.theme === "dark" || payload?.theme === "vista") {
-              handler(payload.theme);
-            }
-          },
-        ),
-      );
+      const currentLabel = getCurrentTauriWindowLabel();
+      const targetLabels =
+        currentLabel !== null
+          ? [currentLabel]
+          : [OVERLAY_WINDOW_LABEL, CHAT_OVERLAY_WINDOW_LABEL];
+
+      for (const targetLabel of targetLabels) {
+        cleanups.push(
+          subscribeTauriEvent<{ theme?: unknown }>(
+            THEME_CHANGE_EVENT,
+            targetLabel,
+            (payload) => {
+              if (payload?.theme === "dark" || payload?.theme === "vista") {
+                handler(payload.theme);
+              }
+            },
+          ),
+        );
+      }
     }
 
     if (typeof BroadcastChannel !== "undefined") {
@@ -358,6 +501,13 @@ export const nativeBridge: NativeBridge = {
     );
   },
 
+  async getAppVersion() {
+    if (!isTauriEnvironment()) {
+      return "0.1.0";
+    }
+    return invoke<string>("get_app_version");
+  },
+
   async checkForUpdates() {
     if (!isTauriEnvironment()) {
       return { available: false };
@@ -371,4 +521,57 @@ export const nativeBridge: NativeBridge = {
     }
     await invoke<void>("install_update");
   },
+
+  onUpdaterProgress(handler) {
+    if (!isTauriEnvironment()) {
+      return () => {};
+    }
+    return subscribeTauriEvent<UpdaterProgressEvent>(
+      UPDATER_PROGRESS_EVENT,
+      MAIN_WINDOW_LABEL,
+      handler,
+    );
+  },
+
+  async syncQuickSendSession(session) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("sync_quick_send_session", { session });
+  },
+
+  async clearQuickSendSession() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("clear_quick_send_session");
+  },
+
+  async getContextMenuStatus() {
+    if (!isTauriEnvironment()) {
+      return { supported: false, enabled: false, targets: [] };
+    }
+    return invoke<ContextMenuStatus>("get_context_menu_status");
+  },
+
+  async setContextMenuEnabled(enabled) {
+    if (!isTauriEnvironment()) {
+      return { supported: false, enabled: false, targets: [] };
+    }
+    return invoke<ContextMenuStatus>("set_context_menu_enabled", { enabled });
+  },
 };
+
+export interface QuickSendSessionPayload {
+  serverUrl: string;
+  token: string;
+  roomId: string;
+  roomName?: string;
+}
+
+export interface ContextMenuStatus {
+  supported: boolean;
+  enabled: boolean;
+  targets: string[];
+}
+

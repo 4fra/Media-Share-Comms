@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   MAX_VIDEO_DURATION_SEC,
@@ -13,6 +13,7 @@ import type {
 } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { nativeBridge } from "../services/nativeBridge";
+import type { UpdaterProgressEvent } from "../services/nativeBridge";
 import { retroSounds } from "../services/retroSounds";
 import { BellIcon, GearIcon, LockIcon, PajamaStarBadge } from "./RetroIcons";
 
@@ -535,10 +536,23 @@ export function UpdateAvailableModal({
   onClose,
 }: UpdateAvailableModalProps) {
   const [installing, setInstalling] = useState(false);
+  const [progress, setProgress] = useState<UpdaterProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!installing) {
+      return;
+    }
+    setProgress(null);
+    const unsubscribe = nativeBridge.onUpdaterProgress((event) => {
+      setProgress(event);
+    });
+    return unsubscribe;
+  }, [installing]);
 
   async function handleInstall() {
     setInstalling(true);
+    setProgress(null);
     setError(null);
     retroSounds.playClick();
     try {
@@ -546,13 +560,45 @@ export function UpdateAvailableModal({
       retroSounds.playSuccess();
     } catch (err) {
       retroSounds.playErrorBonk();
-      setError(
+      const rawMessage =
         err instanceof Error
           ? err.message
-          : "Nie udało się zainstalować aktualizacji.",
-      );
+          : typeof err === "string"
+            ? err
+            : "";
+      setError(rawMessage.trim() || "Nie udało się zainstalować aktualizacji.");
       setInstalling(false);
     }
+  }
+
+  let progressPercent: number | null = null;
+  if (progress?.stage === "downloading") {
+    if (progress.contentLength && progress.contentLength > 0) {
+      progressPercent = Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round((progress.downloadedBytes / progress.contentLength) * 100),
+        ),
+      );
+    }
+  } else if (
+    progress?.stage === "installing" ||
+    progress?.stage === "restarting"
+  ) {
+    progressPercent = 100;
+  }
+
+  let progressLabel = "Pobieranie aktualizacji...";
+  if (progress?.stage === "downloading") {
+    progressLabel =
+      progressPercent !== null
+        ? `Pobieranie aktualizacji... ${progressPercent}%`
+        : "Pobieranie aktualizacji...";
+  } else if (progress?.stage === "installing") {
+    progressLabel = "Instalowanie...";
+  } else if (progress?.stage === "restarting") {
+    progressLabel = "Restartowanie...";
   }
 
   return (
@@ -576,8 +622,33 @@ export function UpdateAvailableModal({
           </div>
 
           {update.notes && (
-            <div style={{ fontSize: 12, color: "#1d4e78", whiteSpace: "pre-wrap" }}>
+            <div style={{ fontSize: 12, color: "var(--aero-ink)", whiteSpace: "pre-wrap" }}>
               {update.notes}
+            </div>
+          )}
+
+          {installing && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div className="trim-header">
+                <span>{progressLabel}</span>
+                {progressPercent !== null && <span>{progressPercent}%</span>}
+              </div>
+              <div
+                className="updater-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressPercent ?? undefined}
+              >
+                <div
+                  className={`updater-progress-fill${progressPercent === null ? " indeterminate" : ""}`}
+                  style={
+                    progressPercent !== null
+                      ? { width: `${progressPercent}%` }
+                      : undefined
+                  }
+                />
+              </div>
             </div>
           )}
 
@@ -602,7 +673,7 @@ export function UpdateAvailableModal({
             disabled={installing}
             onClick={() => void handleInstall()}
           >
-            {installing ? "Instalowanie..." : "OK"}
+            {installing ? progressLabel : "OK"}
           </button>
         </div>
       </div>

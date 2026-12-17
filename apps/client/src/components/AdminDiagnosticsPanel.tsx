@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { changeServerPasswordRequestSchema } from "@media-share/shared";
+import {
+  adminBroadcastUpdateRequestSchema,
+  changeServerPasswordRequestSchema,
+} from "@media-share/shared";
 import type {
   AdminCleanupResponse,
   AdminStatsResponse,
@@ -64,6 +67,15 @@ export function AdminDiagnosticsPanel({
   const [pwSaving, setPwSaving] = useState(false);
   const [pwMessage, setPwMessage] = useState<string | null>(null);
   const [pwError, setPwError] = useState<string | null>(null);
+
+  // --- Client update push (Admin) ---
+  const [updateVersion, setUpdateVersion] = useState("");
+  const [updateNotes, setUpdateNotes] = useState("");
+  const [updateMandatory, setUpdateMandatory] = useState(false);
+  const [fetchingRelease, setFetchingRelease] = useState(false);
+  const [pushingUpdate, setPushingUpdate] = useState(false);
+  const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [pushError, setPushError] = useState<string | null>(null);
 
   // --- Room bans ---
   const [bans, setBans] = useState<RoomBanEntry[]>([]);
@@ -198,6 +210,103 @@ export function AdminDiagnosticsPanel({
       );
     } finally {
       setUnbanningUserId(null);
+    }
+  }
+
+  async function handleFetchLatestRelease() {
+    setFetchingRelease(true);
+    setPushError(null);
+    setPushMessage(null);
+    try {
+      const response = await fetch(
+        "https://api.github.com/repos/Danrejk/Media-Share-Comms/releases/latest",
+        {
+          headers: {
+            Accept: "application/vnd.github+json",
+          },
+        },
+      );
+      if (response.status === 404) {
+        throw new Error(
+          "Brak opublikowanych wydań na GitHub Releases (404). Najpierw uruchom workflow Release Desktop Client.",
+        );
+      }
+      if (!response.ok) {
+        throw new Error(
+          `Nie udało się pobrać wydania z GitHuba (HTTP ${response.status}).`,
+        );
+      }
+      const raw: unknown = await response.json();
+      if (typeof raw !== "object" || raw === null) {
+        throw new Error("Nieoczekiwana odpowiedź z API GitHub Releases.");
+      }
+      const release = raw as { tag_name?: unknown; body?: unknown };
+      const tag =
+        typeof release.tag_name === "string"
+          ? release.tag_name.replace(/^v/i, "").trim()
+          : "";
+      if (!tag) {
+        throw new Error(
+          "Wydanie na GitHubie nie zawiera poprawnego numeru wersji (tag_name).",
+        );
+      }
+      setUpdateVersion(tag);
+      if (typeof release.body === "string" && release.body.trim().length > 0) {
+        setUpdateNotes(release.body.trim().slice(0, 4000));
+      }
+      retroSounds.playSuccess();
+      setPushMessage(`Pobrano dane wydania v${tag} z GitHuba.`);
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setPushError(
+        err instanceof Error
+          ? err.message
+          : "Nie udało się pobrać najnowszego wydania z GitHuba.",
+      );
+    } finally {
+      setFetchingRelease(false);
+    }
+  }
+
+  async function handleBroadcastUpdate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPushError(null);
+    setPushMessage(null);
+
+    const parsed = adminBroadcastUpdateRequestSchema.safeParse({
+      version: updateVersion,
+      notes: updateNotes.trim() ? updateNotes.trim() : undefined,
+      mandatory: updateMandatory,
+    });
+    if (!parsed.success) {
+      retroSounds.playErrorBonk();
+      setPushError(
+        parsed.error.issues[0]?.message ??
+          "Podaj poprawną wersję semver (np. 0.2.0).",
+      );
+      return;
+    }
+
+    setPushingUpdate(true);
+    try {
+      const result = await apiClient.broadcastClientUpdate(
+        serverBaseUrl,
+        token,
+        parsed.data,
+      );
+      retroSounds.playSuccess();
+      setPushMessage(
+        `Wysłano powiadomienie o wersji v${result.version} do ${result.notifiedClients} klientów.`,
+      );
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setPushError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się wysłać powiadomienia o aktualizacji.",
+      );
+    } finally {
+      setPushingUpdate(false);
     }
   }
 
@@ -358,6 +467,85 @@ export function AdminDiagnosticsPanel({
             {pwMessage && (
               <div className="aero-alert aero-alert-success">{pwMessage}</div>
             )}
+          </form>
+        </section>
+      )}
+
+      {isAdmin && (
+        <section className="admin-card">
+          <div className="admin-card-header">
+            <strong>Aktualizacje klienta (Push do znajomych)</strong>
+            <button
+              type="button"
+              className="aero-btn aero-btn-xs"
+              disabled={fetchingRelease || pushingUpdate}
+              onClick={() => {
+                retroSounds.playClick();
+                void handleFetchLatestRelease();
+              }}
+            >
+              {fetchingRelease
+                ? "Pobieranie..."
+                : "Pobierz najnowszą wersję z GitHuba"}
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleBroadcastUpdate(e)}
+            style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          >
+            <label className="aero-label">
+              Wersja klienta (semver, np. 0.2.0)
+              <input
+                type="text"
+                className="aero-input"
+                value={updateVersion}
+                onChange={(e) => setUpdateVersion(e.target.value)}
+                placeholder="np. 0.2.0"
+                required
+              />
+            </label>
+
+            <label className="aero-label">
+              Opis zmian (opcjonalnie)
+              <textarea
+                className="aero-input"
+                value={updateNotes}
+                onChange={(e) => setUpdateNotes(e.target.value)}
+                placeholder="Co nowego w tej wersji..."
+                maxLength={4000}
+                rows={3}
+                style={{ resize: "vertical", minHeight: 62 }}
+              />
+            </label>
+
+            <label className="autostart-check">
+              <input
+                type="checkbox"
+                checked={updateMandatory}
+                onChange={(e) => setUpdateMandatory(e.target.checked)}
+              />
+              <span>Wymagana aktualizacja (ukrywa przycisk „Później”)</span>
+            </label>
+
+            {pushError && (
+              <div className="aero-alert aero-alert-error">{pushError}</div>
+            )}
+            {pushMessage && (
+              <div className="aero-alert aero-alert-success">{pushMessage}</div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="submit"
+                className="aero-btn aero-btn-sm aero-btn-green"
+                disabled={pushingUpdate || fetchingRelease}
+              >
+                {pushingUpdate
+                  ? "Wysyłanie..."
+                  : "Wyślij powiadomienie do znajomych"}
+              </button>
+            </div>
           </form>
         </section>
       )}

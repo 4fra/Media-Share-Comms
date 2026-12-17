@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import websocket from "@fastify/websocket";
 import {
+  CHAT_RATE_LIMIT_MAX_MESSAGES,
+  CHAT_RATE_LIMIT_WINDOW_MS,
+  CHAT_ROOM_HISTORY_LIMIT,
   NUDGE_COOLDOWN_MS,
   PREBUFFER_LEAD_MS,
   serverWsMessageSchema,
@@ -932,5 +935,322 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     expect(
       s2.messages().some((m) => m.type === "room:nudge" && m.from.id === u1.id),
     ).toBe(true);
+  });
+
+  it("handles Walkie-Talkie room chat: broadcast, room:state.chatMessages, NOT_IN_ROOM, ROOM_BANNED, CHAT_RATE_LIMITED, and history cap", async () => {
+    vi.useFakeTimers();
+    const T0 = 1_797_454_800_000;
+    vi.setSystemTime(T0);
+
+    const { store, defaultRoom, hub, createUserWithToken } = await setupWsEnv();
+    const alice = await createUserWithToken("chat_alice", "user");
+    const bob = await createUserWithToken("chat_bob", "user");
+    const charlie = await createUserWithToken("chat_charlie", "user");
+    const outsider = await createUserWithToken("chat_outsider", "user");
+
+    const otherRoom = await store.createRoom({
+      slug: "chat-other",
+      name: "Chat Other",
+      passwordHash: null,
+      ownerId: outsider.id,
+      maxClipSec: 60,
+    });
+
+    const aliceSock = new FakeWsSocket();
+    const bobSock = new FakeWsSocket();
+    const outsiderSock = new FakeWsSocket();
+    for (const [sock, u] of [
+      [aliceSock, alice],
+      [bobSock, bob],
+      [outsiderSock, outsider],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: u.token });
+    }
+    outsiderSock.receive({ type: "room:join", roomId: otherRoom.id });
+    await flushMicrotasks();
+    expect(
+      outsiderSock
+        .messages()
+        .some((m) => m.type === "room:state" && m.room.id === otherRoom.id),
+    ).toBe(true);
+
+    aliceSock.clearMessages();
+    bobSock.clearMessages();
+    outsiderSock.clearMessages();
+
+    // 1. Valid chat:send trims text, appends to history, and broadcasts to room members only
+    aliceSock.receive({
+      type: "chat:send",
+      roomId: defaultRoom.id,
+      text: "  Odbiór, zaczynamy!  ",
+    });
+    await flushMicrotasks();
+
+    const aliceChatMsgs = aliceSock
+      .messages()
+      .filter((m) => m.type === "chat:message");
+    const bobChatMsgs = bobSock
+      .messages()
+      .filter((m) => m.type === "chat:message");
+    expect(aliceChatMsgs).toHaveLength(1);
+    expect(bobChatMsgs).toHaveLength(1);
+    expect(bobChatMsgs[0]).toMatchObject({
+      type: "chat:message",
+      serverTimeMs: T0,
+      message: {
+        roomId: defaultRoom.id,
+        sender: { id: alice.id, username: "chat_alice" },
+        text: "Odbiór, zaczynamy!",
+        createdAt: new Date(T0).toISOString(),
+      },
+    });
+    expect(outsiderSock.messages().some((m) => m.type === "chat:message")).toBe(
+      false,
+    );
+
+    // getRoomChatHistory returns a shallow copy
+    const historyCopy = hub.getRoomChatHistory(defaultRoom.id);
+    expect(historyCopy).toHaveLength(1);
+    historyCopy.pop();
+    expect(hub.getRoomChatHistory(defaultRoom.id)).toHaveLength(1);
+
+    // 2. Late joiner receives room:state with chatMessages
+    const charlieSock = new FakeWsSocket();
+    hub.handleConnection(charlieSock);
+    charlieSock.receive({ type: "auth", token: charlie.token });
+    await flushMicrotasks();
+    const charlieState = charlieSock
+      .messages()
+      .find((m) => m.type === "room:state");
+    expect(
+      charlieState?.type === "room:state" && charlieState.chatMessages,
+    ).toHaveLength(1);
+    expect(
+      charlieState?.type === "room:state" &&
+        charlieState.chatMessages?.[0]?.text,
+    ).toBe("Odbiór, zaczynamy!");
+
+    // 3. NOT_IN_ROOM rejection
+    outsiderSock.clearMessages();
+    outsiderSock.receive({
+      type: "chat:send",
+      roomId: defaultRoom.id,
+      text: "Hello from outside",
+    });
+    await flushMicrotasks();
+    expect(
+      outsiderSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "NOT_IN_ROOM"),
+    ).toBe(true);
+
+    // 4. ROOM_BANNED rejection
+    await store.banUserFromRoom({
+      roomId: defaultRoom.id,
+      userId: bob.id,
+      bannedByUserId: alice.id,
+      reason: "Spam",
+      now: new Date(Date.now()),
+    });
+    bobSock.clearMessages();
+    bobSock.receive({
+      type: "chat:send",
+      roomId: defaultRoom.id,
+      text: "Am I banned?",
+    });
+    await flushMicrotasks();
+    expect(
+      bobSock
+        .messages()
+        .some((m) => m.type === "error" && m.code === "ROOM_BANNED"),
+    ).toBe(true);
+
+    // 5. CHAT_RATE_LIMITED sliding window (1 already sent, send 7 more -> 8 allowed, 9th rejected)
+    aliceSock.clearMessages();
+    charlieSock.clearMessages();
+    for (let i = 2; i <= CHAT_RATE_LIMIT_MAX_MESSAGES; i += 1) {
+      await vi.advanceTimersByTimeAsync(100);
+      aliceSock.receive({
+        type: "chat:send",
+        roomId: defaultRoom.id,
+        text: `Msg ${i}`,
+      });
+    }
+    await flushMicrotasks();
+    expect(
+      charlieSock.messages().filter((m) => m.type === "chat:message"),
+    ).toHaveLength(CHAT_RATE_LIMIT_MAX_MESSAGES - 1);
+
+    aliceSock.clearMessages();
+    charlieSock.clearMessages();
+    aliceSock.receive({
+      type: "chat:send",
+      roomId: defaultRoom.id,
+      text: "Too fast!",
+    });
+    await flushMicrotasks();
+    expect(aliceSock.messages()).toContainEqual({
+      type: "error",
+      code: "CHAT_RATE_LIMITED",
+      message:
+        "Piszesz za szybko — odczekaj chwilę przed kolejną wiadomością.",
+    });
+    expect(charlieSock.messages().some((m) => m.type === "chat:message")).toBe(
+      false,
+    );
+
+    // Advancing past CHAT_RATE_LIMIT_WINDOW_MS allows sending again and history caps at CHAT_ROOM_HISTORY_LIMIT
+    for (let batch = 0; batch < 10; batch += 1) {
+      await vi.advanceTimersByTimeAsync(CHAT_RATE_LIMIT_WINDOW_MS + 10);
+      for (let i = 0; i < CHAT_RATE_LIMIT_MAX_MESSAGES; i += 1) {
+        aliceSock.receive({
+          type: "chat:send",
+          roomId: defaultRoom.id,
+          text: `Batch ${batch}-${i}`,
+        });
+        await flushMicrotasks(8);
+      }
+    }
+
+    const cappedHistory = hub.getRoomChatHistory(defaultRoom.id);
+    expect(cappedHistory).toHaveLength(CHAT_ROOM_HISTORY_LIMIT);
+    expect(cappedHistory[cappedHistory.length - 1]?.text).toBe(
+      `Batch 9-${CHAT_RATE_LIMIT_MAX_MESSAGES - 1}`,
+    );
+  });
+
+  it("broadcastClientUpdate notifies older and unknown clients, skips up-to-date clients, and persists for newly joining outdated clients", async () => {
+    vi.useFakeTimers();
+    const T0 = 1_797_454_800_000;
+    vi.setSystemTime(T0);
+
+    const { hub, createUserWithToken } = await setupWsEnv({
+      latestClientVersion: "0.1.0",
+    });
+
+    const olderUser = await createUserWithToken("upd_older");
+    const unknownUser = await createUserWithToken("upd_unknown");
+    const currentUser = await createUserWithToken("upd_current");
+    const newerUser = await createUserWithToken("upd_newer");
+    const closedUser = await createUserWithToken("upd_closed");
+    const lateOutdatedUser = await createUserWithToken("upd_late_old");
+    const lateCurrentUser = await createUserWithToken("upd_late_new");
+
+    const olderSock = new FakeWsSocket();
+    const unknownSock = new FakeWsSocket();
+    const currentSock = new FakeWsSocket();
+    const newerSock = new FakeWsSocket();
+    const closedSock = new FakeWsSocket();
+    const unauthSock = new FakeWsSocket();
+
+    hub.handleConnection(olderSock);
+    hub.handleConnection(unknownSock);
+    hub.handleConnection(currentSock);
+    hub.handleConnection(newerSock);
+    hub.handleConnection(closedSock);
+    hub.handleConnection(unauthSock);
+
+    olderSock.receive({
+      type: "auth",
+      token: olderUser.token,
+      clientVersion: "0.1.0",
+    });
+    unknownSock.receive({ type: "auth", token: unknownUser.token });
+    currentSock.receive({
+      type: "auth",
+      token: currentUser.token,
+      clientVersion: "0.2.0",
+    });
+    newerSock.receive({
+      type: "auth",
+      token: newerUser.token,
+      clientVersion: "0.3.0",
+    });
+    closedSock.receive({
+      type: "auth",
+      token: closedUser.token,
+      clientVersion: "0.1.0",
+    });
+    await flushMicrotasks();
+
+    closedSock.disconnect();
+    olderSock.clearMessages();
+    unknownSock.clearMessages();
+    currentSock.clearMessages();
+    newerSock.clearMessages();
+    unauthSock.clearMessages();
+
+    const pushAt = T0 + 5000;
+    vi.setSystemTime(pushAt);
+    const result = hub.broadcastClientUpdate({
+      version: "0.2.0",
+      notes: "Walkie-talkie chat and updater fixes",
+      mandatory: true,
+    });
+
+    expect(result).toEqual({
+      version: "0.2.0",
+      notifiedClients: 2,
+      publishedAt: new Date(pushAt).toISOString(),
+    });
+
+    const expectedPayload = {
+      type: "client:update_available",
+      version: "0.2.0",
+      notes: "Walkie-talkie chat and updater fixes",
+      mandatory: true,
+      publishedAt: new Date(pushAt).toISOString(),
+    };
+    expect(olderSock.messages()).toEqual([expectedPayload]);
+    expect(unknownSock.messages()).toEqual([expectedPayload]);
+    expect(currentSock.messages()).toEqual([]);
+    expect(newerSock.messages()).toEqual([]);
+    expect(unauthSock.messages()).toEqual([]);
+
+    // Newly joining outdated client gets persisted notes, mandatory flag, and publishedAt
+    const lateOutdatedSock = new FakeWsSocket();
+    hub.handleConnection(lateOutdatedSock);
+    lateOutdatedSock.receive({
+      type: "auth",
+      token: lateOutdatedUser.token,
+      clientVersion: "0.1.5",
+    });
+    await flushMicrotasks();
+    expect(lateOutdatedSock.messages()).toContainEqual(expectedPayload);
+
+    // Newly joining up-to-date client does NOT get client:update_available
+    const lateCurrentSock = new FakeWsSocket();
+    hub.handleConnection(lateCurrentSock);
+    lateCurrentSock.receive({
+      type: "auth",
+      token: lateCurrentUser.token,
+      clientVersion: "0.2.0",
+    });
+    await flushMicrotasks();
+    expect(
+      lateCurrentSock
+        .messages()
+        .some((m) => m.type === "client:update_available"),
+    ).toBe(false);
+
+    // Omitting notes falls back to default message (older, unknown, 0.2.0 current, lateOutdated, lateCurrent -> 5 clients; 0.3.0 skipped)
+    lateCurrentSock.clearMessages();
+    const pushDefaultAt = T0 + 10_000;
+    vi.setSystemTime(pushDefaultAt);
+    const secondPush = hub.broadcastClientUpdate({
+      version: "0.2.1",
+      mandatory: false,
+    });
+    expect(secondPush.notifiedClients).toBe(5);
+    expect(lateCurrentSock.messages()).toEqual([
+      {
+        type: "client:update_available",
+        version: "0.2.1",
+        notes: "Client version 0.2.1 is available.",
+        mandatory: false,
+        publishedAt: new Date(pushDefaultAt).toISOString(),
+      },
+    ]);
   });
 });
