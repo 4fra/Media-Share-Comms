@@ -54,7 +54,7 @@ services:
       - media_storage:/app/storage
       # Optional: mount exported Netscape cookies.txt for YouTube bot-check / Reddit auth
       # (also set YTDLP_COOKIES_FILE=/app/cookies.txt in .env)
-      # - ./cookies.txt:/app/cookies.txt:ro
+      - ./cookies.txt:/app/cookies.txt:ro
     networks:
       - db_internal
       - app_net
