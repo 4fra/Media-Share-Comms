@@ -1,0 +1,61 @@
+:root {
+  /* === Chassis & Metal Palette === */
+  --hw-chassis-matte: #1c1f23;
+  --hw-chassis-matte-deep: #15181b;
+  --hw-gunmetal: #252a30;
+  --hw-gunmetal-hi: #2d333a;
+  --hw-gunmetal-lo: #1e2227;
+
+  /* === Seams & Bevels === */
+  --hw-seam-dark: #0b0d0f;
+  --hw-seam-bevel: rgba(255, 255, 255, 0.05);
+
+  /* === Recessed Cavities & LCD === */
+  --hw-lcd-cavity: #0d110e;
+  --hw-lcd-bezel: #121518;
+  --hw-recessed-well: #111417;
+
+  /* === Phosphor & Indicator LEDs === */
+  --hw-amber: #f5a623;
+  --hw-amber-dim: #7a5314;
+  --hw-green: #38d977;
+  --hw-green-dim: #175730;
+  --hw-alert-yellow: #d9a000;
+  --hw-alert-ink: #15130a;
+  --hw-red: #d43f35;
+  --hw-red-dim: #5c1c18;
+
+  /* === Silkscreen & Text === */
+  --hw-silkscreen: #8b939c;
+  --hw-silkscreen-dim: #5d646d;
+  --hw-key-ink: #d6dce2;
+
+  /* === 12-o'clock Top-Down Lighting Shadows === */
+  --hw-shadow-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.75),
+    0 2px 4px rgba(0, 0, 0, 0.65);
+
+  --hw-shadow-pressed:
+    inset 0 2px 3px rgba(0, 0, 0, 0.85),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 0 0 rgba(0, 0, 0, 0);
+
+  --hw-shadow-recessed:
+    inset 0 2px 6px rgba(0, 0, 0, 0.88),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+
+  /* === Radii (strictly <= 4px on panels/keys) === */
+  --hw-radius-panel: 4px;
+  --hw-radius-key: 3px;
+  --hw-radius-well: 3px;
+
+  /* === Typography === */
+  --hw-font-sans: "Inter", "DIN Alternate", "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --hw-font-mono: "JetBrains Mono", "IBM Plex Mono", "Consolas", "SFMono-Regular", monospace;
+
+  --hw-text-silkscreen: 9.5px;
+  --hw-text-lcd: 12.5px;
+  --hw-text-lcd-sm: 11px;
+  --hw-text-lcd-lg: 14px;
+}

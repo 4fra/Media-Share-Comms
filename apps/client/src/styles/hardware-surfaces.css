@@ -1,0 +1,427 @@
+/* === Material Surfaces === */
+.hw-matte,
+.hw-brushed {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--hw-radius-panel);
+  border: 1px solid var(--hw-seam-dark);
+  box-shadow: var(--hw-shadow-raised);
+}
+
+.hw-matte {
+  background-color: var(--hw-chassis-matte);
+}
+
+.hw-matte::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: url("/textures/chassis-matte.png");
+  background-repeat: repeat;
+  mix-blend-mode: overlay;
+  opacity: 0.14;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.hw-brushed {
+  background-color: var(--hw-gunmetal);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    rgba(0, 0, 0, 0.08) 100%
+  );
+}
+
+.hw-brushed::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: url("/textures/brushed-gunmetal.png");
+  background-repeat: repeat;
+  mix-blend-mode: overlay;
+  opacity: 0.16;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.hw-matte > *,
+.hw-brushed > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* === Recessed Well === */
+.hw-recessed {
+  background-color: var(--hw-recessed-well);
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-well);
+  box-shadow: var(--hw-shadow-recessed);
+}
+
+/* === Panel Seam Groove === */
+.hw-seam {
+  border: 0;
+  height: 0;
+  margin: 0;
+  border-top: 1px solid var(--hw-seam-dark);
+  border-bottom: 1px solid var(--hw-seam-bevel);
+}
+
+.hw-seam-vertical {
+  width: 0;
+  height: auto;
+  align-self: stretch;
+  border-left: 1px solid var(--hw-seam-dark);
+  border-right: 1px solid var(--hw-seam-bevel);
+}
+
+/* === Silkscreen Labels === */
+.hw-silkscreen {
+  font-family: var(--hw-font-sans);
+  font-size: var(--hw-text-silkscreen);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--hw-silkscreen);
+  user-select: none;
+}
+
+/* === LCD Bay & Glass === */
+.hw-lcd-bezel {
+  padding: 5px;
+  background-color: var(--hw-lcd-bezel);
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-panel);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.hw-lcd-glass {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--hw-lcd-cavity);
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.045) 0%,
+    rgba(255, 255, 255, 0.015) 36%,
+    rgba(255, 255, 255, 0) 37%,
+    rgba(0, 0, 0, 0.18) 100%
+  );
+  border: 1px solid #060807;
+  border-radius: 2px;
+  box-shadow: var(--hw-shadow-recessed);
+  font-family: var(--hw-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hw-text-lcd);
+  color: var(--hw-amber);
+}
+
+.hw-lcd-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: url("/textures/lcd-grid.png");
+  background-repeat: repeat;
+  background-size: 128px 128px;
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hw-lcd-content {
+  position: relative;
+  z-index: 1;
+}
+
+.hw-lcd-dim {
+  color: var(--hw-amber-dim);
+}
+
+/* === Speaker Grille === */
+.hw-grille {
+  position: relative;
+  background-color: #101316;
+  background-image:
+    radial-gradient(circle at center, #050607 1.35px, transparent 1.45px),
+    radial-gradient(circle at center, rgba(255, 255, 255, 0.06) 1.35px, transparent 1.45px);
+  background-size: 6px 6px;
+  background-position: 0 0, 0 0.75px;
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-well);
+  box-shadow: var(--hw-shadow-recessed);
+}
+
+/* === Tactile Keys === */
+.hw-key {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 5px 11px;
+  border-radius: var(--hw-radius-key);
+  border: 1px solid var(--hw-seam-dark);
+  background-color: #2b3138;
+  background-image: linear-gradient(180deg, #323941 0%, #24292f 100%);
+  color: var(--hw-key-ink);
+  font-family: var(--hw-font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: var(--hw-shadow-raised);
+  transition: transform 40ms ease, box-shadow 40ms ease, filter 80ms ease;
+}
+
+.hw-key:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.hw-key:active:not(:disabled),
+.hw-key[data-pressed="true"]:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--hw-shadow-pressed);
+}
+
+.hw-key:focus-visible {
+  outline: 1px solid var(--hw-amber);
+  outline-offset: 2px;
+}
+
+.hw-key:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.hw-key--primary {
+  background-color: #363d46;
+  background-image: linear-gradient(180deg, #3f4751 0%, #2b3139 100%);
+  color: #eef2f6;
+}
+
+.hw-key--alert {
+  background-color: var(--hw-alert-yellow);
+  background-image: linear-gradient(180deg, #e5ab09 0%, #c48e00 100%);
+  color: var(--hw-alert-ink);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 2px 4px rgba(0, 0, 0, 0.65);
+}
+
+.hw-key--danger {
+  background-color: var(--hw-red);
+  background-image: linear-gradient(180deg, #de4a40 0%, #b83229 100%);
+  color: #fdf2f1;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 2px 4px rgba(0, 0, 0, 0.65);
+}
+
+/* === LED Pip === */
+.hw-led-socket {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background-color: #090b0d;
+  border: 1px solid #050607;
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.hw-led-lens {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #21262c;
+  box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.75);
+}
+
+.hw-led-lens::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1.5px;
+  width: 2px;
+  height: 1px;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.75);
+  pointer-events: none;
+}
+
+.hw-led-lens--off {
+  background: radial-gradient(circle at 35% 30%, #343b42 0%, #1b1f23 70%);
+}
+
+.hw-led-lens--green {
+  background: radial-gradient(circle at 35% 30%, #8ff0b3 0%, var(--hw-green) 55%, #167a3d 100%);
+}
+
+.hw-led-lens--amber {
+  background: radial-gradient(circle at 35% 30%, #ffd27d 0%, var(--hw-amber) 55%, #8f5c08 100%);
+}
+
+.hw-led-lens--red {
+  background: radial-gradient(circle at 35% 30%, #ff8a82 0%, var(--hw-red) 55%, #781c16 100%);
+}
+
+@keyframes hw-led-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.hw-led-lens--pulse {
+  animation: hw-led-pulse 1.3s ease-in-out infinite;
+}
+
+/* === Hardware Fader === */
+.hw-fader {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hw-fader-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-fader-readout {
+  font-family: var(--hw-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--hw-amber);
+  background-color: var(--hw-lcd-cavity);
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: 2px;
+  padding: 1px 5px;
+  box-shadow: var(--hw-shadow-recessed);
+}
+
+.hw-fader-track-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 4px 6px 8px;
+  background-color: #16191d;
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-well);
+  box-shadow: var(--hw-shadow-recessed);
+}
+
+.hw-fader-ticks {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 7px;
+  margin-top: 2px;
+  pointer-events: none;
+}
+
+.hw-fader-tick {
+  width: 1px;
+  height: 4px;
+  background-color: var(--hw-silkscreen-dim);
+}
+
+.hw-fader-tick--major {
+  height: 6px;
+  background-color: var(--hw-silkscreen);
+}
+
+.hw-fader-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.hw-fader-input:focus-visible {
+  outline: 1px solid var(--hw-amber);
+  outline-offset: 2px;
+}
+
+.hw-fader-input::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #090b0c 0%, #171a1e 100%);
+  border: 1px solid #050607;
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.hw-fader-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 2px;
+  border: 1px solid #090b0d;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.35) 0px,
+      rgba(0, 0, 0, 0.35) 1px,
+      rgba(255, 255, 255, 0.14) 1px,
+      rgba(255, 255, 255, 0.14) 2px
+    ),
+    linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
+  box-shadow: var(--hw-shadow-raised);
+}
+
+.hw-fader-input::-moz-range-track {
+  height: 5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #090b0c 0%, #171a1e 100%);
+  border: 1px solid #050607;
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.hw-fader-input::-moz-range-thumb {
+  width: 16px;
+  height: 18px;
+  border-radius: 2px;
+  border: 1px solid #090b0d;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.35) 0px,
+      rgba(0, 0, 0, 0.35) 1px,
+      rgba(255, 255, 255, 0.14) 1px,
+      rgba(255, 255, 255, 0.14) 2px
+    ),
+    linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
+  box-shadow: var(--hw-shadow-raised);
+}

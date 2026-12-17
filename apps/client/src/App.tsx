@@ -24,6 +24,7 @@ import {
   pushWalkieTalkieOverlayItem,
 } from "./components/ChatOverlayWindow";
 import { MediaComposer } from "./components/MediaComposer";
+import { HardwareKitPreview } from "./components/hardware/HardwareKitPreview";
 import type { ActiveMediaJob } from "./components/MediaComposer";
 import {
   CreateRoomModal,
@@ -1691,9 +1692,13 @@ function MainApp() {
 }
 
 export function App() {
+  const isKitPreview = new URLSearchParams(window.location.search).get("kit") === "1";
   const mode = detectWindowMode();
 
   useEffect(() => {
+    if (isKitPreview) {
+      return;
+    }
     applyDocumentTheme(loadTheme());
     const unsubscribeTheme = nativeBridge.onThemeChange((nextTheme) => {
       applyDocumentTheme(nextTheme);
@@ -1710,8 +1715,11 @@ export function App() {
       unsubscribeTheme();
       document.body.classList.remove("overlay-mode", "chat-overlay-mode");
     };
-  }, [mode]);
+  }, [isKitPreview, mode]);
 
+  if (isKitPreview) {
+    return <HardwareKitPreview />;
+  }
   if (mode === "overlay") {
     return <OverlayWindow />;
   }
