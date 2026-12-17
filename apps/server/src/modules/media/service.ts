@@ -78,6 +78,7 @@ export interface MediaPipelineServiceDeps {
   events: ServerEventBus;
   storageDir: string;
   retentionHours: number;
+  cookiesFile?: string;
   logger?: FastifyBaseLogger;
   now?: () => Date;
 }
@@ -117,6 +118,7 @@ export class MediaPipelineService {
   private readonly events: ServerEventBus;
   private readonly storageDir: string;
   private readonly retentionHours: number;
+  private readonly cookiesFile?: string;
   private readonly logger?: FastifyBaseLogger;
   private readonly now: () => Date;
   private readonly inFlightByRoomUser = new Map<string, number>();
@@ -130,6 +132,7 @@ export class MediaPipelineService {
     this.events = deps.events;
     this.storageDir = deps.storageDir;
     this.retentionHours = deps.retentionHours;
+    this.cookiesFile = deps.cookiesFile;
     this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
   }
@@ -230,7 +233,9 @@ export class MediaPipelineService {
     let activeSafeUrl = safeUrl;
     let metadata: LinkMetadataResult;
     try {
-      metadata = await fetchLinkMetadata(this.runner, safeUrl);
+      metadata = await fetchLinkMetadata(this.runner, safeUrl, {
+        cookiesFile: this.cookiesFile,
+      });
     } catch (err) {
       const vReddId =
         safeUrl.provider === "reddit"
@@ -272,6 +277,7 @@ export class MediaPipelineService {
           const fallbackMeta = await fetchLinkMetadata(
             this.runner,
             fallbackSafe,
+            { cookiesFile: this.cookiesFile },
           );
           const normalizedTitle = /^(?:HLSPlaylist|DASHPlaylist)$/i.test(
             fallbackMeta.title.trim(),
@@ -731,6 +737,7 @@ export class MediaPipelineService {
           params.startSec,
           params.endSec,
           jobTmpDir,
+          { cookiesFile: this.cookiesFile },
         );
       } catch (downloadErr) {
         const vReddId =
@@ -776,6 +783,7 @@ export class MediaPipelineService {
               params.startSec,
               params.endSec,
               jobTmpDir,
+              { cookiesFile: this.cookiesFile },
             );
             sourceUrlForDb = fallbackSafe.href;
             break;

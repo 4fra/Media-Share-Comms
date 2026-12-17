@@ -1218,4 +1218,54 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "ready",
     ]);
   });
+
+  it("copies cookiesFile to a temporary path for yt-dlp --cookies, cleans it up, and ignores missing files", async () => {
+    const { fetchLinkMetadata } = await import(
+      "../../src/modules/media/runner.js"
+    );
+    const { access, readFile } = await import("node:fs/promises");
+
+    const sourceCookies = path.join(storageDir, "cookies.txt");
+    await writeFile(sourceCookies, "# Netscape HTTP Cookie File\n.reddit.com\tTRUE\t/\tTRUE\t0\tloid\tabc123\n", "utf8");
+
+    let seenTempCookiesPath: string | null = null;
+    let seenTempCookiesContent = "";
+    const mockRunner: MediaProcessRunner = {
+      async execFile(_binary, args) {
+        const idx = args.indexOf("--cookies");
+        if (idx >= 0) {
+          seenTempCookiesPath = args[idx + 1] ?? null;
+          if (seenTempCookiesPath) {
+            seenTempCookiesContent = await readFile(seenTempCookiesPath, "utf8");
+          }
+        }
+        return {
+          stdout: JSON.stringify({ title: "Auth Clip", duration: 12 }),
+          stderr: "",
+        };
+      },
+    };
+
+    const safeUrl = {
+      href: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      hostname: "www.youtube.com",
+      provider: "youtube" as const,
+      resolvedAddresses: ["142.250.190.46"],
+    };
+
+    await fetchLinkMetadata(mockRunner, safeUrl, { cookiesFile: sourceCookies });
+
+    expect(seenTempCookiesPath).not.toBeNull();
+    expect(seenTempCookiesPath).not.toBe(sourceCookies);
+    expect(seenTempCookiesContent).toContain("loid\tabc123");
+    // Temp copy must be cleaned up after yt-dlp completes
+    await expect(access(seenTempCookiesPath!)).rejects.toThrow();
+
+    // Missing cookies file degrades gracefully without passing --cookies
+    seenTempCookiesPath = null;
+    await fetchLinkMetadata(mockRunner, safeUrl, {
+      cookiesFile: path.join(storageDir, "does-not-exist.txt"),
+    });
+    expect(seenTempCookiesPath).toBeNull();
+  });
 });

@@ -1,5 +1,7 @@
 import { execFile as cpExecFile } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { copyFile, readdir, unlink } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { MAX_FILE_SIZE_MB } from "@media-share/shared";
 import { z } from "zod";
@@ -258,44 +260,81 @@ export interface LinkMetadataResult {
   thumbnailUrl: string | null;
 }
 
+export interface YtDlpExecutionOptions {
+  cookiesFile?: string;
+}
+
+/**
+ * Copies a configured (potentially read-only mounted) cookies.txt file to a
+ * private per-invocation file in `os.tmpdir()` so yt-dlp can read/refresh
+ * cookies inside a `read_only: true` Docker container without mutating the
+ * source mount. Silently degrades to `null` if the configured file is missing.
+ */
+async function withTemporaryCookiesCopy<T>(
+  cookiesFile: string | undefined,
+  fn: (tempCookiesPath: string | null) => Promise<T>,
+): Promise<T> {
+  const trimmed = cookiesFile?.trim();
+  if (!trimmed) {
+    return fn(null);
+  }
+
+  const tempPath = path.join(os.tmpdir(), `ytdlp-cookies-${randomUUID()}.txt`);
+  try {
+    await copyFile(trimmed, tempPath);
+  } catch {
+    return fn(null);
+  }
+
+  try {
+    return await fn(tempPath);
+  } finally {
+    await unlink(tempPath).catch(() => undefined);
+  }
+}
+
 export async function fetchLinkMetadata(
   runner: MediaProcessRunner,
   safeUrl: SafeMediaUrl,
+  options: YtDlpExecutionOptions = {},
 ): Promise<LinkMetadataResult> {
   const extractors = isShortlinkFallbackUrl(safeUrl)
     ? ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC
     : ALLOWED_YTDLP_EXTRACTORS;
 
-  const buildArgs = (useImpersonate: boolean): string[] => {
-    const args: string[] = [
-      "--ignore-config",
-      "--dump-single-json",
-      "--no-playlist",
-      "--no-warnings",
-      "--skip-download",
-      "--js-runtimes",
-      "node",
-      "--socket-timeout",
-      "15",
-      "--retries",
-      "2",
-      "--use-extractors",
-      extractors,
-    ];
-    if (useImpersonate) {
-      args.push("--impersonate", "chrome");
-    }
-    args.push("--", safeUrl.href);
-    return args;
-  };
+  const { stdout } = await withTemporaryCookiesCopy(
+    options.cookiesFile,
+    (tempCookiesPath) => {
+      const buildArgs = (useImpersonate: boolean): string[] => {
+        const args: string[] = [
+          "--ignore-config",
+          "--dump-single-json",
+          "--no-playlist",
+          "--no-warnings",
+          "--skip-download",
+          "--js-runtimes",
+          "node",
+          "--socket-timeout",
+          "15",
+          "--retries",
+          "2",
+          "--use-extractors",
+          extractors,
+        ];
+        if (useImpersonate) {
+          args.push("--impersonate", "chrome");
+        }
+        if (tempCookiesPath) {
+          args.push("--cookies", tempCookiesPath);
+        }
+        args.push("--", safeUrl.href);
+        return args;
+      };
 
-  const { stdout } = await execYtDlpWithOptionalImpersonate(
-    runner,
-    safeUrl,
-    buildArgs,
-    {
-      timeoutMs: PREVIEW_TIMEOUT_MS,
-      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+      return execYtDlpWithOptionalImpersonate(runner, safeUrl, buildArgs, {
+        timeoutMs: PREVIEW_TIMEOUT_MS,
+        maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+      });
     },
   );
 
@@ -355,6 +394,7 @@ export async function downloadLinkSection(
   startSec: number,
   endSec: number,
   outputDir: string,
+  options: YtDlpExecutionOptions = {},
 ): Promise<string> {
   const sectionSpec = `*${formatSecondsArg(startSec)}-${formatSecondsArg(endSec)}`;
   const outputTemplate = path.join(outputDir, "source.%(ext)s");
@@ -362,37 +402,42 @@ export async function downloadLinkSection(
     ? ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC
     : ALLOWED_YTDLP_EXTRACTORS;
 
-  const buildArgs = (useImpersonate: boolean): string[] => {
-    const args: string[] = [
-      "--ignore-config",
-      "--no-playlist",
-      "--no-warnings",
-      "--js-runtimes",
-      "node",
-      "--socket-timeout",
-      "15",
-      "--retries",
-      "2",
-      "--download-sections",
-      sectionSpec,
-      "--force-keyframes-at-cuts",
-      "--max-filesize",
-      `${MAX_FILE_SIZE_MB}M`,
-      "-f",
-      HTTPS_YTDLP_FORMAT_SELECTOR,
-      "--use-extractors",
-      extractors,
-    ];
-    if (useImpersonate) {
-      args.push("--impersonate", "chrome");
-    }
-    args.push("-o", outputTemplate, "--", safeUrl.href);
-    return args;
-  };
+  await withTemporaryCookiesCopy(options.cookiesFile, (tempCookiesPath) => {
+    const buildArgs = (useImpersonate: boolean): string[] => {
+      const args: string[] = [
+        "--ignore-config",
+        "--no-playlist",
+        "--no-warnings",
+        "--js-runtimes",
+        "node",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "2",
+        "--download-sections",
+        sectionSpec,
+        "--force-keyframes-at-cuts",
+        "--max-filesize",
+        `${MAX_FILE_SIZE_MB}M`,
+        "-f",
+        HTTPS_YTDLP_FORMAT_SELECTOR,
+        "--use-extractors",
+        extractors,
+      ];
+      if (useImpersonate) {
+        args.push("--impersonate", "chrome");
+      }
+      if (tempCookiesPath) {
+        args.push("--cookies", tempCookiesPath);
+      }
+      args.push("-o", outputTemplate, "--", safeUrl.href);
+      return args;
+    };
 
-  await execYtDlpWithOptionalImpersonate(runner, safeUrl, buildArgs, {
-    timeoutMs: DOWNLOAD_TIMEOUT_MS,
-    maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    return execYtDlpWithOptionalImpersonate(runner, safeUrl, buildArgs, {
+      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    });
   });
 
   const entries = await readdir(outputDir);

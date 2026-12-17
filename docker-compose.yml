@@ -44,6 +44,7 @@ services:
       MEDIA_RETENTION_HOURS: ${MEDIA_RETENTION_HOURS:-24}
       CORS_ORIGIN: ${CORS_ORIGIN:-tauri://localhost,http://tauri.localhost,http://localhost:1420}
       CLIENT_LATEST_VERSION: ${CLIENT_LATEST_VERSION:-0.1.0}
+      YTDLP_COOKIES_FILE: ${YTDLP_COOKIES_FILE:-}
       TMPDIR: /tmp
       XDG_CACHE_HOME: /tmp/.cache
     ports:
@@ -51,6 +52,9 @@ services:
       - "127.0.0.1:${SERVER_LOCAL_PORT:-3000}:3000"
     volumes:
       - media_storage:/app/storage
+      # Optional: mount exported Netscape cookies.txt for YouTube bot-check / Reddit auth
+      # (also set YTDLP_COOKIES_FILE=/app/cookies.txt in .env)
+      # - ./cookies.txt:/app/cookies.txt:ro
     networks:
       - db_internal
       - app_net
