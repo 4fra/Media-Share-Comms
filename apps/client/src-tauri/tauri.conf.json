@@ -20,7 +20,8 @@
         "minWidth": 720,
         "minHeight": 500,
         "resizable": true,
-        "visible": false
+        "visible": false,
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
       },
       {
         "label": "overlay",
@@ -36,7 +37,8 @@
         "alwaysOnTop": true,
         "decorations": false,
         "closable": false,
-        "skipTaskbar": true
+        "skipTaskbar": true,
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

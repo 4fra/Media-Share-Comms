@@ -34,14 +34,21 @@ describe("allowedMediaUrlSchema & domain detection", () => {
   const validUrls: Array<[string, "youtube" | "tiktok" | "reddit" | "facebook"]> = [
     ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube"],
     ["https://youtu.be/dQw4w9WgXcQ?t=42", "youtube"],
+    ["https://www.youtube.com/shorts/abc123", "youtube"],
     ["https://m.youtube.com/shorts/abc123", "youtube"],
     ["https://www.tiktok.com/@creator/video/123456789", "tiktok"],
     ["https://vm.tiktok.com/ZM8abc123/", "tiktok"],
+    ["https://vt.tiktok.com/ZS8abc123/", "tiktok"],
     ["https://www.reddit.com/r/videos/comments/abc123/test/", "reddit"],
     ["https://old.reddit.com/r/funny/comments/xyz/", "reddit"],
+    ["https://redd.it/abc123", "reddit"],
     ["https://v.redd.it/abcdef12345", "reddit"],
     ["https://www.facebook.com/watch/?v=1234567890", "facebook"],
+    ["https://m.facebook.com/watch/?v=1234567890", "facebook"],
+    ["https://www.facebook.com/reel/1234567890", "facebook"],
+    ["https://www.facebook.com/share/r/1AbCdEfGhI/", "facebook"],
     ["https://fb.watch/abc123XYZ/", "facebook"],
+    ["https://fb.com/reel/1234567890", "facebook"],
   ];
 
   it.each(validUrls)("accepts allowed provider URL %s as %s", (url, expectedProvider) => {

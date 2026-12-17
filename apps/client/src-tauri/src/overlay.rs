@@ -358,14 +358,162 @@ fn collect_monitors_from_webview(window: &WebviewWindow) -> Vec<MonitorBounds> {
         .collect()
 }
 
-fn apply_position_to_window(window: &WebviewWindow, pos: OverlayPosition) -> tauri::Result<()> {
-    window.set_size(Size::Physical(PhysicalSize::new(pos.width, pos.height)))?;
-    window.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)))?;
-    Ok(())
+/// Returns true when the current Linux desktop session is running under Wayland.
+pub fn is_wayland_session() -> bool {
+    is_wayland_from_env(
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+    )
 }
 
-/// Initializes managed overlay state, loads persisted coordinates, and ensures
-/// overlay window properties are applied at startup.
+pub fn is_wayland_from_env(xdg_session_type: Option<&str>, wayland_display: Option<&str>) -> bool {
+    if let Some(session) = xdg_session_type {
+        if session.eq_ignore_ascii_case("wayland") {
+            return true;
+        }
+    }
+    wayland_display.is_some_and(|display| !display.trim().is_empty())
+}
+
+/// Merges a window move/resize update safely across X11, Windows, and Wayland.
+///
+/// On Wayland compositors (such as KDE Plasma Wayland), `outer_position()` may
+/// return `Err` or synthetic `(0, 0)` coordinates even when `outer_size()` is
+/// accurate. In that case we still persist the resized dimensions while keeping
+/// the previously known `(x, y)` coordinates instead of failing or clobbering them.
+pub fn merge_overlay_geometry_update(
+    previous: Option<OverlayPosition>,
+    reported_pos: Option<(i32, i32)>,
+    reported_size: (u32, u32),
+    wayland: bool,
+) -> Option<OverlayPosition> {
+    let (width, height) = reported_size;
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let (x, y) = match reported_pos {
+        Some((rx, ry)) => {
+            if !is_valid_window_geometry(rx, ry, width, height) {
+                return None;
+            }
+            if wayland && rx == 0 && ry == 0 {
+                previous.map_or((rx, ry), |prev| (prev.x, prev.y))
+            } else {
+                (rx, ry)
+            }
+        }
+        None => {
+            let prev = previous?;
+            (prev.x, prev.y)
+        }
+    };
+
+    Some(OverlayPosition {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Disables media autoplay user-gesture blocking in Linux WebKitGTK WebViews
+/// (Windows WebView2 is configured via `additionalBrowserArgs` in `tauri.conf.json`).
+pub fn configure_webview_autoplay(window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+
+        let _ = window.with_webview(|webview| {
+            let inner = webview.inner();
+            if let Some(settings) = inner.settings() {
+                settings.set_media_playback_requires_user_gesture(false);
+                settings.set_enable_webaudio(true);
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+    }
+}
+
+/// Configures platform-specific window hints so mapping/showing the overlay
+/// never steals keyboard focus from games, voice chats, or editors, while
+/// still allowing the user to grab, drag, resize, or click the overlay at will.
+fn configure_overlay_no_focus_steal(window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::GtkWindowExt;
+
+        if let Ok(gtk_win) = window.gtk_window() {
+            // Do not steal focus when the overlay maps onto the screen (KDE Wayland / X11),
+            // while keeping `accept_focus = true` so dragging, resizing, and fallback click
+            // buttons remain interactive when the user explicitly interacts with it.
+            gtk_win.set_focus_on_map(false);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+    }
+}
+
+/// Applies overlay size and position best-effort so Wayland compositors (which
+/// may reject or ignore `set_position`) never block displaying the overlay.
+fn apply_position_best_effort(window: &WebviewWindow, pos: OverlayPosition) {
+    if let Err(err) = window.set_size(Size::Physical(PhysicalSize::new(pos.width, pos.height))) {
+        eprintln!("[overlay] Ignoring non-fatal set_size failure: {err}");
+    }
+    if let Err(err) = window.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y))) {
+        eprintln!("[overlay] Ignoring non-fatal set_position failure (expected on Wayland): {err}");
+    }
+}
+
+/// Shows the overlay window without activating/stealing focus from the currently
+/// active desktop application, keeping it always-on-top and user-draggable.
+fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), String> {
+    configure_overlay_no_focus_steal(window);
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        };
+
+        if let Ok(raw_hwnd) = window.hwnd() {
+            let hwnd = raw_hwnd.0 as HWND;
+            // SAFETY: `hwnd` is a valid top-level window handle owned by this Tauri window.
+            // `SW_SHOWNOACTIVATE` + `SWP_NOACTIVATE` reveal the topmost overlay without
+            // stealing focus from active games/editors while preserving normal drag/resize.
+            unsafe {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            return Ok(());
+        }
+    }
+
+    // Never call `set_focus()` on the overlay window.
+    window
+        .show()
+        .map_err(|err| format!("Failed to show overlay window: {err}"))
+}
+
+/// Initializes managed overlay state, loads persisted coordinates, configures
+/// WebView autoplay policies, and applies non-focus-stealing overlay hints.
 pub fn init_overlay(app: &AppHandle) -> tauri::Result<()> {
     let config_dir = app.path().app_config_dir()?;
     let position_path = config_dir.join(OVERLAY_POSITION_FILE);
@@ -373,12 +521,18 @@ pub fn init_overlay(app: &AppHandle) -> tauri::Result<()> {
 
     app.manage(OverlayState::new(position_path, initial));
 
+    if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        configure_webview_autoplay(&main_window);
+    }
+
     if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        configure_webview_autoplay(&overlay_window);
+        configure_overlay_no_focus_steal(&overlay_window);
         let _ = overlay_window.set_always_on_top(true);
         let _ = overlay_window.set_skip_taskbar(true);
         let monitors = collect_monitors_from_webview(&overlay_window);
         let clamped = clamp_overlay_to_monitors(initial, &monitors);
-        let _ = apply_position_to_window(&overlay_window, clamped);
+        apply_position_best_effort(&overlay_window, clamped);
     }
 
     Ok(())
@@ -391,23 +545,24 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
         return;
     }
 
-    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+    let Ok(size) = window.outer_size() else {
         return;
     };
-
-    if !is_valid_window_geometry(position.x, position.y, size.width, size.height) {
-        return;
-    }
-
-    let next = OverlayPosition {
-        x: position.x,
-        y: position.y,
-        width: size.width,
-        height: size.height,
-    };
+    let reported_pos = window.outer_position().ok().map(|p| (p.x, p.y));
 
     let state = window.app_handle().state::<OverlayState>();
-    if state.cached_position() == Some(next) {
+    let previous = state.cached_position();
+
+    let Some(next) = merge_overlay_geometry_update(
+        previous,
+        reported_pos,
+        (size.width, size.height),
+        is_wayland_session(),
+    ) else {
+        return;
+    };
+
+    if previous == Some(next) {
         return;
     }
 
@@ -439,7 +594,7 @@ pub fn save_overlay_position(
     let clamped = if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
         let monitors = collect_monitors_from_webview(&overlay_window);
         let clamped = clamp_overlay_to_monitors(Some(pos), &monitors);
-        let _ = apply_position_to_window(&overlay_window, clamped);
+        apply_position_best_effort(&overlay_window, clamped);
         clamped
     } else {
         clamp_overlay_to_monitors(Some(pos), &[])
@@ -453,8 +608,8 @@ pub fn save_overlay_position(
     Ok(clamped)
 }
 
-/// Positions the overlay using clamped saved/default top-right coordinates, shows it
-/// without stealing focus, and emits `overlay:command` `{ type: "prepare", payload }`.
+/// Positions the overlay using clamped saved/default top-right coordinates (best-effort
+/// on Wayland), shows it without stealing focus, and emits `overlay:command` `{ type: "prepare", payload }`.
 pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), String> {
     let overlay_window = app
         .get_webview_window(OVERLAY_WINDOW_LABEL)
@@ -465,8 +620,8 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
     let monitors = collect_monitors_from_webview(&overlay_window);
     let clamped = clamp_overlay_to_monitors(saved, &monitors);
 
-    apply_position_to_window(&overlay_window, clamped)
-        .map_err(|err| format!("Failed to position overlay window: {err}"))?;
+    // Best-effort placement: never abort showing the overlay if Wayland rejects set_position.
+    apply_position_best_effort(&overlay_window, clamped);
     let _ = overlay_window.set_always_on_top(true);
     let _ = overlay_window.set_skip_taskbar(true);
 
@@ -475,9 +630,7 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
         state.schedule_persist(clamped);
     }
 
-    overlay_window
-        .show()
-        .map_err(|err| format!("Failed to show overlay window: {err}"))?;
+    show_overlay_without_focus(&overlay_window)?;
 
     let prepare_event = OverlayCommandEvent::Prepare { payload };
     app.emit_to(OVERLAY_WINDOW_LABEL, OVERLAY_COMMAND_EVENT, &prepare_event)
@@ -785,5 +938,60 @@ mod tests {
             serde_json::from_value::<OverlayCommandEvent>(audio_val).expect("roundtrip set_audio"),
             set_audio
         );
+    }
+
+    #[test]
+    fn detects_wayland_session_from_env() {
+        assert!(is_wayland_from_env(Some("wayland"), None));
+        assert!(is_wayland_from_env(Some("Wayland"), None));
+        assert!(is_wayland_from_env(Some("x11"), Some("wayland-0")));
+        assert!(!is_wayland_from_env(Some("x11"), None));
+        assert!(!is_wayland_from_env(None, Some("   ")));
+    }
+
+    #[test]
+    fn wayland_geometry_update_preserves_coords_when_outer_position_unavailable_or_zero() {
+        let prev = OverlayPosition {
+            x: 1476,
+            y: 24,
+            width: 420,
+            height: 260,
+        };
+
+        // Wayland returns Err for outer_position, but outer_size succeeds after resize
+        assert_eq!(
+            merge_overlay_geometry_update(Some(prev), None, (560, 340), true),
+            Some(OverlayPosition {
+                x: 1476,
+                y: 24,
+                width: 560,
+                height: 340,
+            })
+        );
+
+        // Wayland reports synthetic (0, 0) on resize — keep saved (x, y)
+        assert_eq!(
+            merge_overlay_geometry_update(Some(prev), Some((0, 0)), (500, 300), true),
+            Some(OverlayPosition {
+                x: 1476,
+                y: 24,
+                width: 500,
+                height: 300,
+            })
+        );
+
+        // Non-Wayland (X11/Windows) legitimately moving to (0, 0) updates coordinates
+        assert_eq!(
+            merge_overlay_geometry_update(Some(prev), Some((0, 0)), (500, 300), false),
+            Some(OverlayPosition {
+                x: 0,
+                y: 0,
+                width: 500,
+                height: 300,
+            })
+        );
+
+        // Zero-sized resize frame is ignored cleanly without panic
+        assert_eq!(merge_overlay_geometry_update(Some(prev), None, (0, 300), true), None);
     }
 }

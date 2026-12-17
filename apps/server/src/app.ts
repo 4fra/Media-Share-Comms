@@ -9,23 +9,31 @@ import { registerAuthModule } from "./modules/auth/index.js";
 import { registerMediaModule } from "./modules/media/index.js";
 import { registerRoomsModule } from "./modules/rooms/index.js";
 import { registerWsModule } from "./modules/ws/index.js";
+import { createSanitizedLoggerOptions } from "./security/logRedaction.js";
+import {
+  DEFAULT_RATE_LIMIT_RULES,
+  registerRouteRateLimiting,
+  type RateLimitRule,
+} from "./security/rateLimit.js";
 import { ServerEventBus, type ServerModuleContext } from "./types.js";
 
 export interface BuildAppOptions {
   env: AppEnv;
   dbContext: DatabaseContext;
+  rateLimitRules?: readonly RateLimitRule[];
 }
 
 export async function buildApp({
   env,
   dbContext,
+  rateLimitRules = DEFAULT_RATE_LIMIT_RULES,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: {
-      level: env.LOG_LEVEL,
-    },
+    logger: createSanitizedLoggerOptions(env.LOG_LEVEL),
     trustProxy: true,
   });
+
+  registerRouteRateLimiting(app, rateLimitRules);
 
   await app.register(cors, {
     origin: env.CORS_ORIGIN,

@@ -37,6 +37,16 @@ function ensureAbsoluteMediaUrl(rawMediaUrl: string): string {
   return resolveAuthenticatedMediaUrl(serverUrl, rawMediaUrl, token);
 }
 
+export function isAutoplayNotAllowedError(err: unknown): boolean {
+  if (err instanceof DOMException) {
+    return err.name === "NotAllowedError";
+  }
+  if (typeof err === "object" && err !== null && "name" in err) {
+    return (err as { name?: unknown }).name === "NotAllowedError";
+  }
+  return false;
+}
+
 /**
  * Dedicated floating non-closable Frutiger Aero overlay player (`?window=overlay`).
  * Has NO close (`X`) button; top drag bar supports moving via `data-tauri-drag-region`.
@@ -48,17 +58,24 @@ export function OverlayWindow() {
   const [remainingMs, setRemainingMs] = useState<number>(0);
   const [waitingToStartMs, setWaitingToStartMs] = useState<number>(0);
   const [audio, setAudio] = useState(initialAudio);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef(initialAudio);
+  const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
+  const rafIdRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
   const driftIntervalRef = useRef<number | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
   const activeRunIdRef = useRef(0);
 
   function clearPlaybackTimers() {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
     if (startTimerRef.current !== null) {
       window.clearTimeout(startTimerRef.current);
       startTimerRef.current = null;
@@ -73,6 +90,16 @@ export function OverlayWindow() {
     }
   }
 
+  function scheduleAnimationFrame(callback: () => void) {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+    }
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      callback();
+    });
+  }
+
   function applyAudioToVideo(volume: number, muted: boolean) {
     const video = videoRef.current;
     if (!video) {
@@ -82,26 +109,51 @@ export function OverlayWindow() {
     video.muted = muted;
   }
 
+  function releaseVideoElement() {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    video.pause();
+    video.playbackRate = 1;
+    video.removeAttribute("src");
+    video.load();
+  }
+
   function stopAndReset(hideWindow: boolean) {
     activeRunIdRef.current += 1;
     clearPlaybackTimers();
-    const video = videoRef.current;
-    if (video) {
-      video.pause();
-      video.playbackRate = 1;
-      video.removeAttribute("src");
-      video.load();
-    }
+    releaseVideoElement();
     clipRef.current = null;
+    autoplayBlockedRef.current = false;
     setActiveClip(null);
     setPhase("idle");
     setRemainingMs(0);
     setWaitingToStartMs(0);
+    setAutoplayBlocked(false);
     setPlaybackNotice(null);
 
     if (hideWindow) {
       void nativeBridge.hideOverlay();
     }
+  }
+
+  function handleUnlockAudio() {
+    const video = videoRef.current;
+    autoplayBlockedRef.current = false;
+    setAutoplayBlocked(false);
+    setPlaybackNotice(null);
+
+    if (!video) {
+      return;
+    }
+    applyAudioToVideo(audioRef.current.volume, audioRef.current.muted);
+    void video.play().catch((err: unknown) => {
+      if (isAutoplayNotAllowedError(err)) {
+        autoplayBlockedRef.current = true;
+        setAutoplayBlocked(true);
+      }
+    });
   }
 
   function startMediaPlaybackNow(clip: ActiveOverlayClip, runId: number) {
@@ -110,6 +162,8 @@ export function OverlayWindow() {
     }
     setWaitingToStartMs(0);
     setPhase("playing");
+    autoplayBlockedRef.current = false;
+    setAutoplayBlocked(false);
 
     const { payload, clockOffsetMs } = clip;
     const elapsedNowMs = computeTargetPositionMs(
@@ -123,7 +177,10 @@ export function OverlayWindow() {
       return;
     }
 
-    const startRemaining = Math.max(0, payload.durationMs - Math.max(0, elapsedNowMs));
+    const startRemaining = Math.max(
+      0,
+      payload.durationMs - Math.max(0, elapsedNowMs),
+    );
     setRemainingMs(startRemaining);
 
     if (payload.mediaType === "video") {
@@ -147,24 +204,35 @@ export function OverlayWindow() {
             // Seek will be applied by the drift correction loop once metadata loads.
           }
         }
+
+        // Apply volume & muted strictly BEFORE calling play().
         video.playbackRate = 1;
         applyAudioToVideo(audioRef.current.volume, audioRef.current.muted);
 
-        void video.play().catch(() => {
-          // If browser autoplay blocks unmuted playback, fall back to muted play
-          // so the clip stays synchronized visually.
-          if (videoRef.current && activeRunIdRef.current === runId) {
-            videoRef.current.muted = true;
-            setPlaybackNotice("Wyciszono przez przeglądarkę");
-            void videoRef.current.play().catch(() => {
-              // Ignore if element was unmounted.
-            });
+        void video.play().catch((err: unknown) => {
+          if (activeRunIdRef.current !== runId) {
+            return;
           }
+          const currentVideo = videoRef.current;
+          if (!currentVideo) {
+            return;
+          }
+          if (isAutoplayNotAllowedError(err)) {
+            // Keep clip synchronized muted and present an explicit clickable unmute CTA.
+            autoplayBlockedRef.current = true;
+            setAutoplayBlocked(true);
+            currentVideo.muted = true;
+            void currentVideo.play().catch(() => {
+              // Ignore if element was unmounted or browser blocked muted play as well.
+            });
+            return;
+          }
+          setPlaybackNotice("Nie udało się uruchomić wideo");
         });
       };
 
       // Give React one animation frame if the <video> element just mounted.
-      window.requestAnimationFrame(beginVideo);
+      scheduleAnimationFrame(beginVideo);
 
       driftIntervalRef.current = window.setInterval(() => {
         if (activeRunIdRef.current !== runId) {
@@ -237,7 +305,10 @@ export function OverlayWindow() {
           audioRef.current = nextAudio;
           setAudio(nextAudio);
           setPlaybackNotice(null);
-          applyAudioToVideo(nextAudio.volume, nextAudio.muted);
+          applyAudioToVideo(
+            nextAudio.volume,
+            nextAudio.muted || autoplayBlockedRef.current,
+          );
           break;
         }
 
@@ -248,7 +319,11 @@ export function OverlayWindow() {
             break;
           }
           activeRunIdRef.current += 1;
+          const runId = activeRunIdRef.current;
           clearPlaybackTimers();
+          autoplayBlockedRef.current = false;
+          setAutoplayBlocked(false);
+
           const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
           const nextClip: ActiveOverlayClip = {
             payload: command.payload,
@@ -262,7 +337,10 @@ export function OverlayWindow() {
           setWaitingToStartMs(0);
           setPlaybackNotice(null);
 
-          window.requestAnimationFrame(() => {
+          scheduleAnimationFrame(() => {
+            if (activeRunIdRef.current !== runId) {
+              return;
+            }
             const video = videoRef.current;
             if (video) {
               video.muted = true;
@@ -277,6 +355,8 @@ export function OverlayWindow() {
           activeRunIdRef.current += 1;
           const runId = activeRunIdRef.current;
           clearPlaybackTimers();
+          autoplayBlockedRef.current = false;
+          setAutoplayBlocked(false);
 
           const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
           const nextClip: ActiveOverlayClip = {
@@ -342,8 +422,10 @@ export function OverlayWindow() {
 
     const unsubscribe = nativeBridge.onOverlayCommand(handleCommand);
     return () => {
+      activeRunIdRef.current += 1;
       unsubscribe();
       clearPlaybackTimers();
+      releaseVideoElement();
     };
   }, []);
 
@@ -369,8 +451,11 @@ export function OverlayWindow() {
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }} data-tauri-drag-region>
-          {audio.muted && (
+        <div
+          style={{ display: "flex", alignItems: "center", gap: 6 }}
+          data-tauri-drag-region
+        >
+          {(audio.muted || autoplayBlocked) && (
             <VolumeIcon muted volume={audio.volume} size={14} />
           )}
           <span className="overlay-timer-pill" data-tauri-drag-region>
@@ -397,7 +482,7 @@ export function OverlayWindow() {
             src={activeClip.resolvedUrl}
             preload="auto"
             playsInline
-            muted={phase !== "playing" || audio.muted}
+            muted={phase !== "playing" || audio.muted || autoplayBlocked}
             onEnded={() => stopAndReset(true)}
             onError={() => {
               setPlaybackNotice("Nie udało się załadować wideo");
@@ -421,6 +506,17 @@ export function OverlayWindow() {
               ? `Synchronizacja... (${(waitingToStartMs / 1000).toFixed(1)}s)`
               : "Buforowanie klipu..."}
           </div>
+        )}
+
+        {autoplayBlocked && phase === "playing" && activeClip && (
+          <button
+            type="button"
+            className="overlay-unmute-btn"
+            onClick={handleUnlockAudio}
+          >
+            <VolumeIcon muted={false} volume={audio.volume} size={14} />
+            <span>Odtwórz z dźwiękiem</span>
+          </button>
         )}
 
         {playbackNotice && (

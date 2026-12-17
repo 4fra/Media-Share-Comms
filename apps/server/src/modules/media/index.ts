@@ -13,13 +13,18 @@ import {
 import { defaultProcessRunner, type MediaProcessRunner } from "./runner.js";
 import { registerMediaRoutes } from "./routes.js";
 import { MediaPipelineService } from "./service.js";
-import { defaultDnsLookup, type DnsLookupFn } from "./ssrf.js";
+import {
+  defaultDnsLookup,
+  type DnsLookupFn,
+  type RedirectFetchFn,
+} from "./ssrf.js";
 
 export interface RegisterMediaModuleDeps {
   repository?: MediaRepository;
   retentionStore?: RetentionStore;
   runner?: MediaProcessRunner;
   dnsLookup?: DnsLookupFn;
+  fetchFn?: RedirectFetchFn;
   retentionIntervalMs?: number;
   scheduleRetention?: boolean;
   now?: () => Date;
@@ -48,6 +53,7 @@ export async function registerMediaModuleWithDeps(
     repository,
     runner,
     dnsLookup,
+    fetchFn: deps.fetchFn,
     events: ctx.events,
     storageDir: ctx.env.MEDIA_STORAGE_DIR,
     retentionHours: ctx.env.MEDIA_RETENTION_HOURS,

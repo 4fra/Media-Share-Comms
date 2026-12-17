@@ -441,6 +441,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       repository,
       runner: fakeRunner,
       dnsLookup: (host) => dnsLookupImpl(host),
+      fetchFn: async () => ({ status: 200, location: null }),
       scheduleRetention: false,
       now: () => currentNow,
     });
@@ -516,10 +517,18 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(runnerCalls).toHaveLength(1);
     expect(runnerCalls[0]?.binary).toBe("yt-dlp");
     expect(runnerCalls[0]?.args).toEqual([
+      "--ignore-config",
       "--dump-single-json",
       "--no-playlist",
       "--no-warnings",
       "--skip-download",
+      "--socket-timeout",
+      "15",
+      "--retries",
+      "2",
+      "--use-extractors",
+      "youtube,youtube:clip,tiktok,tiktok:vm,reddit,facebook,facebook:reel,facebookredirecturl,-generic",
+      "--",
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s",
     ]);
   });
@@ -627,7 +636,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(ffmpegCall?.args).toContain("-t");
     expect(ffmpegCall?.args).toContain("30");
     expect(ffmpegCall?.args).toContain("-af");
-    expect(ffmpegCall?.args).toContain("loudnorm");
+    expect(ffmpegCall?.args).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(ffmpegCall?.args).toContain("-map_metadata");
     expect(ffmpegCall?.args).toContain("-1");
     expect(ffmpegCall?.args).toContain("webm");
@@ -797,7 +806,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     const ffmpegCall = runnerCalls.find((c) => c.binary === "ffmpeg");
     expect(ffmpegCall).toBeDefined();
     expect(ffmpegCall?.args).toContain("-af");
-    expect(ffmpegCall?.args).toContain("loudnorm");
+    expect(ffmpegCall?.args).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(ffmpegCall?.args).toContain("-map_metadata");
     expect(ffmpegCall?.args).toContain("-1");
     expect(ffmpegCall?.args).toContain("-t");
@@ -970,5 +979,52 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     );
     // If shell were enabled, $(echo ...) would have been evaluated instead of preserved literally
     expect(stdout).toBe(marker);
+  });
+
+  it("uses fast VP9 realtime/row-mt/30fps flags, skips loudnorm with -an on no-audio video, and falls back if loudnorm fails", async () => {
+    const { transcodeVideoToWebm } = await import(
+      "../../src/modules/media/runner.js"
+    );
+
+    const noAudioCalls: Array<readonly string[]> = [];
+    await transcodeVideoToWebm(
+      {
+        async execFile(_binary, args) {
+          noAudioCalls.push(args);
+          return { stdout: "", stderr: "" };
+        },
+      },
+      "/tmp/in.mp4",
+      "/tmp/out.webm",
+      { durationSec: 5, hasAudio: false },
+    );
+    expect(noAudioCalls).toHaveLength(1);
+    expect(noAudioCalls[0]).toContain("libvpx-vp9");
+    expect(noAudioCalls[0]).toContain("realtime");
+    expect(noAudioCalls[0]).toContain("-row-mt");
+    expect(noAudioCalls[0]).toContain("-an");
+    expect(noAudioCalls[0]).not.toContain("-af");
+    expect(noAudioCalls[0]?.join(" ")).toContain("fps=fps=min(30\\,source_fps)");
+
+    // Loudnorm failure retries automatically with aresample=48000
+    const retryCalls: Array<readonly string[]> = [];
+    await transcodeVideoToWebm(
+      {
+        async execFile(binary, args) {
+          retryCalls.push(args);
+          if (retryCalls.length === 1) {
+            throw new ProcessExecutionError(binary, "loudnorm error", 1, false, "loudnorm failed");
+          }
+          return { stdout: "", stderr: "" };
+        },
+      },
+      "/tmp/in_audio.mp4",
+      "/tmp/out_audio.webm",
+      { durationSec: 2, hasAudio: true },
+    );
+    expect(retryCalls).toHaveLength(2);
+    expect(retryCalls[0]?.join(" ")).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(retryCalls[1]?.join(" ")).toContain("aresample=48000");
+    expect(retryCalls[1]?.join(" ")).not.toContain("loudnorm");
   });
 });

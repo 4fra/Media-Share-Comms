@@ -4,7 +4,9 @@ import {
   assertSafeMediaUrl,
   isPrivateOrReservedIp,
   parseTimestampSecFromUrl,
+  resolveSafeMediaRedirects,
   type DnsLookupFn,
+  type RedirectFetchFn,
 } from "../../src/modules/media/ssrf.js";
 
 const publicDnsLookup: DnsLookupFn = async () => [
@@ -211,6 +213,166 @@ describe("SSRF Protection (ssrf.ts)", () => {
       expect(
         parseTimestampSecFromUrl("https://www.youtube.com/watch?v=abc&t=bogus"),
       ).toBe(0);
+    });
+  });
+
+  describe("resolveSafeMediaRedirects (shortlinks & multi-hop SSRF guard)", () => {
+    const publicDns: DnsLookupFn = async () => [
+      { address: "151.101.65.140", family: 4 },
+    ];
+
+    it("safely resolves shortlink redirects across allowlisted HTTPS hops (vm.tiktok.com, fb.watch, redd.it)", async () => {
+      const redirects: Record<string, { status: number; location: string | null }> = {
+        "https://vm.tiktok.com/ZM8abc123/": {
+          status: 301,
+          location: "https://www.tiktok.com/@creator/video/1234567890",
+        },
+        "https://www.tiktok.com/@creator/video/1234567890": {
+          status: 200,
+          location: null,
+        },
+        "https://fb.watch/abc123XYZ/": {
+          status: 302,
+          location: "https://www.facebook.com/reel/987654321",
+        },
+        "https://www.facebook.com/reel/987654321": {
+          status: 200,
+          location: null,
+        },
+        "https://redd.it/abc123": {
+          status: 301,
+          location: "https://www.reddit.com/r/videos/comments/abc123/clip/",
+        },
+        "https://www.reddit.com/r/videos/comments/abc123/clip/": {
+          status: 200,
+          location: null,
+        },
+      };
+
+      const fetchFn: RedirectFetchFn = async (url) =>
+        redirects[url] ?? { status: 200, location: null };
+
+      const tiktok = await resolveSafeMediaRedirects(
+        "https://vm.tiktok.com/ZM8abc123/",
+        { dnsLookup: publicDns, fetchFn },
+      );
+      expect(tiktok.href).toBe("https://www.tiktok.com/@creator/video/1234567890");
+      expect(tiktok.provider).toBe("tiktok");
+
+      const fb = await resolveSafeMediaRedirects("https://fb.watch/abc123XYZ/", {
+        dnsLookup: publicDns,
+        fetchFn,
+      });
+      expect(fb.href).toBe("https://www.facebook.com/reel/987654321");
+      expect(fb.provider).toBe("facebook");
+
+      const reddit = await resolveSafeMediaRedirects("https://redd.it/abc123", {
+        dnsLookup: publicDns,
+        fetchFn,
+      });
+      expect(reddit.href).toBe(
+        "https://www.reddit.com/r/videos/comments/abc123/clip/",
+      );
+      expect(reddit.provider).toBe("reddit");
+    });
+
+    it("falls back from HEAD (405) to GET with Range probe", async () => {
+      const methods: string[] = [];
+      const fetchFn: RedirectFetchFn = async (url, method) => {
+        methods.push(`${method}:${url}`);
+        if (method === "HEAD") {
+          return { status: 405, location: null };
+        }
+        if (url === "https://vt.tiktok.com/ZS8abc/") {
+          return {
+            status: 302,
+            location: "https://www.tiktok.com/@user/video/555",
+          };
+        }
+        return { status: 200, location: null };
+      };
+
+      const resolved = await resolveSafeMediaRedirects(
+        "https://vt.tiktok.com/ZS8abc/",
+        { dnsLookup: publicDns, fetchFn },
+      );
+      expect(resolved.href).toBe("https://www.tiktok.com/@user/video/555");
+      expect(methods[0]).toBe("HEAD:https://vt.tiktok.com/ZS8abc/");
+      expect(methods[1]).toBe("GET:https://vt.tiktok.com/ZS8abc/");
+    });
+
+    it("blocks shortlink redirecting to localhost, private IP, plain HTTP, or disallowed domain", async () => {
+      const maliciousTargets = [
+        "http://127.0.0.1/admin",
+        "https://169.254.169.254/latest/meta-data/",
+        "http://www.tiktok.com/@user/video/1",
+        "https://evil.example.com/steal",
+      ];
+
+      for (const badTarget of maliciousTargets) {
+        const fetchFn: RedirectFetchFn = async () => ({
+          status: 302,
+          location: badTarget,
+        });
+        await expect(
+          resolveSafeMediaRedirects("https://vm.tiktok.com/ZM8evil/", {
+            dnsLookup: publicDns,
+            fetchFn,
+          }),
+        ).rejects.toBeInstanceOf(SsrfError);
+      }
+    });
+
+    it("blocks redirect target whose DNS resolves to a private IP", async () => {
+      const dnsLookup: DnsLookupFn = async (host) =>
+        host === "vm.tiktok.com"
+          ? [{ address: "151.101.65.140", family: 4 }]
+          : [{ address: "192.168.1.50", family: 4 }];
+      const fetchFn: RedirectFetchFn = async () => ({
+        status: 302,
+        location: "https://www.tiktok.com/@user/video/1",
+      });
+
+      await expect(
+        resolveSafeMediaRedirects("https://vm.tiktok.com/ZM8rebind/", {
+          dnsLookup,
+          fetchFn,
+        }),
+      ).rejects.toBeInstanceOf(SsrfError);
+    });
+
+    it("blocks redirect chains exceeding max 5 hops and redirect loops", async () => {
+      let counter = 0;
+      const chainFetch: RedirectFetchFn = async () => {
+        counter += 1;
+        return {
+          status: 302,
+          location: `https://www.tiktok.com/@user/video/${counter}`,
+        };
+      };
+
+      await expect(
+        resolveSafeMediaRedirects("https://vm.tiktok.com/ZM8chain/", {
+          dnsLookup: publicDns,
+          fetchFn: chainFetch,
+          maxHops: 5,
+        }),
+      ).rejects.toThrow(/maximum redirect limit/i);
+
+      const loopFetch: RedirectFetchFn = async (url) => ({
+        status: 302,
+        location:
+          url === "https://vm.tiktok.com/a"
+            ? "https://vt.tiktok.com/b"
+            : "https://vm.tiktok.com/a",
+      });
+
+      await expect(
+        resolveSafeMediaRedirects("https://vm.tiktok.com/a", {
+          dnsLookup: publicDns,
+          fetchFn: loopFetch,
+        }),
+      ).rejects.toThrow(/redirect loop/i);
     });
   });
 });

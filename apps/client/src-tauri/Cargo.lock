@@ -1767,12 +1767,15 @@ dependencies = [
 name = "media-share-comms-client"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-updater",
+ "webkit2gtk",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

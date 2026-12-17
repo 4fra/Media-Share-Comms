@@ -108,3 +108,20 @@ describe("clock sync & drift correction math", () => {
     });
   });
 });
+
+describe("autoplay NotAllowedError detection", () => {
+  it("recognizes DOMException NotAllowedError and rejects other errors", async () => {
+    const { isAutoplayNotAllowedError } = await import(
+      "../src/components/OverlayWindow"
+    );
+    expect(
+      isAutoplayNotAllowedError(new DOMException("blocked", "NotAllowedError")),
+    ).toBe(true);
+    expect(isAutoplayNotAllowedError({ name: "NotAllowedError" })).toBe(true);
+    expect(
+      isAutoplayNotAllowedError(new DOMException("aborted", "AbortError")),
+    ).toBe(false);
+    expect(isAutoplayNotAllowedError(new Error("network"))).toBe(false);
+    expect(isAutoplayNotAllowedError(null)).toBe(false);
+  });
+});

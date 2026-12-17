@@ -403,6 +403,121 @@ export async function assertSafeMediaUrl(
   };
 }
 
+export const MAX_REDIRECT_HOPS = 5;
+export const REDIRECT_HOP_TIMEOUT_MS = 8_000;
+
+export interface RedirectProbeResponse {
+  status: number;
+  location: string | null;
+}
+
+export type RedirectFetchFn = (
+  url: string,
+  method: "HEAD" | "GET",
+  timeoutMs: number,
+) => Promise<RedirectProbeResponse>;
+
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+export const defaultRedirectFetch: RedirectFetchFn = async (
+  url,
+  method,
+  timeoutMs,
+) => {
+  const response = await fetch(url, {
+    method,
+    redirect: "manual",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "user-agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      ...(method === "GET" ? { range: "bytes=0-0" } : {}),
+    },
+  });
+  // Immediately release any unread response body so we never buffer remote media here.
+  await response.body?.cancel().catch(() => undefined);
+  return {
+    status: response.status,
+    location: response.headers.get("location"),
+  };
+};
+
+export interface ResolveSafeRedirectsOptions {
+  dnsLookup?: DnsLookupFn;
+  fetchFn?: RedirectFetchFn;
+  maxHops?: number;
+  hopTimeoutMs?: number;
+}
+
+/**
+ * Resolves HTTP 3xx redirects (e.g. `vm.tiktok.com`, `vt.tiktok.com`, `fb.watch`,
+ * `redd.it`, `v.redd.it`, `facebook.com/share/r/...`) safely on the server:
+ * - Validates the initial URL AND every redirect target with `assertSafeMediaUrl`
+ *   (strict HTTPS, allowlisted provider domain, DNS private-IP rejection).
+ * - Enforces a strict hop ceiling (`MAX_REDIRECT_HOPS = 5`) and detects loops.
+ * - Tolerates non-redirect HTTP responses or transport errors from bot-protected
+ *   endpoints after initial SSRF validation, while ALWAYS failing closed on any
+ *   unsafe redirect target.
+ */
+export async function resolveSafeMediaRedirects(
+  rawUrl: string,
+  options: ResolveSafeRedirectsOptions = {},
+): Promise<SafeMediaUrl> {
+  const dnsLookup = options.dnsLookup ?? defaultDnsLookup;
+  const fetchFn = options.fetchFn ?? defaultRedirectFetch;
+  const maxHops = options.maxHops ?? MAX_REDIRECT_HOPS;
+  const hopTimeoutMs = options.hopTimeoutMs ?? REDIRECT_HOP_TIMEOUT_MS;
+
+  let current = await assertSafeMediaUrl(rawUrl, dnsLookup);
+  const visited = new Set<string>([current.href]);
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    let probe: RedirectProbeResponse;
+    try {
+      probe = await fetchFn(current.href, "HEAD", hopTimeoutMs);
+      if (probe.status === 405 || probe.status === 501) {
+        probe = await fetchFn(current.href, "GET", hopTimeoutMs);
+      }
+    } catch (err) {
+      if (err instanceof SsrfError) {
+        throw err;
+      }
+      // Network/timeout on an already-validated allowlisted HTTPS URL: return last verified hop.
+      return current;
+    }
+
+    if (!REDIRECT_STATUS_CODES.has(probe.status) || !probe.location) {
+      return current;
+    }
+
+    if (hop === maxHops) {
+      throw new SsrfError(
+        "SSRF_BLOCKED",
+        `Media URL exceeded maximum redirect limit (${maxHops} hops)`,
+      );
+    }
+
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(probe.location.trim(), current.href);
+    } catch {
+      throw new SsrfError(
+        "SSRF_BLOCKED",
+        "Media redirect returned a malformed Location header",
+      );
+    }
+
+    const validatedNext = await assertSafeMediaUrl(nextUrl.href, dnsLookup);
+    if (visited.has(validatedNext.href)) {
+      throw new SsrfError("SSRF_BLOCKED", "Media URL redirect loop detected");
+    }
+    visited.add(validatedNext.href);
+    current = validatedNext;
+  }
+
+  return current;
+}
+
 function parseDurationToken(raw: string): number | null {
   const token = raw.trim().toLowerCase();
   if (!token) {

@@ -50,14 +50,17 @@ import {
   downloadLinkSection,
   fetchLinkMetadata,
   probeMediaDurationSec,
+  probeMediaInfo,
   sanitizeImageOrGif,
   transcodeVideoToWebm,
   type MediaProcessRunner,
 } from "./runner.js";
 import {
-  assertSafeMediaUrl,
+  defaultRedirectFetch,
   parseTimestampSecFromUrl,
+  resolveSafeMediaRedirects,
   type DnsLookupFn,
+  type RedirectFetchFn,
   type SafeMediaUrl,
 } from "./ssrf.js";
 
@@ -65,6 +68,7 @@ export interface MediaPipelineServiceDeps {
   repository: MediaRepository;
   runner: MediaProcessRunner;
   dnsLookup: DnsLookupFn;
+  fetchFn?: RedirectFetchFn;
   events: ServerEventBus;
   storageDir: string;
   retentionHours: number;
@@ -103,6 +107,7 @@ export class MediaPipelineService {
   private readonly repository: MediaRepository;
   private readonly runner: MediaProcessRunner;
   private readonly dnsLookup: DnsLookupFn;
+  private readonly fetchFn: RedirectFetchFn;
   private readonly events: ServerEventBus;
   private readonly storageDir: string;
   private readonly retentionHours: number;
@@ -115,6 +120,7 @@ export class MediaPipelineService {
     this.repository = deps.repository;
     this.runner = deps.runner;
     this.dnsLookup = deps.dnsLookup;
+    this.fetchFn = deps.fetchFn ?? defaultRedirectFetch;
     this.events = deps.events;
     this.storageDir = deps.storageDir;
     this.retentionHours = deps.retentionHours;
@@ -210,9 +216,13 @@ export class MediaPipelineService {
   }
 
   async previewLink(rawUrl: string): Promise<LinkPreviewResponse> {
-    const safeUrl = await assertSafeMediaUrl(rawUrl, this.dnsLookup);
+    const safeUrl = await resolveSafeMediaRedirects(rawUrl, {
+      dnsLookup: this.dnsLookup,
+      fetchFn: this.fetchFn,
+    });
     const metadata = await fetchLinkMetadata(this.runner, safeUrl);
-    const urlStartSec = parseTimestampSecFromUrl(safeUrl.href);
+    const urlStartSec =
+      parseTimestampSecFromUrl(rawUrl) || parseTimestampSecFromUrl(safeUrl.href);
     const { defaultStartSec, defaultEndSec } = computePreviewDefaultRange(
       metadata.durationSec,
       urlStartSec,
@@ -275,17 +285,19 @@ export class MediaPipelineService {
       const title = sanitizeTitle(input.title, fallbackTitle);
 
       let videoTrim: ReturnType<typeof clampVideoTrimRange> | null = null;
+      let probedHasAudio: boolean | null = null;
       let imageDisplaySec: number | null = null;
 
       if (detected.kind === "video") {
-        const probedDurationSec = await probeMediaDurationSec(
+        const probedInfo = await probeMediaInfo(
           this.runner,
           input.tempFilePath,
         );
+        probedHasAudio = probedInfo.hasAudio;
         videoTrim = clampVideoTrimRange({
           startSec: input.startSec,
           endSec: input.endSec,
-          sourceDurationSec: probedDurationSec,
+          sourceDurationSec: probedInfo.durationSec,
           roomMaxClipSec: room.maxClipSec,
         });
 
@@ -373,6 +385,7 @@ export class MediaPipelineService {
           {
             startSec: videoTrim.startSec,
             durationSec: videoTrim.durationSec,
+            hasAudio: probedHasAudio,
           },
         );
       } else {
@@ -551,7 +564,10 @@ export class MediaPipelineService {
   }
 
   async enqueueLink(input: EnqueueLinkInput): Promise<EnqueueJobResponse> {
-    const safeUrl = await assertSafeMediaUrl(input.url, this.dnsLookup);
+    const safeUrl = await resolveSafeMediaRedirects(input.url, {
+      dnsLookup: this.dnsLookup,
+      fetchFn: this.fetchFn,
+    });
     const room = await this.assertRoomAccess(input.roomId, input.user.id);
 
     const clamped = clampVideoTrimRange({
@@ -649,6 +665,8 @@ export class MediaPipelineService {
         );
       }
 
+      const downloadedInfo = await probeMediaInfo(this.runner, downloadedPath);
+
       this.emitMediaStatus({
         jobId: params.jobId,
         roomId: params.roomId,
@@ -663,6 +681,7 @@ export class MediaPipelineService {
 
       await transcodeVideoToWebm(this.runner, downloadedPath, outputFullPath, {
         durationSec: params.durationSec,
+        hasAudio: downloadedInfo.hasAudio,
       });
 
       const outStat = await stat(outputFullPath);

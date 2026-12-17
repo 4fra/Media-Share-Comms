@@ -40,7 +40,7 @@ export const ALLOWED_MEDIA_DOMAIN_MAP: Record<MediaProvider, readonly string[]> 
   youtube: ["youtube.com", "youtu.be"],
   tiktok: ["tiktok.com"],
   reddit: ["reddit.com", "redd.it", "v.redd.it"],
-  facebook: ["facebook.com", "fb.watch"],
+  facebook: ["facebook.com", "fb.watch", "fb.com"],
 } as const;
 
 export const ALLOWED_MEDIA_DOMAINS: readonly string[] = Object.values(
