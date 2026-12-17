@@ -349,7 +349,7 @@ export function sanitizeStderrForLog(
     .replace(/[A-Za-z]:\\[^\s"']+/g, "[path]")
     // Redact Unix filesystem paths (preceded by boundary, never matching URLs like https://...)
     .replace(
-      /(^|[\s"'=(,[ ])\/(?:app|tmp|home|opt|var|usr|etc|mnt|srv|root|proc|dev|run|private|Users|Volumes|internal)(?:\/[^\s"':;,)\]]*)*/g,
+      /(^|[\s"'=(,[])\/(?:app|tmp|home|opt|var|usr|etc|mnt|srv|root|proc|dev|run|private|Users|Volumes|internal)(?:\/[^\s"':;,)\]]*)*/g,
       "$1[path]",
     )
     .replace(/\s+/g, " ")

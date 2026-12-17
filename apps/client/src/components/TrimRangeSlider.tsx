@@ -17,6 +17,8 @@ interface TrimRangeSliderProps {
   onScrubPreview?: (timeSec: number) => void;
 }
 
+const FLOAT_EPSILON = 1e-6;
+
 export function TrimRangeSlider({
   totalDurationSec,
   roomMaxClipSec,
@@ -55,9 +57,9 @@ export function TrimRangeSlider({
 
   function handleStartChange(nextStartRaw: number) {
     let nextEnd = clamped.endSec;
-    if (nextEnd - nextStartRaw < MIN_VIDEO_DURATION_SEC) {
+    if (nextEnd - nextStartRaw + FLOAT_EPSILON < MIN_VIDEO_DURATION_SEC) {
       nextEnd = nextStartRaw + MIN_VIDEO_DURATION_SEC;
-    } else if (nextEnd - nextStartRaw > clamped.maxAllowedDurationSec) {
+    } else if (nextEnd - nextStartRaw - FLOAT_EPSILON > clamped.maxAllowedDurationSec) {
       nextEnd = nextStartRaw + clamped.maxAllowedDurationSec;
     }
     const next = clampTrimRange(nextStartRaw, nextEnd, roomMaxClipSec, safeTotal);
@@ -67,9 +69,9 @@ export function TrimRangeSlider({
 
   function handleEndChange(nextEndRaw: number) {
     let nextStart = clamped.startSec;
-    if (nextEndRaw - nextStart < MIN_VIDEO_DURATION_SEC) {
+    if (nextEndRaw - nextStart + FLOAT_EPSILON < MIN_VIDEO_DURATION_SEC) {
       nextStart = Math.max(0, nextEndRaw - MIN_VIDEO_DURATION_SEC);
-    } else if (nextEndRaw - nextStart > clamped.maxAllowedDurationSec) {
+    } else if (nextEndRaw - nextStart - FLOAT_EPSILON > clamped.maxAllowedDurationSec) {
       nextStart = Math.max(0, nextEndRaw - clamped.maxAllowedDurationSec);
     }
     const next = clampTrimRange(nextStart, nextEndRaw, roomMaxClipSec, safeTotal);
@@ -80,7 +82,12 @@ export function TrimRangeSlider({
   function handleStartInputChange(raw: string) {
     setStartDraft(raw);
     const parsed = parseDecimalSeconds(raw);
-    if (parsed !== null) {
+    if (
+      parsed !== null &&
+      parsed >= 0 &&
+      parsed <= clamped.endSec - MIN_VIDEO_DURATION_SEC + FLOAT_EPSILON &&
+      clamped.endSec - parsed <= clamped.maxAllowedDurationSec + FLOAT_EPSILON
+    ) {
       handleStartChange(parsed);
     }
   }
@@ -88,7 +95,12 @@ export function TrimRangeSlider({
   function handleEndInputChange(raw: string) {
     setEndDraft(raw);
     const parsed = parseDecimalSeconds(raw);
-    if (parsed !== null) {
+    if (
+      parsed !== null &&
+      parsed >= clamped.startSec + MIN_VIDEO_DURATION_SEC - FLOAT_EPSILON &&
+      parsed <= safeTotal + FLOAT_EPSILON &&
+      parsed - clamped.startSec <= clamped.maxAllowedDurationSec + FLOAT_EPSILON
+    ) {
       handleEndChange(parsed);
     }
   }

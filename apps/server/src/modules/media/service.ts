@@ -261,6 +261,9 @@ export class MediaPipelineService {
       } | null = null;
 
       for (const fallbackHref of buildVReddItFallbackUrls(vReddId)) {
+        if (fallbackHref === safeUrl.href) {
+          continue;
+        }
         try {
           const fallbackSafe = await assertSafeMediaUrl(
             fallbackHref,
@@ -757,6 +760,9 @@ export class MediaPipelineService {
 
         let fallbackDownloadedPath: string | null = null;
         for (const fallbackHref of buildVReddItFallbackUrls(vReddId)) {
+          if (fallbackHref === params.safeUrl.href) {
+            continue;
+          }
           try {
             await rm(jobTmpDir, { recursive: true, force: true });
             await mkdir(jobTmpDir, { recursive: true });
