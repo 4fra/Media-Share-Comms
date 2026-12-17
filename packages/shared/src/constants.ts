@@ -22,6 +22,9 @@ export const PREBUFFER_LEAD_MS = 2000;
 export const ROOM_HISTORY_DEFAULT_LIMIT = 25;
 export const ROOM_HISTORY_MAX_LIMIT = 100;
 
+export const NUDGE_COOLDOWN_SEC = 30;
+export const NUDGE_COOLDOWN_MS = NUDGE_COOLDOWN_SEC * 1000;
+
 export const ALLOWED_MEDIA_PROVIDERS = [
   "youtube",
   "tiktok",

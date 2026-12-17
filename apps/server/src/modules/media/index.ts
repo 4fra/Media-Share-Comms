@@ -57,6 +57,7 @@ export async function registerMediaModuleWithDeps(
     events: ctx.events,
     storageDir: ctx.env.MEDIA_STORAGE_DIR,
     retentionHours: ctx.env.MEDIA_RETENTION_HOURS,
+    cookiesFile: ctx.env.YTDLP_COOKIES_FILE,
     logger: app.log,
     now: deps.now,
   });

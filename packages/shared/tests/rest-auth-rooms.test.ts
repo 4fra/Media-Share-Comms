@@ -1,17 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
+  NUDGE_COOLDOWN_SEC,
+  adminCleanupResponseSchema,
+  adminStatsResponseSchema,
   banUserRequestSchema,
+  cancelQueueEntryResponseSchema,
   changeServerPasswordRequestSchema,
   createRoomRequestSchema,
   joinRoomRequestSchema,
   kickUserRequestSchema,
+  listRoomBansResponseSchema,
   loginRequestSchema,
   meResponseSchema,
   registerRequestSchema,
+  roomBanUserParamsSchema,
+  roomNudgeResponseSchema,
+  roomQueueEntryParamsSchema,
   updateRoomSettingsRequestSchema,
+  voteSkipRequestSchema,
+  voteSkipResponseSchema,
 } from "../src/index.js";
 
 const SAMPLE_UUID = "550e8400-e29b-41d4-a716-446655440000";
+const SAMPLE_UUID_2 = "660e8400-e29b-41d4-a716-446655440000";
 const SAMPLE_ISO = "2026-12-16T21:00:00.000Z";
 
 describe("Auth REST schemas", () => {
@@ -152,5 +163,138 @@ describe("Rooms & Moderation REST schemas", () => {
         userId: "not-a-uuid",
       }).success,
     ).toBe(false);
+  });
+
+  it("validates QoL room bans, queue cancellation, vote-skip, and nudge schemas", () => {
+    expect(
+      roomBanUserParamsSchema.safeParse({
+        roomId: SAMPLE_UUID,
+        userId: SAMPLE_UUID_2,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      roomQueueEntryParamsSchema.safeParse({
+        roomId: SAMPLE_UUID,
+        entryId: SAMPLE_UUID_2,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      listRoomBansResponseSchema.safeParse({
+        roomId: SAMPLE_UUID,
+        bans: [
+          {
+            roomId: SAMPLE_UUID,
+            userId: SAMPLE_UUID_2,
+            username: "troll_user",
+            bannedByUserId: SAMPLE_UUID,
+            bannedByUsername: "admin_user",
+            reason: "Spam",
+            createdAt: SAMPLE_ISO,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      cancelQueueEntryResponseSchema.safeParse({
+        ok: true,
+        roomId: SAMPLE_UUID,
+        queueEntryId: SAMPLE_UUID_2,
+      }).success,
+    ).toBe(true);
+
+    expect(voteSkipRequestSchema.safeParse({}).success).toBe(true);
+    expect(
+      voteSkipRequestSchema.safeParse({ queueEntryId: SAMPLE_UUID_2 }).success,
+    ).toBe(true);
+
+    expect(
+      voteSkipResponseSchema.safeParse({
+        ok: true,
+        roomId: SAMPLE_UUID,
+        queueEntryId: SAMPLE_UUID_2,
+        votes: 1,
+        required: 2,
+        skipped: false,
+        alreadyVoted: false,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      voteSkipResponseSchema.safeParse({
+        ok: true,
+        roomId: SAMPLE_UUID,
+        queueEntryId: SAMPLE_UUID_2,
+        votes: 1,
+        required: 0, // invalid (< 1)
+        skipped: false,
+        alreadyVoted: false,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      roomNudgeResponseSchema.safeParse({
+        ok: true,
+        roomId: SAMPLE_UUID,
+        cooldownSec: NUDGE_COOLDOWN_SEC,
+        nextAllowedAtMs: 1797454830000,
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe("Admin Diagnostics REST schemas", () => {
+  it("accepts valid stats & cleanup payloads and rejects invalid numbers", () => {
+    expect(
+      adminStatsResponseSchema.safeParse({
+        storage: {
+          usedBytes: 123456,
+          dbTrackedBytes: 120000,
+          limitBytes: 2147483648,
+          activeMediaCount: 4,
+        },
+        usersCount: 8,
+        roomsCount: 3,
+        activeRoomsCount: 2,
+        onlineUsersCount: 5,
+        ytdlpVersion: "2026.12.12",
+        serverVersion: "0.1.0",
+        serverTimeMs: 1797454800000,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      adminStatsResponseSchema.safeParse({
+        storage: {
+          usedBytes: -1,
+          dbTrackedBytes: 0,
+          limitBytes: 2147483648,
+          activeMediaCount: 0,
+        },
+        usersCount: 1,
+        roomsCount: 1,
+        activeRoomsCount: 0,
+        onlineUsersCount: 0,
+        ytdlpVersion: null,
+        serverVersion: "0.1.0",
+        serverTimeMs: 1797454800000,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      adminCleanupResponseSchema.safeParse({
+        ok: true,
+        deletedFilesCount: 3,
+        expiredCount: 2,
+        evictedCount: 1,
+        unlinkedFiles: 3,
+        freedBytes: 409600,
+        remainingBytes: 102400,
+        staleTempRemoved: 1,
+        cleanedAt: SAMPLE_ISO,
+      }).success,
+    ).toBe(true);
   });
 });

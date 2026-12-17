@@ -1,10 +1,15 @@
 import {
+  NUDGE_COOLDOWN_MS,
   authResponseSchema,
+  cancelQueueEntryResponseSchema,
   createRoomResponseSchema,
   joinRoomResponseSchema,
+  listRoomBansResponseSchema,
   listRoomsResponseSchema,
   moderationActionResponseSchema,
+  roomNudgeResponseSchema,
   updateRoomSettingsResponseSchema,
+  voteSkipResponseSchema,
 } from "@media-share/shared";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
@@ -505,5 +510,229 @@ describe("Rooms & Moderation REST module", () => {
     });
     expect(bannedJoin.statusCode).toBe(403);
     expect(bannedJoin.json().error.code).toBe("ROOM_BANNED");
+  });
+
+  it("supports queue entry cancellation, ban list/unban, vote-skip, and nudge 30s cooldown", async () => {
+    const { app, store, hub, events, registerUser, advanceClock } =
+      await setupRoomsApp();
+
+    const owner = await registerUser("qol_owner");
+    const alice = await registerUser("qol_alice");
+    const bob = await registerUser("qol_bob");
+
+    const roomRes = await app.inject({
+      method: "POST",
+      url: "/api/rooms",
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { name: "QoL Lounge" },
+    });
+    const room = createRoomResponseSchema.parse(roomRes.json()).room;
+
+    const ownerWs = new FakeWsSocket();
+    const aliceWs = new FakeWsSocket();
+    const bobWs = new FakeWsSocket();
+    for (const [sock, auth] of [
+      [ownerWs, owner],
+      [aliceWs, alice],
+      [bobWs, bob],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: auth.token });
+      sock.receive({ type: "room:join", roomId: room.id });
+    }
+    await flushMicrotasks(12);
+
+    const playingClip = store.enqueueTestMedia({
+      roomId: room.id,
+      submittedByUserId: alice.user.id,
+      title: "Playing Clip",
+      durationMs: 12_000,
+    });
+    const aliceQueued = store.enqueueTestMedia({
+      roomId: room.id,
+      submittedByUserId: alice.user.id,
+      title: "Alice Queued",
+      durationMs: 8_000,
+    });
+    const bobQueued = store.enqueueTestMedia({
+      roomId: room.id,
+      submittedByUserId: bob.user.id,
+      title: "Bob Queued",
+      durationMs: 8_000,
+    });
+    events.emit("media:enqueued", {
+      roomId: room.id,
+      queueEntryId: playingClip.queueEntry.id,
+    });
+    await flushMicrotasks(10);
+
+    // Author cancels own queued clip -> 200
+    const cancelOwnRes = await app.inject({
+      method: "DELETE",
+      url: `/api/rooms/${room.id}/queue/${aliceQueued.queueEntry.id}`,
+      headers: { authorization: `Bearer ${alice.token}` },
+    });
+    expect(cancelOwnRes.statusCode).toBe(200);
+    expect(cancelQueueEntryResponseSchema.parse(cancelOwnRes.json())).toEqual({
+      ok: true,
+      roomId: room.id,
+      queueEntryId: aliceQueued.queueEntry.id,
+    });
+    expect(store.queueEntries.get(aliceQueued.queueEntry.id)?.status).toBe(
+      "skipped",
+    );
+
+    // Non-author regular user cannot cancel someone else's queued clip -> 403
+    const cancelOtherRes = await app.inject({
+      method: "DELETE",
+      url: `/api/rooms/${room.id}/queue/${bobQueued.queueEntry.id}`,
+      headers: { authorization: `Bearer ${alice.token}` },
+    });
+    expect(cancelOtherRes.statusCode).toBe(403);
+
+    // Cannot DELETE an actively playing clip -> 409
+    const cancelPlayingRes = await app.inject({
+      method: "DELETE",
+      url: `/api/rooms/${room.id}/queue/${playingClip.queueEntry.id}`,
+      headers: { authorization: `Bearer ${alice.token}` },
+    });
+    expect(cancelPlayingRes.statusCode).toBe(409);
+
+    // Moderator / room owner can cancel any queued clip -> 200
+    const cancelModRes = await app.inject({
+      method: "DELETE",
+      url: `/api/rooms/${room.id}/queue/${bobQueued.queueEntry.id}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(cancelModRes.statusCode).toBe(200);
+
+    // Vote-skip with 3 online non-AFK members requires ceil(3 / 2) = 2 votes
+    const vote1 = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/playback/vote-skip`,
+      headers: { authorization: `Bearer ${alice.token}` },
+      payload: {},
+    });
+    expect(vote1.statusCode).toBe(200);
+    expect(voteSkipResponseSchema.parse(vote1.json())).toMatchObject({
+      ok: true,
+      queueEntryId: playingClip.queueEntry.id,
+      votes: 1,
+      required: 2,
+      skipped: false,
+      alreadyVoted: false,
+    });
+
+    // Repeat vote by same user is idempotent
+    const voteDup = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/playback/vote-skip`,
+      headers: { authorization: `Bearer ${alice.token}` },
+      payload: {},
+    });
+    expect(voteDup.statusCode).toBe(200);
+    expect(voteSkipResponseSchema.parse(voteDup.json())).toMatchObject({
+      votes: 1,
+      required: 2,
+      skipped: false,
+      alreadyVoted: true,
+    });
+
+    // Second unique voter crosses majority threshold and skips clip
+    const vote2 = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/playback/vote-skip`,
+      headers: { authorization: `Bearer ${bob.token}` },
+      payload: {},
+    });
+    expect(vote2.statusCode).toBe(200);
+    expect(voteSkipResponseSchema.parse(vote2.json())).toMatchObject({
+      votes: 2,
+      required: 2,
+      skipped: true,
+      alreadyVoted: false,
+    });
+    expect(hub.getRoomNowPlaying(room.id)).toBeNull();
+    expect(store.queueEntries.get(playingClip.queueEntry.id)?.status).toBe(
+      "skipped",
+    );
+
+    // Nudge sends room:nudge to peers and enforces 30s cooldown (HTTP 429 + Retry-After)
+    aliceWs.clearMessages();
+    ownerWs.clearMessages();
+    const nudgeOk = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/nudge`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: {},
+    });
+    expect(nudgeOk.statusCode).toBe(200);
+    expect(roomNudgeResponseSchema.parse(nudgeOk.json()).cooldownSec).toBe(30);
+    expect(aliceWs.messages().some((m) => m.type === "room:nudge")).toBe(true);
+    expect(ownerWs.messages().some((m) => m.type === "room:nudge")).toBe(false);
+
+    const nudgeLimited = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/nudge`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: {},
+    });
+    expect(nudgeLimited.statusCode).toBe(429);
+    expect(nudgeLimited.json().error.code).toBe("NUDGE_COOLDOWN");
+    expect(Number(nudgeLimited.headers["retry-after"])).toBeGreaterThan(0);
+
+    advanceClock(NUDGE_COOLDOWN_MS + 1000);
+    const nudgeAfterCooldown = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/nudge`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: {},
+    });
+    expect(nudgeAfterCooldown.statusCode).toBe(200);
+
+    // Ban -> list bans -> unban -> rejoin
+    const banBob = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/moderation/ban`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { userId: bob.user.id, reason: "Noise" },
+    });
+    expect(banBob.statusCode).toBe(200);
+
+    const bansForbidden = await app.inject({
+      method: "GET",
+      url: `/api/rooms/${room.id}/bans`,
+      headers: { authorization: `Bearer ${alice.token}` },
+    });
+    expect(bansForbidden.statusCode).toBe(403);
+
+    const bansRes = await app.inject({
+      method: "GET",
+      url: `/api/rooms/${room.id}/bans`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(bansRes.statusCode).toBe(200);
+    const bansData = listRoomBansResponseSchema.parse(bansRes.json());
+    expect(bansData.bans).toHaveLength(1);
+    expect(bansData.bans[0]?.userId).toBe(bob.user.id);
+    expect(bansData.bans[0]?.bannedByUsername).toBe(owner.user.username);
+
+    const unbanRes = await app.inject({
+      method: "DELETE",
+      url: `/api/rooms/${room.id}/bans/${bob.user.id}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(unbanRes.statusCode).toBe(200);
+    expect(moderationActionResponseSchema.parse(unbanRes.json())).toEqual({
+      ok: true,
+      roomId: room.id,
+    });
+
+    const rejoinAfterUnban = await app.inject({
+      method: "POST",
+      url: `/api/rooms/${room.id}/join`,
+      headers: { authorization: `Bearer ${bob.token}` },
+    });
+    expect(rejoinAfterUnban.statusCode).toBe(200);
   });
 });

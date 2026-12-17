@@ -24,6 +24,10 @@ describe("Client -> Server WebSocket schemas", () => {
       { type: "mod:clear_queue", roomId: ROOM_ID },
       { type: "mod:kick", roomId: ROOM_ID, targetUserId: USER_ID, reason: "Noise" },
       { type: "mod:ban", roomId: ROOM_ID, targetUserId: USER_ID },
+      { type: "queue:cancel", roomId: ROOM_ID, queueEntryId: QUEUE_ID },
+      { type: "playback:vote_skip", roomId: ROOM_ID, queueEntryId: QUEUE_ID },
+      { type: "playback:vote_skip", roomId: ROOM_ID },
+      { type: "room:nudge", roomId: ROOM_ID },
     ];
 
     for (const msg of validMessages) {
@@ -48,6 +52,15 @@ describe("Client -> Server WebSocket schemas", () => {
     // Short auth token
     expect(
       clientWsMessageSchema.safeParse({ type: "auth", token: "short" }).success,
+    ).toBe(false);
+
+    // Invalid UUID on queue:cancel
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "queue:cancel",
+        roomId: ROOM_ID,
+        queueEntryId: "not-a-uuid",
+      }).success,
     ).toBe(false);
   });
 });
@@ -103,6 +116,21 @@ describe("Server -> Client WebSocket schemas", () => {
         type: "playback:clear",
         roomId: ROOM_ID,
         clearedBy: { id: USER_ID, username: "Danrejk" },
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "playback:vote_skip_state",
+        roomId: ROOM_ID,
+        queueEntryId: QUEUE_ID,
+        votes: 1,
+        required: 2,
+        voterUserIds: [USER_ID],
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "room:nudge",
+        roomId: ROOM_ID,
+        from: { id: USER_ID, username: "Danrejk" },
         serverTimeMs: NOW_MS,
       },
       { type: "sync:pong", clientTimeMs: NOW_MS, serverTimeMs: NOW_MS + 12 },
@@ -164,6 +192,18 @@ describe("Server -> Client WebSocket schemas", () => {
         sender: { id: USER_ID, username: "Danrejk" },
         serverTimeMs: NOW_MS,
         startAtMs: NOW_MS + 2000,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      serverWsMessageSchema.safeParse({
+        type: "playback:vote_skip_state",
+        roomId: ROOM_ID,
+        queueEntryId: QUEUE_ID,
+        votes: 0,
+        required: 0,
+        voterUserIds: [],
+        serverTimeMs: NOW_MS,
       }).success,
     ).toBe(false);
 

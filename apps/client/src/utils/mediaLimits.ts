@@ -37,8 +37,28 @@ export type LocalFileValidationResult =
       error: string;
     };
 
-function roundTenth(value: number): number {
-  return Math.round(value * 10) / 10;
+const FLOAT_EPSILON = 1e-6;
+
+export function roundSeconds(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Parses decimal seconds from text/number inputs, accepting both `.` and `,`
+ * as decimal separators. Returns `null` for empty, negative, or malformed input.
+ */
+export function parseDecimalSeconds(raw: string): number | null {
+  const normalized = raw.trim().replace(",", ".");
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) {
+    return null;
+  }
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function formatSecondsInputValue(seconds: number): string {
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  return Number(roundSeconds(safe).toFixed(2)).toString();
 }
 
 /**
@@ -66,12 +86,12 @@ export function clampTrimRange(
     Number.isFinite(sourceDurationSec) &&
     sourceDurationSec > 0;
 
-  const effectiveSourceEnd = hasKnownSource ? roundTenth(sourceDurationSec) : null;
+  const effectiveSourceEnd = hasKnownSource ? roundSeconds(sourceDurationSec) : null;
 
-  let startSec = Number.isFinite(rawStartSec) ? Math.max(0, roundTenth(rawStartSec)) : 0;
+  let startSec = Number.isFinite(rawStartSec) ? Math.max(0, roundSeconds(rawStartSec)) : 0;
   let endSec = Number.isFinite(rawEndSec)
-    ? Math.max(0, roundTenth(rawEndSec))
-    : startSec + maxAllowedDurationSec;
+    ? Math.max(0, roundSeconds(rawEndSec))
+    : roundSeconds(startSec + maxAllowedDurationSec);
 
   if (effectiveSourceEnd !== null) {
     if (effectiveSourceEnd <= MIN_VIDEO_DURATION_SEC) {
@@ -83,24 +103,24 @@ export function clampTrimRange(
       };
     }
 
-    const maxStart = Math.max(0, roundTenth(effectiveSourceEnd - MIN_VIDEO_DURATION_SEC));
+    const maxStart = Math.max(0, roundSeconds(effectiveSourceEnd - MIN_VIDEO_DURATION_SEC));
     startSec = Math.min(startSec, maxStart);
     endSec = Math.min(endSec, effectiveSourceEnd);
   }
 
-  if (endSec - startSec < MIN_VIDEO_DURATION_SEC) {
-    endSec = roundTenth(startSec + MIN_VIDEO_DURATION_SEC);
+  if (endSec - startSec + FLOAT_EPSILON < MIN_VIDEO_DURATION_SEC) {
+    endSec = roundSeconds(startSec + MIN_VIDEO_DURATION_SEC);
     if (effectiveSourceEnd !== null && endSec > effectiveSourceEnd) {
       endSec = effectiveSourceEnd;
-      startSec = Math.max(0, roundTenth(endSec - MIN_VIDEO_DURATION_SEC));
+      startSec = Math.max(0, roundSeconds(endSec - MIN_VIDEO_DURATION_SEC));
     }
   }
 
-  if (endSec - startSec > maxAllowedDurationSec) {
-    endSec = roundTenth(startSec + maxAllowedDurationSec);
+  if (endSec - startSec - FLOAT_EPSILON > maxAllowedDurationSec) {
+    endSec = roundSeconds(startSec + maxAllowedDurationSec);
   }
 
-  const durationSec = roundTenth(Math.max(0, endSec - startSec));
+  const durationSec = roundSeconds(Math.max(0, endSec - startSec));
   return {
     startSec,
     endSec,
@@ -116,7 +136,7 @@ export function clampImageDisplaySec(rawDisplaySec: number): number {
   if (!Number.isFinite(rawDisplaySec)) {
     return DEFAULT_IMAGE_DISPLAY_SEC;
   }
-  const rounded = Math.round(rawDisplaySec);
+  const rounded = roundSeconds(rawDisplaySec);
   return Math.max(
     MIN_IMAGE_DISPLAY_SEC,
     Math.min(MAX_IMAGE_DISPLAY_SEC, rounded),
@@ -291,13 +311,20 @@ export function validateLocalMediaFile(file: {
 
 export function formatDurationSec(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
-  const mins = Math.floor(safe / 60);
-  const secs = Math.floor(safe % 60);
-  const tenths = Math.floor((safe - Math.floor(safe)) * 10);
+  const totalHundredths = Math.round(safe * 100);
+  const mins = Math.floor(totalHundredths / 6000);
+  const secs = Math.floor((totalHundredths % 6000) / 100);
+  const remHundredths = totalHundredths % 100;
   if (mins > 0) {
     return `${mins}:${secs.toString().padStart(2, "0")}`;
   }
-  return tenths > 0 ? `${secs}.${tenths}s` : `${secs}s`;
+  if (remHundredths === 0) {
+    return `${secs}s`;
+  }
+  if (remHundredths % 10 === 0) {
+    return `${secs}.${remHundredths / 10}s`;
+  }
+  return `${secs}.${remHundredths.toString().padStart(2, "0")}s`;
 }
 
 export function formatCountdownMs(remainingMs: number): string {

@@ -39,12 +39,17 @@ export async function registerWsModule(
 export {
   getWsHub,
   setWsHub,
+  type CancelClipActor,
+  type CancelQueuedClipResult,
   type ModerationActor,
+  type NudgeRoomResult,
   type SkipClipResult,
+  type VoteSkipClipResult,
   type WsHubCoordinator,
 } from "./coordinator.js";
 export {
   WsHub,
+  computeVoteSkipThreshold,
   type WsHubOptions,
   type WsLoggerLike,
   type WsSocketLike,

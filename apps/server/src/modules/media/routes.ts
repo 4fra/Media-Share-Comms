@@ -19,6 +19,7 @@ import {
   MediaValidationError,
   parseHttpByteRange,
   sanitizePublicErrorMessage,
+  sanitizeStderrForLog,
 } from "./limits.js";
 import {
   ensureStorageDirectories,
@@ -89,7 +90,12 @@ function handleRouteError(
 
   if (err instanceof ProcessExecutionError) {
     request.log.warn(
-      { binary: err.binary, exitCode: err.exitCode, killed: err.killed },
+      {
+        binary: err.binary,
+        exitCode: err.exitCode,
+        killed: err.killed,
+        stderrSummary: sanitizeStderrForLog(err.stderr),
+      },
       "External media process failed",
     );
     return sendApiError(
@@ -156,7 +162,11 @@ function parseOptionalNumericField(
   if (trimmed === "") {
     return undefined;
   }
-  const parsed = Number(trimmed);
+  const normalized = trimmed.replace(",", ".");
+  if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) {
+    throw new MediaValidationError(`${fieldName} must be a valid finite number`);
+  }
+  const parsed = Number(normalized);
   if (!Number.isFinite(parsed)) {
     throw new MediaValidationError(`${fieldName} must be a valid finite number`);
   }

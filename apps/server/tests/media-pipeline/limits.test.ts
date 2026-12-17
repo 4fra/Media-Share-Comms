@@ -12,7 +12,10 @@ import {
   computePreviewDefaultRange,
   parseHttpByteRange,
   resolveImageDisplaySec,
+  sanitizePublicErrorMessage,
+  sanitizeStderrForLog,
 } from "../../src/modules/media/limits.js";
+import { ProcessExecutionError } from "../../src/modules/media/runner.js";
 
 describe("Media Limits & Clamping (limits.ts)", () => {
   describe("clampVideoTrimRange", () => {
@@ -27,6 +30,29 @@ describe("Media Limits & Clamping (limits.ts)", () => {
       expect(result.startSec).toBe(10);
       expect(result.endSec).toBe(10 + MAX_VIDEO_DURATION_SEC);
       expect(result.durationSec).toBe(MAX_VIDEO_DURATION_SEC);
+    });
+
+    it("preserves fractional trim bounds and handles IEEE-754 boundary durations", () => {
+      const fractional = clampVideoTrimRange({
+        startSec: 12.5,
+        endSec: 27.3,
+        sourceDurationSec: 60,
+        roomMaxClipSec: 60,
+      });
+      expect(fractional).toEqual({
+        startSec: 12.5,
+        endSec: 27.3,
+        durationSec: 14.8,
+        effectiveMaxSec: 60,
+      });
+
+      const exactOneSec = clampVideoTrimRange({
+        startSec: 9.3,
+        endSec: 10.3,
+        sourceDurationSec: 30,
+        roomMaxClipSec: 60,
+      });
+      expect(exactOneSec.durationSec).toBe(1);
     });
 
     it("clamps requested video duration to room.maxClipSec when stricter than 60s", () => {
@@ -106,10 +132,11 @@ describe("Media Limits & Clamping (limits.ts)", () => {
   });
 
   describe("resolveImageDisplaySec", () => {
-    it("defaults to DEFAULT_IMAGE_DISPLAY_SEC (5s) and allows 3..15s", () => {
+    it("defaults to DEFAULT_IMAGE_DISPLAY_SEC (5s) and allows fractional 3..15s", () => {
       expect(resolveImageDisplaySec(undefined)).toBe(DEFAULT_IMAGE_DISPLAY_SEC);
       expect(resolveImageDisplaySec(MIN_IMAGE_DISPLAY_SEC)).toBe(3);
-      expect(resolveImageDisplaySec(7.5)).toBe(7.5);
+      expect(resolveImageDisplaySec(3.5)).toBe(3.5);
+      expect(resolveImageDisplaySec(7.25)).toBe(7.25);
       expect(resolveImageDisplaySec(MAX_IMAGE_DISPLAY_SEC)).toBe(15);
     });
 
@@ -187,5 +214,75 @@ describe("Media Limits & Clamping (limits.ts)", () => {
       expect(parseHttpByteRange("bytes=-0", 1000)).toBeNull();
       expect(parseHttpByteRange("bytes=0-0", 0)).toBeNull();
     });
+  });
+
+  describe("sanitizeStderrForLog & sanitizePublicErrorMessage", () => {
+    it("redacts local filesystem paths and query tokens/signatures from stderr logs", () => {
+      const raw =
+        "ERROR: failed writing file:/tmp/job-123/source.webm.part from /app/storage/secret.mp4\n" +
+        "https://rr3.googlevideo.com/videoplayback?expire=123&sig=SECRET_SIG&lsig=ANOTHER_SIG&token=ABC_TOKEN Authorization: Bearer TOP_SECRET";
+      const sanitized = sanitizeStderrForLog(raw);
+      expect(sanitized).not.toContain("/tmp/job-123");
+      expect(sanitized).not.toContain("/app/storage");
+      expect(sanitized).not.toContain("SECRET_SIG");
+      expect(sanitized).not.toContain("ANOTHER_SIG");
+      expect(sanitized).not.toContain("ABC_TOKEN");
+      expect(sanitized).not.toContain("TOP_SECRET");
+      expect(sanitized).toContain("[path]");
+      expect(sanitized).toContain("[REDACTED]");
+    });
+
+    it.each([
+      [
+        "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser",
+        /bot verification/i,
+      ],
+      ["ERROR: [youtube] abc: Private video", /private/i],
+      [
+        "ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users.",
+        /age-restricted/i,
+      ],
+      [
+        "ERROR: [youtube] abc: The uploader has not made this video available in your country",
+        /region-blocked/i,
+      ],
+      [
+        "ERROR: [youtube] abc: This live event will begin in 2 hours",
+        /live streams/i,
+      ],
+      ["ERROR: [youtube] abc: Video unavailable", /unavailable or has been removed/i],
+      [
+        "WARNING: [Reddit] Session request failed: HTTP Error 403: Blocked\nERROR: [Reddit] 6rrwyj: Account authentication is required.",
+        /reddit blocked/i,
+      ],
+      [
+        "ERROR: [Reddit] 1ykopvl: Your IP address is unable to access the Reddit API",
+        /reddit blocked/i,
+      ],
+      [
+        "ERROR: [tiktok] 123: Login required to view this video",
+        /account authentication/i,
+      ],
+      ["ERROR: HTTP Error 429: Too Many Requests", /rate-limiting/i],
+      ["ERROR: unable to download video data: HTTP Error 403: Forbidden", /HTTP 403/i],
+      ["ERROR: [youtube] abc: Requested format is not available", /No compatible video format/i],
+      ["ERROR: Unsupported URL: https://www.reddit.com/r/x/s/y", /not supported/i],
+      [
+        "SyntaxError: Invalid filter specification 'url^=https://'",
+        /selecting video format/i,
+      ],
+      [
+        "ERROR: /internal/secret/path failed unexpectedly",
+        /^Failed to fetch media from the provided link$/,
+      ],
+    ])(
+      "maps yt-dlp stderr to actionable non-leaky user message: %s",
+      (stderr, expectedPattern) => {
+        const err = new ProcessExecutionError("yt-dlp", "failed", 1, false, stderr);
+        const msg = sanitizePublicErrorMessage(err);
+        expect(msg).toMatch(expectedPattern);
+        expect(msg).not.toContain("/internal/secret");
+      },
+    );
   });
 });

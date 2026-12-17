@@ -1,12 +1,13 @@
 import type { ActivePresenceStatus, PlaybackPayload } from "@media-share/shared";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   disable as disableAutostart,
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart";
+import type { AeroTheme } from "./storage";
 
 export interface OverlayPosition {
   x: number;
@@ -45,7 +46,8 @@ export type Unsubscribe = () => void;
 
 /**
  * Frozen contract between `tauri-native` (implementation owner) and
- * `client-ui` (consumer) for Stage 2 parallel swarm execution.
+ * `client-ui` (consumer) for Stage 2 parallel swarm execution, extended with
+ * UI-level theme synchronization in `feat/v0.1-qol`.
  */
 export interface NativeBridge {
   isTauriRuntime(): boolean;
@@ -62,6 +64,10 @@ export interface NativeBridge {
   sendOverlayCommand(command: OverlayCommandEvent): Promise<void>;
   onOverlayCommand(handler: (command: OverlayCommandEvent) => void): Unsubscribe;
 
+  // Theme sync between Main and Overlay windows
+  broadcastTheme(theme: AeroTheme): Promise<void>;
+  onThemeChange(handler: (theme: AeroTheme) => void): Unsubscribe;
+
   // Two-way Tray <-> Main Window sync (AFK/DND, volume/mute, update trigger)
   setPresenceInTray(status: ActivePresenceStatus): Promise<void>;
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
@@ -73,8 +79,11 @@ export interface NativeBridge {
 }
 
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
+const THEME_BROADCAST_CHANNEL = "media-share-comms:theme";
 const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
+const THEME_STORAGE_KEY = "msc:theme";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
+const THEME_CHANGE_EVENT = "ui:theme";
 const TRAY_ACTION_EVENT = "tray:action";
 const OVERLAY_WINDOW_LABEL = "overlay";
 const MAIN_WINDOW_LABEL = "main";
@@ -256,6 +265,71 @@ export const nativeBridge: NativeBridge = {
     return () => {
       channel.removeEventListener("message", listener);
       channel.close();
+    };
+  },
+
+  async broadcastTheme(theme) {
+    if (isTauriEnvironment()) {
+      try {
+        await emitTo(OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
+      } catch {
+        // Ignore if overlay webview is not yet listening.
+      }
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(THEME_BROADCAST_CHANNEL);
+      channel.postMessage(theme);
+      channel.close();
+    }
+  },
+
+  onThemeChange(handler) {
+    const cleanups: Unsubscribe[] = [];
+
+    if (isTauriEnvironment()) {
+      cleanups.push(
+        subscribeTauriEvent<{ theme?: unknown }>(
+          THEME_CHANGE_EVENT,
+          OVERLAY_WINDOW_LABEL,
+          (payload) => {
+            if (payload?.theme === "dark" || payload?.theme === "vista") {
+              handler(payload.theme);
+            }
+          },
+        ),
+      );
+    }
+
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(THEME_BROADCAST_CHANNEL);
+      const listener = (event: MessageEvent<unknown>) => {
+        if (event.data === "dark" || event.data === "vista") {
+          handler(event.data);
+        }
+      };
+      channel.addEventListener("message", listener);
+      cleanups.push(() => {
+        channel.removeEventListener("message", listener);
+        channel.close();
+      });
+    }
+
+    if (typeof window !== "undefined") {
+      const storageListener = (event: StorageEvent) => {
+        if (event.key === THEME_STORAGE_KEY) {
+          handler(event.newValue === "dark" ? "dark" : "vista");
+        }
+      };
+      window.addEventListener("storage", storageListener);
+      cleanups.push(() => {
+        window.removeEventListener("storage", storageListener);
+      });
+    }
+
+    return () => {
+      for (const cleanup of cleanups) {
+        cleanup();
+      }
     };
   },
 

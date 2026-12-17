@@ -418,20 +418,50 @@ export type RedirectFetchFn = (
 ) => Promise<RedirectProbeResponse>;
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const HEAD_FALLBACK_TO_GET_STATUSES = new Set([400, 403, 405, 501]);
+
+function isRedditHost(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.+$/, "");
+    return (
+      host === "reddit.com" ||
+      host.endsWith(".reddit.com") ||
+      host === "redd.it"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isRedditGateRedirectPath(href: string): boolean {
+  try {
+    const pathname = new URL(href).pathname;
+    return /^\/(over18|login|register|account\/login)(\/|$)/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
 
 export const defaultRedirectFetch: RedirectFetchFn = async (
   url,
   method,
   timeoutMs,
 ) => {
+  const attachRange = method === "GET" && !isRedditHost(url);
   const response = await fetch(url, {
     method,
     redirect: "manual",
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
       "user-agent":
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      ...(method === "GET" ? { range: "bytes=0-0" } : {}),
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+      accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept-language": "en-US,en;q=0.9",
+      "sec-fetch-dest": "document",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-site": "none",
+      ...(attachRange ? { range: "bytes=0-0" } : {}),
     },
   });
   // Immediately release any unread response body so we never buffer remote media here.
@@ -475,7 +505,7 @@ export async function resolveSafeMediaRedirects(
     let probe: RedirectProbeResponse;
     try {
       probe = await fetchFn(current.href, "HEAD", hopTimeoutMs);
-      if (probe.status === 405 || probe.status === 501) {
+      if (HEAD_FALLBACK_TO_GET_STATUSES.has(probe.status)) {
         probe = await fetchFn(current.href, "GET", hopTimeoutMs);
       }
     } catch (err) {
@@ -483,6 +513,10 @@ export async function resolveSafeMediaRedirects(
         throw err;
       }
       // Network/timeout on an already-validated allowlisted HTTPS URL: return last verified hop.
+      return current;
+    }
+
+    if (probe.status === 429) {
       return current;
     }
 
@@ -508,6 +542,13 @@ export async function resolveSafeMediaRedirects(
     }
 
     const validatedNext = await assertSafeMediaUrl(nextUrl.href, dnsLookup);
+    if (
+      current.provider === "reddit" &&
+      isRedditGateRedirectPath(validatedNext.href)
+    ) {
+      return current;
+    }
+
     if (visited.has(validatedNext.href)) {
       throw new SsrfError("SSRF_BLOCKED", "Media URL redirect loop detected");
     }
@@ -548,7 +589,7 @@ function parseDurationToken(raw: string): number | null {
 
 /**
  * Extracts a start timestamp in seconds from common media URL query/hash params
- * such as `?t=90`, `?t=1m30s`, `?start=45`, or `#t=30s`.
+ * such as `?t=90`, `?t=12.5`, `?t=1m30s`, `?start=45`, or `#t=30s`.
  */
 export function parseTimestampSecFromUrl(rawUrl: string): number {
   let parsed: URL;
@@ -573,7 +614,7 @@ export function parseTimestampSecFromUrl(rawUrl: string): number {
     if (candidate !== null) {
       const value = parseDurationToken(candidate);
       if (value !== null) {
-        return Math.floor(value);
+        return Number(value.toFixed(3));
       }
     }
   }

@@ -18,11 +18,14 @@ import type {
 } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
+import { extractPastedMedia } from "../utils/clipboardMedia";
 import {
   clampImageDisplaySec,
   clampTrimRange,
   formatBytes,
   formatDurationSec,
+  formatSecondsInputValue,
+  parseDecimalSeconds,
   validateLocalMediaFile,
 } from "../utils/mediaLimits";
 import {
@@ -75,6 +78,20 @@ function stageLabel(job: ActiveMediaJob): string {
   }
 }
 
+function isTextEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") {
+    return false;
+  }
+  if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement) {
+    if (target.isContentEditable) {
+      return true;
+    }
+    const tag = target.tagName.toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select";
+  }
+  return false;
+}
+
 export function MediaComposer({
   serverBaseUrl,
   token,
@@ -105,10 +122,15 @@ export function MediaComposer({
   const [localDisplaySec, setLocalDisplaySec] = useState(
     DEFAULT_IMAGE_DISPLAY_SEC,
   );
+  const [displayEditing, setDisplayEditing] = useState(false);
+  const [displayDraft, setDisplayDraft] = useState(() =>
+    formatSecondsInputValue(DEFAULT_IMAGE_DISPLAY_SEC),
+  );
   const [localError, setLocalError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   // --- Link tab state ---
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
   const linkVideoRef = useRef<HTMLVideoElement | null>(null);
   const [linkUrl, setLinkUrl] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -121,6 +143,51 @@ export function MediaComposer({
   const [linkEndSec, setLinkEndSec] = useState(Math.min(15, roomMaxClipSec));
   const [linkSubmitting, setLinkSubmitting] = useState(false);
 
+  const pasteHandlerRef = useRef<(event: ClipboardEvent) => void>(() => {});
+  pasteHandlerRef.current = (event: ClipboardEvent) => {
+    if (document.querySelector(".aero-modal-backdrop")) {
+      return;
+    }
+
+    const pasted = extractPastedMedia(event.clipboardData);
+    if (pasted.kind === "none") {
+      return;
+    }
+
+    if (pasted.kind === "file") {
+      if (uploading) {
+        return;
+      }
+      event.preventDefault();
+      setTab("file");
+      applyLocalFile(pasted.file);
+      return;
+    }
+
+    const target = event.target;
+    if (isTextEditableTarget(target) && target !== linkInputRef.current) {
+      return;
+    }
+
+    event.preventDefault();
+    setTab("link");
+    setLinkUrl(pasted.url);
+    setLinkError(null);
+    setLinkPreview(null);
+    setLinkTitle("");
+    retroSounds.playClick();
+  };
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      pasteHandlerRef.current(event);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+    };
+  }, []);
+
   // Revoke object URL whenever localPreviewUrl changes or unmounts.
   useEffect(() => {
     return () => {
@@ -129,6 +196,12 @@ export function MediaComposer({
       }
     };
   }, [localPreviewUrl]);
+
+  useEffect(() => {
+    if (!displayEditing) {
+      setDisplayDraft(formatSecondsInputValue(localDisplaySec));
+    }
+  }, [localDisplaySec, displayEditing]);
 
   // Re-clamp existing trim selections whenever the active room's maxClipSec changes.
   useEffect(() => {
@@ -182,6 +255,8 @@ export function MediaComposer({
     setLocalPreviewUrl(objectUrl);
     setLocalTitle(file.name.replace(/\.[^.]+$/, "").slice(0, 255));
     setLocalDisplaySec(DEFAULT_IMAGE_DISPLAY_SEC);
+    setDisplayEditing(false);
+    setDisplayDraft(formatSecondsInputValue(DEFAULT_IMAGE_DISPLAY_SEC));
     setLocalStartSec(0);
     setLocalEndSec(Math.min(15, roomMaxClipSec));
     setLocalVideoDurationSec(roomMaxClipSec);
@@ -435,9 +510,9 @@ export function MediaComposer({
                 <FilmIcon size={24} />
                 <ImageIcon size={24} />
               </div>
-              <strong>Przeciągnij i upuść plik wideo, obrazek lub GIF</strong>
+              <strong>Przeciągnij i upuść plik lub wklej ze schowka (Ctrl+V)</strong>
               <span className="queue-sub">
-                lub kliknij, aby wybrać z dysku (MP4, WebM, MOV, MKV, JPG, PNG, WebP, GIF · do {MAX_FILE_SIZE_MB} MB)
+                albo kliknij, aby wybrać z dysku (MP4, WebM, MOV, MKV, JPG, PNG, WebP, GIF · do {MAX_FILE_SIZE_MB} MB)
               </span>
               <input
                 ref={fileInputRef}
@@ -526,14 +601,14 @@ export function MediaComposer({
                   <div className="trim-box">
                     <div className="trim-header">
                       <span>Czas wyświetlania obrazka / GIF</span>
-                      <span className="aero-pill">{localDisplaySec}s</span>
+                      <span className="aero-pill">{formatSecondsInputValue(localDisplaySec)}s</span>
                     </div>
                     <input
                       type="range"
                       aria-label="Czas wyświetlania w sekundach"
                       min={MIN_IMAGE_DISPLAY_SEC}
                       max={MAX_IMAGE_DISPLAY_SEC}
-                      step={1}
+                      step={0.1}
                       value={localDisplaySec}
                       onChange={(e) =>
                         setLocalDisplaySec(clampImageDisplaySec(Number(e.target.value)))
@@ -542,6 +617,50 @@ export function MediaComposer({
                     />
                     <div className="trim-numeric-row">
                       <span className="queue-sub">Min: {MIN_IMAGE_DISPLAY_SEC}s</span>
+                      <label className="trim-num-field">
+                        Czas (s):
+                        <input
+                          type="number"
+                          className="aero-input"
+                          aria-label="Czas wyświetlania w sekundach (pole liczbowe)"
+                          min={MIN_IMAGE_DISPLAY_SEC}
+                          max={MAX_IMAGE_DISPLAY_SEC}
+                          step="any"
+                          inputMode="decimal"
+                          value={displayDraft}
+                          onFocus={() => setDisplayEditing(true)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setDisplayDraft(raw);
+                            const parsed = parseDecimalSeconds(raw);
+                            if (parsed !== null) {
+                              setLocalDisplaySec(clampImageDisplaySec(parsed));
+                            }
+                          }}
+                          onBlur={() => {
+                            const parsed = parseDecimalSeconds(displayDraft);
+                            if (parsed !== null) {
+                              setLocalDisplaySec(clampImageDisplaySec(parsed));
+                            } else {
+                              setDisplayDraft(formatSecondsInputValue(localDisplaySec));
+                            }
+                            setDisplayEditing(false);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const parsed = parseDecimalSeconds(displayDraft);
+                              if (parsed !== null) {
+                                setLocalDisplaySec(clampImageDisplaySec(parsed));
+                              } else {
+                                setDisplayDraft(formatSecondsInputValue(localDisplaySec));
+                              }
+                              setDisplayEditing(false);
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      </label>
                       <span className="queue-sub">Maks: {MAX_IMAGE_DISPLAY_SEC}s</span>
                     </div>
                   </div>
@@ -578,6 +697,7 @@ export function MediaComposer({
           <form onSubmit={(e) => void handlePreviewLink(e)}>
             <div className="link-input-row">
               <input
+                ref={linkInputRef}
                 type="url"
                 className="aero-input"
                 value={linkUrl}

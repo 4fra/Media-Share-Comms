@@ -58,6 +58,13 @@ export const DEFAULT_RATE_LIMIT_RULES: readonly RateLimitRule[] = [
     maxRequests: 10,
     windowMs: 60 * 1000,
   },
+  {
+    id: "admin_cleanup",
+    method: "POST",
+    routeUrl: "/api/admin/cleanup",
+    maxRequests: 6,
+    windowMs: 60 * 1000,
+  },
 ] as const;
 
 export class FixedWindowRateLimiter {

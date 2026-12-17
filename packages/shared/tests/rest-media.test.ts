@@ -60,26 +60,40 @@ describe("Media upload and limit schemas", () => {
     ).toBe(false);
   });
 
-  it("validates video trim range (1s to 60s)", () => {
+  it("validates video trim range (1s to 60s), including fractional seconds and IEEE-754 boundaries", () => {
     expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 60 }).success).toBe(true);
     expect(videoTrimRangeSchema.safeParse({ startSec: 120, endSec: 180 }).success).toBe(true);
     expect(videoTrimRangeSchema.safeParse({ startSec: 10, endSec: 11 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 1.5, endSec: 6.5 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 12.25, endSec: 27.75 }).success).toBe(true);
+    // IEEE-754: 10.3 - 9.3 = 0.9999999999999982 and 61.4 - 1.4 = 60.00000000000001
+    expect(videoTrimRangeSchema.safeParse({ startSec: 9.3, endSec: 10.3 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 1.4, endSec: 61.4 }).success).toBe(true);
 
     // > 60s
     expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 60.5 }).success).toBe(false);
     // < 1s
     expect(videoTrimRangeSchema.safeParse({ startSec: 10, endSec: 10.5 }).success).toBe(false);
-    // inverted
+    // inverted or equal
     expect(videoTrimRangeSchema.safeParse({ startSec: 20, endSec: 10 }).success).toBe(false);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 10, endSec: 10 }).success).toBe(false);
+    // non-finite or negative
+    expect(videoTrimRangeSchema.safeParse({ startSec: -0.5, endSec: 5 }).success).toBe(false);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: Number.POSITIVE_INFINITY }).success).toBe(false);
+    expect(videoTrimRangeSchema.safeParse({ startSec: Number.NaN, endSec: 5 }).success).toBe(false);
   });
 
-  it("validates image and GIF display duration (3s to 15s)", () => {
+  it("validates image and GIF display duration (3s to 15s), including fractional seconds", () => {
     expect(imageDisplaySecSchema.safeParse(3).success).toBe(true);
     expect(imageDisplaySecSchema.safeParse(15).success).toBe(true);
-    expect(imageDisplaySecSchema.safeParse(7.5).success).toBe(true);
+    expect(imageDisplaySecSchema.safeParse(3.5).success).toBe(true);
+    expect(imageDisplaySecSchema.safeParse(7.25).success).toBe(true);
+    expect(imageDisplaySecSchema.safeParse(14.9).success).toBe(true);
 
     expect(imageDisplaySecSchema.safeParse(2.9).success).toBe(false);
     expect(imageDisplaySecSchema.safeParse(15.1).success).toBe(false);
+    expect(imageDisplaySecSchema.safeParse(Number.POSITIVE_INFINITY).success).toBe(false);
+    expect(imageDisplaySecSchema.safeParse(Number.NaN).success).toBe(false);
 
     // Rejects startSec/endSec on image uploads
     expect(
@@ -93,21 +107,32 @@ describe("Media upload and limit schemas", () => {
       }).success,
     ).toBe(false);
 
-    // Accepts displaySec on image/GIF uploads
+    // Accepts fractional displaySec on image/GIF uploads and fractional startSec/endSec on video
     expect(
       uploadMediaFieldsSchema.safeParse({
         roomId: ROOM_ID,
         fileName: "meme.gif",
         mimeType: "image/gif",
         sizeBytes: 500_000,
-        displaySec: 8,
+        displaySec: 4.5,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      uploadMediaFieldsSchema.safeParse({
+        roomId: ROOM_ID,
+        fileName: "clip.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: 500_000,
+        startSec: 1.5,
+        endSec: 6.5,
       }).success,
     ).toBe(true);
   });
 });
 
 describe("Link preview, enqueue, and history schemas", () => {
-  it("accepts valid link preview and enqueue requests", () => {
+  it("accepts valid link preview and enqueue requests including fractional trim seconds", () => {
     expect(
       linkPreviewRequestSchema.safeParse({
         url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -119,8 +144,18 @@ describe("Link preview, enqueue, and history schemas", () => {
         roomId: ROOM_ID,
         source: "link",
         url: "https://vm.tiktok.com/ZM8abc123/",
-        startSec: 5,
-        endSec: 35,
+        startSec: 1.5,
+        endSec: 6.5,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      enqueueVideoLinkRequestSchema.safeParse({
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://youtu.be/dQw4w9WgXcQ",
+        startSec: 9.3,
+        endSec: 10.3,
       }).success,
     ).toBe(true);
 
@@ -129,8 +164,8 @@ describe("Link preview, enqueue, and history schemas", () => {
         roomId: ROOM_ID,
         source: "upload",
         mediaItemId: MEDIA_ID,
-        startSec: 0,
-        endSec: 60,
+        startSec: 12.25,
+        endSec: 27.75,
       }).success,
     ).toBe(true);
 
@@ -139,7 +174,7 @@ describe("Link preview, enqueue, and history schemas", () => {
         roomId: ROOM_ID,
         source: "upload",
         mediaItemId: MEDIA_ID,
-        displaySec: 10,
+        displaySec: 7.5,
       }).success,
     ).toBe(true);
 

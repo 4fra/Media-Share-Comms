@@ -12,7 +12,7 @@ A self-hosted, Frutiger Aero desktop media-share communicator for friends. Send 
 ├── packages/
 │   └── shared/          # Shared Zod schemas, constants, and TypeScript contracts
 ├── deploy/              # Caddyfile for VPS deployment
-├── docs/                # Architecture boundaries
+├── docs/                # Architecture boundaries & first-run checklist
 └── docker-compose.yml   # PostgreSQL + Server + optional Cloudflare Tunnel / Caddy profiles
 ```
 
@@ -162,7 +162,7 @@ Edit `.env` and replace the placeholder secrets:
 | `POSTGRES_PASSWORD` | Yes | Strong password for the internal PostgreSQL container. |
 | `SERVER_JOIN_PASSWORD` | Yes | Shared server registration password you give to friends. |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Optional | Pre-seeds an admin account on startup. If omitted, the **first registered user** automatically receives the `admin` role. |
-| `CORS_ORIGIN` | Yes | Comma-separated allowed origins. Set `tauri://localhost,http://tauri.localhost,http://localhost:1420` so Linux/macOS (`tauri://localhost`), Windows WebView2 production builds (`http://tauri.localhost`), and Vite dev (`http://localhost:1420`) all work. |
+| `CORS_ORIGIN` | Yes | Comma-separated allowed origins. Keep `tauri://localhost,http://tauri.localhost,http://localhost:1420` so both Linux/macOS (`tauri://localhost`), Windows WebView2 (`http://tauri.localhost`), and Vite dev (`http://localhost:1420`) work. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Phase 1 only | Cloudflare Zero Trust tunnel token if hosting from your PC. |
 | `PUBLIC_DOMAIN` / `ACME_EMAIL` | Phase 2 only | Domain and email for automatic Let's Encrypt HTTPS via Caddy on a VPS. |
 
@@ -272,6 +272,8 @@ pnpm --filter client dev
      docker compose --profile vps up -d --build
      ```
 
+For a full deployment, Ed25519 auto-updater signing, and Windows / KDE Wayland live test checklist, see [`docs/FIRST_RUN_CHECKLIST.md`](docs/FIRST_RUN_CHECKLIST.md).
+
 ---
 
 ## 7. Development & Verification Commands
@@ -300,3 +302,7 @@ cargo test
 - **Linux (KDE Wayland) — Overlay position:** Wayland compositors restrict programmatic window positioning; the overlay window still appears on top without stealing focus and falls back cleanly if `outer_position` / `set_position` is ignored.
 - **Linux — `permission denied` on Docker socket:** Run `sudo usermod -aG docker "$USER"` and start a new login session.
 - **Links failing to download (`yt-dlp` errors):** Rebuild the server image (`docker compose build --no-cache server`) to pull the latest `yt-dlp` release from PyPI.
+- **YouTube bot verification (`Sign in to confirm you're not a bot`) or Reddit login wall (`Reddit blocked the request or requires login`):**
+  1. Export a Netscape `cookies.txt` containing your YouTube and/or Reddit cookies (e.g. using the *"Get cookies.txt LOCALLY"* browser extension — use a throwaway/secondary account if you prefer).
+  2. Save it next to `docker-compose.yml` as `./cookies.txt` (gitignored, and ensure it is readable by the non-root container user `uid 1001`, e.g. `chmod 644 cookies.txt`), uncomment `- ./cookies.txt:/app/cookies.txt:ro` in `docker-compose.yml`, and set `YTDLP_COOKIES_FILE=/app/cookies.txt` in `.env`. (Reddit requests automatically pass `--impersonate chrome` alongside cookies when `curl_cffi` is available.)
+  3. Restart the server: `docker compose up -d server`. (The server copies `cookies.txt` to a private per-job temp file in `/tmp` so the read-only mount stays untouched.)

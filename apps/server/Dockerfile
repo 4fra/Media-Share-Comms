@@ -47,10 +47,11 @@ RUN apt-get update \
       python3 \
       python3-venv \
  && python3 -m venv /opt/yt-dlp \
- && /opt/yt-dlp/bin/pip install --no-cache-dir --upgrade pip "yt-dlp[default]" \
+ && /opt/yt-dlp/bin/pip install --no-cache-dir --upgrade pip "yt-dlp[default,curl-cffi]" \
  && ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp \
  && ffmpeg -version >/dev/null \
  && yt-dlp --version \
+ && yt-dlp --list-impersonate-targets | grep -qi curl_cffi \
  && rm -rf /var/lib/apt/lists/*
 
 # Create dedicated non-root user and writable media storage volume directory

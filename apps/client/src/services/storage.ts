@@ -4,11 +4,16 @@ const STORAGE_KEYS = {
   serverUrl: "msc:serverUrl",
   authToken: "msc:authToken",
   audioSettings: "msc:audioSettings",
+  sfxVolume: "msc:sfxVolume",
+  theme: "msc:theme",
   presence: "msc:presence",
   lastRoomId: "msc:lastRoomId",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
+export const DEFAULT_SFX_VOLUME = 0.75;
+
+export type AeroTheme = "vista" | "dark";
 
 export interface StoredAudioSettings {
   volume: number;
@@ -151,6 +156,37 @@ export function loadAudioSettings(): StoredAudioSettings {
 
 export function saveAudioSettings(settings: StoredAudioSettings): void {
   safeSetItem(STORAGE_KEYS.audioSettings, JSON.stringify(settings));
+}
+
+export function loadSfxVolume(): number {
+  const raw = safeGetItem(STORAGE_KEYS.sfxVolume);
+  if (raw === null) {
+    return DEFAULT_SFX_VOLUME;
+  }
+  const num = Number.parseFloat(raw);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_SFX_VOLUME;
+  }
+  return Math.max(0, Math.min(1, num));
+}
+
+export function saveSfxVolume(volume: number): void {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : DEFAULT_SFX_VOLUME));
+  safeSetItem(STORAGE_KEYS.sfxVolume, String(clamped));
+}
+
+export function loadTheme(): AeroTheme {
+  return safeGetItem(STORAGE_KEYS.theme) === "dark" ? "dark" : "vista";
+}
+
+export function saveTheme(theme: AeroTheme): void {
+  safeSetItem(STORAGE_KEYS.theme, theme);
+}
+
+export function applyDocumentTheme(theme: AeroTheme): void {
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.dataset.theme = theme;
+  }
 }
 
 export function loadPresenceStatus(): ActivePresenceStatus {

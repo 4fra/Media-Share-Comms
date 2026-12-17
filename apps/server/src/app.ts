@@ -5,6 +5,7 @@ import { MAX_FILE_SIZE_BYTES } from "@media-share/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { AppEnv } from "./config/env.js";
 import type { DatabaseContext } from "./db/index.js";
+import { registerAdminModule } from "./modules/admin/index.js";
 import { registerAuthModule } from "./modules/auth/index.js";
 import { registerMediaModule } from "./modules/media/index.js";
 import { registerRoomsModule } from "./modules/rooms/index.js";
@@ -81,6 +82,7 @@ export async function buildApp({
   await registerRoomsModule(app, moduleCtx);
   await registerWsModule(app, moduleCtx);
   await registerMediaModule(app, moduleCtx);
+  await registerAdminModule(app, moduleCtx);
 
   app.addHook("onClose", async () => {
     await dbContext.close();

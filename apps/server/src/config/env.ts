@@ -54,7 +54,7 @@ export const envSchema = z.object({
     .default(MEDIA_RETENTION_HOURS),
   CORS_ORIGIN: z
     .string()
-    .default("tauri://localhost,http://localhost:1420")
+    .default("tauri://localhost,http://tauri.localhost,http://localhost:1420")
     .transform((raw) =>
       raw
         .split(",")
@@ -62,6 +62,13 @@ export const envSchema = z.object({
         .filter(Boolean),
     ),
   CLIENT_LATEST_VERSION: z.string().min(1).default("0.1.0"),
+  /** Optional path to a Netscape cookies.txt file passed to yt-dlp (--cookies) for YouTube/Reddit auth. */
+  YTDLP_COOKIES_FILE: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
 }).superRefine((val, ctx) => {
   if (Boolean(val.ADMIN_USERNAME) !== Boolean(val.ADMIN_PASSWORD)) {
     ctx.addIssue({

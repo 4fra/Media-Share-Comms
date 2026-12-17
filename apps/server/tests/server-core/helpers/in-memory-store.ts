@@ -22,6 +22,8 @@ import type {
 } from "../../../src/modules/auth/repository.js";
 import type {
   CreateRoomRecordParams,
+  QueueEntryOwnershipRecord,
+  RoomBanWithUserRecord,
   RoomMemberWithUserRecord,
   RoomRecord,
   RoomsRepository,
@@ -469,6 +471,66 @@ export class InMemoryStore
       createdAt: params.now,
     });
     this.roomMembers.delete(key);
+  }
+
+  async listRoomBans(roomId: string): Promise<RoomBanWithUserRecord[]> {
+    const result: RoomBanWithUserRecord[] = [];
+    for (const ban of this.roomBans.values()) {
+      if (ban.roomId !== roomId) {
+        continue;
+      }
+      const user = this.users.get(ban.userId);
+      if (!user) {
+        continue;
+      }
+      const bannedBy = ban.bannedByUserId
+        ? this.users.get(ban.bannedByUserId)
+        : undefined;
+      result.push({
+        roomId: ban.roomId,
+        userId: ban.userId,
+        username: user.username,
+        bannedByUserId: ban.bannedByUserId,
+        bannedByUsername: bannedBy?.username ?? null,
+        reason: ban.reason,
+        createdAt: ban.createdAt,
+      });
+    }
+    return result.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  async unbanUserFromRoom(roomId: string, userId: string): Promise<boolean> {
+    return this.roomBans.delete(this.memberKey(roomId, userId));
+  }
+
+  async findQueueEntryById(
+    roomId: string,
+    queueEntryId: string,
+  ): Promise<QueueEntryOwnershipRecord | null> {
+    const entry = this.queueEntries.get(queueEntryId);
+    if (!entry || entry.roomId !== roomId) {
+      return null;
+    }
+    return {
+      id: entry.id,
+      roomId: entry.roomId,
+      submittedByUserId: entry.submittedByUserId,
+      status: entry.status,
+    };
+  }
+
+  async cancelQueuedEntry(
+    roomId: string,
+    queueEntryId: string,
+    endedAt: Date,
+  ): Promise<boolean> {
+    const entry = this.queueEntries.get(queueEntryId);
+    if (!entry || entry.roomId !== roomId || entry.status !== "queued") {
+      return false;
+    }
+    entry.status = "skipped";
+    entry.endedAt = endedAt;
+    return true;
   }
 
   async listQueuedEntries(roomId: string): Promise<WsQueueEntryRecord[]> {

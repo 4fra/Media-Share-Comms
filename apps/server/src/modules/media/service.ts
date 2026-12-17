@@ -30,6 +30,7 @@ import {
   computePreviewDefaultRange,
   resolveImageDisplaySec,
   sanitizePublicErrorMessage,
+  sanitizeStderrForLog,
   sanitizeTitle,
 } from "./limits.js";
 import {
@@ -47,15 +48,20 @@ import {
   type RoomAccessRecord,
 } from "./repository.js";
 import {
+  ProcessExecutionError,
+  buildVReddItFallbackUrls,
   downloadLinkSection,
+  extractVReddItVideoId,
   fetchLinkMetadata,
   probeMediaDurationSec,
   probeMediaInfo,
   sanitizeImageOrGif,
   transcodeVideoToWebm,
+  type LinkMetadataResult,
   type MediaProcessRunner,
 } from "./runner.js";
 import {
+  assertSafeMediaUrl,
   defaultRedirectFetch,
   parseTimestampSecFromUrl,
   resolveSafeMediaRedirects,
@@ -72,6 +78,7 @@ export interface MediaPipelineServiceDeps {
   events: ServerEventBus;
   storageDir: string;
   retentionHours: number;
+  cookiesFile?: string;
   logger?: FastifyBaseLogger;
   now?: () => Date;
 }
@@ -111,6 +118,7 @@ export class MediaPipelineService {
   private readonly events: ServerEventBus;
   private readonly storageDir: string;
   private readonly retentionHours: number;
+  private readonly cookiesFile?: string;
   private readonly logger?: FastifyBaseLogger;
   private readonly now: () => Date;
   private readonly inFlightByRoomUser = new Map<string, number>();
@@ -124,8 +132,21 @@ export class MediaPipelineService {
     this.events = deps.events;
     this.storageDir = deps.storageDir;
     this.retentionHours = deps.retentionHours;
+    this.cookiesFile = deps.cookiesFile;
     this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
+  }
+
+  private getYtDlpOptions() {
+    return {
+      cookiesFile: this.cookiesFile,
+      onCookiesReadError: (errorCode: string) => {
+        this.logger?.warn(
+          { errorCode },
+          "Configured YTDLP_COOKIES_FILE could not be read; running yt-dlp without cookies (verify mount path and read permissions for container user)",
+        );
+      },
+    };
   }
 
   /**
@@ -220,17 +241,95 @@ export class MediaPipelineService {
       dnsLookup: this.dnsLookup,
       fetchFn: this.fetchFn,
     });
-    const metadata = await fetchLinkMetadata(this.runner, safeUrl);
+
+    let activeSafeUrl = safeUrl;
+    let metadata: LinkMetadataResult;
+    try {
+      metadata = await fetchLinkMetadata(
+        this.runner,
+        safeUrl,
+        this.getYtDlpOptions(),
+      );
+    } catch (err) {
+      const vReddId =
+        safeUrl.provider === "reddit"
+          ? (extractVReddItVideoId(safeUrl.href) ??
+            extractVReddItVideoId(rawUrl))
+          : null;
+
+      if (!vReddId) {
+        throw err;
+      }
+
+      if (err instanceof ProcessExecutionError) {
+        this.logger?.warn(
+          {
+            binary: err.binary,
+            exitCode: err.exitCode,
+            killed: err.killed,
+            stderrSummary: sanitizeStderrForLog(err.stderr),
+            provider: safeUrl.provider,
+          },
+          "Reddit preview failed; attempting v.redd.it playlist fallback",
+        );
+      }
+
+      let fallbackResult: {
+        safeUrl: SafeMediaUrl;
+        metadata: LinkMetadataResult;
+      } | null = null;
+
+      for (const fallbackHref of buildVReddItFallbackUrls(vReddId)) {
+        if (fallbackHref === safeUrl.href) {
+          continue;
+        }
+        try {
+          const fallbackSafe = await assertSafeMediaUrl(
+            fallbackHref,
+            this.dnsLookup,
+          );
+          const fallbackMeta = await fetchLinkMetadata(
+            this.runner,
+            fallbackSafe,
+            this.getYtDlpOptions(),
+          );
+          const normalizedTitle = /^(?:HLSPlaylist|DASHPlaylist)$/i.test(
+            fallbackMeta.title.trim(),
+          )
+            ? `Reddit video (${vReddId})`
+            : fallbackMeta.title;
+          fallbackResult = {
+            safeUrl: fallbackSafe,
+            metadata: {
+              ...fallbackMeta,
+              title: normalizedTitle,
+            },
+          };
+          break;
+        } catch {
+          // Try next fallback playlist URL
+        }
+      }
+
+      if (!fallbackResult) {
+        throw err;
+      }
+
+      activeSafeUrl = fallbackResult.safeUrl;
+      metadata = fallbackResult.metadata;
+    }
+
     const urlStartSec =
-      parseTimestampSecFromUrl(rawUrl) || parseTimestampSecFromUrl(safeUrl.href);
+      parseTimestampSecFromUrl(rawUrl) ||
+      parseTimestampSecFromUrl(activeSafeUrl.href);
     const { defaultStartSec, defaultEndSec } = computePreviewDefaultRange(
       metadata.durationSec,
       urlStartSec,
     );
 
     return linkPreviewResponseSchema.parse({
-      url: safeUrl.href,
-      provider: safeUrl.provider,
+      url: activeSafeUrl.href,
+      provider: activeSafeUrl.provider,
       title: metadata.title,
       durationSec: metadata.durationSec,
       thumbnailUrl: metadata.thumbnailUrl,
@@ -597,6 +696,7 @@ export class MediaPipelineService {
       jobId,
       roomId: input.roomId,
       roomMaxClipSec: room.maxClipSec,
+      originalUrl: input.url,
       safeUrl,
       startSec: clamped.startSec,
       endSec: clamped.endSec,
@@ -625,6 +725,7 @@ export class MediaPipelineService {
     jobId: string;
     roomId: string;
     roomMaxClipSec: number;
+    originalUrl: string;
     safeUrl: SafeMediaUrl;
     startSec: number;
     endSec: number;
@@ -641,13 +742,76 @@ export class MediaPipelineService {
       jobTmpDir = path.join(tmpRoot, `job-${params.jobId}`);
       await mkdir(jobTmpDir, { recursive: true });
 
-      const downloadedPath = await downloadLinkSection(
-        this.runner,
-        params.safeUrl,
-        params.startSec,
-        params.endSec,
-        jobTmpDir,
-      );
+      let sourceUrlForDb = params.safeUrl.href;
+      let downloadedPath: string;
+      try {
+        downloadedPath = await downloadLinkSection(
+          this.runner,
+          params.safeUrl,
+          params.startSec,
+          params.endSec,
+          jobTmpDir,
+          this.getYtDlpOptions(),
+        );
+      } catch (downloadErr) {
+        const vReddId =
+          params.safeUrl.provider === "reddit"
+            ? (extractVReddItVideoId(params.safeUrl.href) ??
+              extractVReddItVideoId(params.originalUrl))
+            : null;
+
+        if (!vReddId) {
+          throw downloadErr;
+        }
+
+        if (downloadErr instanceof ProcessExecutionError) {
+          this.logger?.warn(
+            {
+              binary: downloadErr.binary,
+              exitCode: downloadErr.exitCode,
+              killed: downloadErr.killed,
+              stderrSummary: sanitizeStderrForLog(downloadErr.stderr),
+              jobId: params.jobId,
+              roomId: params.roomId,
+              provider: params.safeUrl.provider,
+            },
+            "Reddit link download failed; attempting v.redd.it playlist fallback",
+          );
+        }
+
+        let fallbackDownloadedPath: string | null = null;
+        for (const fallbackHref of buildVReddItFallbackUrls(vReddId)) {
+          if (fallbackHref === params.safeUrl.href) {
+            continue;
+          }
+          try {
+            await rm(jobTmpDir, { recursive: true, force: true });
+            await mkdir(jobTmpDir, { recursive: true });
+            const fallbackSafe = await assertSafeMediaUrl(
+              fallbackHref,
+              this.dnsLookup,
+            );
+            fallbackDownloadedPath = await downloadLinkSection(
+              this.runner,
+              fallbackSafe,
+              params.startSec,
+              params.endSec,
+              jobTmpDir,
+              this.getYtDlpOptions(),
+            );
+            sourceUrlForDb = fallbackSafe.href;
+            break;
+          } catch {
+            // Try next fallback playlist URL
+          }
+        }
+
+        if (!fallbackDownloadedPath) {
+          throw downloadErr;
+        }
+
+        downloadedPath = fallbackDownloadedPath;
+      }
 
       const dlStat = await stat(downloadedPath);
       if (dlStat.size <= 0) {
@@ -720,7 +884,7 @@ export class MediaPipelineService {
           userId: params.user.id,
           kind: "video",
           source: "link",
-          sourceUrl: params.safeUrl.href,
+          sourceUrl: sourceUrlForDb,
           title: params.title,
           filePath: outputFilename,
           mimeType: "video/webm",
@@ -747,10 +911,25 @@ export class MediaPipelineService {
         queueEntryId: queueEntry.id,
       });
     } catch (err) {
-      this.logger?.warn(
-        { err, jobId: params.jobId, roomId: params.roomId },
-        "Link media processing job failed",
-      );
+      if (err instanceof ProcessExecutionError) {
+        this.logger?.warn(
+          {
+            binary: err.binary,
+            exitCode: err.exitCode,
+            killed: err.killed,
+            stderrSummary: sanitizeStderrForLog(err.stderr),
+            jobId: params.jobId,
+            roomId: params.roomId,
+            provider: params.safeUrl.provider,
+          },
+          "External media process failed during link job",
+        );
+      } else {
+        this.logger?.warn(
+          { err, jobId: params.jobId, roomId: params.roomId },
+          "Link media processing job failed",
+        );
+      }
       if (outputFullPath) {
         await safeUnlink(outputFullPath).catch(() => undefined);
       }

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import websocket from "@fastify/websocket";
-import { PREBUFFER_LEAD_MS, serverWsMessageSchema } from "@media-share/shared";
+import {
+  NUDGE_COOLDOWN_MS,
+  PREBUFFER_LEAD_MS,
+  serverWsMessageSchema,
+} from "@media-share/shared";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,7 +12,11 @@ import {
   hashPassword,
   hashSessionToken,
 } from "../../src/modules/auth/index.js";
-import { WsHub, isSemverOlder } from "../../src/modules/ws/index.js";
+import {
+  WsHub,
+  computeVoteSkipThreshold,
+  isSemverOlder,
+} from "../../src/modules/ws/index.js";
 import { ServerEventBus } from "../../src/types.js";
 import {
   FakeWsSocket,
@@ -756,5 +764,173 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     } finally {
       await app.close();
     }
+  });
+
+  it("enforces vote-skip threshold ceil(nonAfk/2), resets votes on next clip, and handles queue:cancel + room:nudge over WS", async () => {
+    expect(computeVoteSkipThreshold(0)).toBe(1);
+    expect(computeVoteSkipThreshold(1)).toBe(1);
+    expect(computeVoteSkipThreshold(2)).toBe(1);
+    expect(computeVoteSkipThreshold(3)).toBe(2);
+    expect(computeVoteSkipThreshold(4)).toBe(2);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-17T12:00:00.000Z"));
+
+    const { store, defaultRoom, events, hub, createUserWithToken } =
+      await setupWsEnv();
+    const u1 = await createUserWithToken("vote_u1", "user");
+    const u2 = await createUserWithToken("vote_u2", "user");
+    const u3 = await createUserWithToken("vote_u3", "user");
+    const u4Afk = await createUserWithToken("vote_u4_afk", "user");
+
+    const s1 = new FakeWsSocket();
+    const s2 = new FakeWsSocket();
+    const s3 = new FakeWsSocket();
+    const s4Afk = new FakeWsSocket();
+
+    for (const [sock, user] of [
+      [s1, u1],
+      [s2, u2],
+      [s3, u3],
+      [s4Afk, u4Afk],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: user.token });
+    }
+    await flushMicrotasks(12);
+
+    // Mark u4 as AFK -> active non-AFK count = 3 -> threshold ceil(3/2) = 2
+    s4Afk.receive({ type: "presence:set", status: "afk" });
+    await flushMicrotasks(8);
+
+    const clip1 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: u1.id,
+      title: "First Clip",
+      durationMs: 15_000,
+    });
+    const clip2 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: u2.id,
+      title: "Second Clip",
+      durationMs: 15_000,
+    });
+    const clip3 = store.enqueueTestMedia({
+      roomId: defaultRoom.id,
+      submittedByUserId: u1.id,
+      title: "Cancelled Clip",
+      durationMs: 10_000,
+    });
+
+    events.emit("media:enqueued", {
+      roomId: defaultRoom.id,
+      queueEntryId: clip1.queueEntry.id,
+    });
+    await flushMicrotasks(10);
+    expect(hub.getRoomNowPlaying(defaultRoom.id)?.queueEntryId).toBe(
+      clip1.queueEntry.id,
+    );
+
+    // AFK member cannot vote-skip
+    s4Afk.clearMessages();
+    s4Afk.receive({ type: "playback:vote_skip", roomId: defaultRoom.id });
+    await flushMicrotasks(8);
+    expect(
+      s4Afk
+        .messages()
+        .some((m) => m.type === "error" && m.code === "AFK_CANNOT_VOTE"),
+    ).toBe(true);
+
+    // First vote by u1 -> broadcasts playback:vote_skip_state 1/2
+    s2.clearMessages();
+    s1.receive({ type: "playback:vote_skip", roomId: defaultRoom.id });
+    await flushMicrotasks(8);
+    expect(
+      s2.messages().some(
+        (m) =>
+          m.type === "playback:vote_skip_state" &&
+          m.queueEntryId === clip1.queueEntry.id &&
+          m.votes === 1 &&
+          m.required === 2,
+      ),
+    ).toBe(true);
+
+    // Duplicate vote by u1 is idempotent
+    s2.clearMessages();
+    s1.receive({ type: "playback:vote_skip", roomId: defaultRoom.id });
+    await flushMicrotasks(8);
+    expect(s2.messages().some((m) => m.type === "playback:skip")).toBe(false);
+
+    // Second vote by u2 reaches 2/2 -> skips clip1 and prepares clip2 with clean vote state
+    s1.clearMessages();
+    s2.receive({ type: "playback:vote_skip", roomId: defaultRoom.id });
+    await flushMicrotasks(12);
+    expect(
+      s1
+        .messages()
+        .some(
+          (m) =>
+            m.type === "playback:skip" &&
+            m.queueEntryId === clip1.queueEntry.id,
+        ),
+    ).toBe(true);
+    expect(hub.getRoomNowPlaying(defaultRoom.id)?.queueEntryId).toBe(
+      clip2.queueEntry.id,
+    );
+
+    // Author u1 cancels queued clip3 over WS -> removed from queue:state
+    s3.clearMessages();
+    s1.receive({
+      type: "queue:cancel",
+      roomId: defaultRoom.id,
+      queueEntryId: clip3.queueEntry.id,
+    });
+    await flushMicrotasks(10);
+    expect(store.queueEntries.get(clip3.queueEntry.id)?.status).toBe("skipped");
+    expect(
+      s3
+        .messages()
+        .some(
+          (m) =>
+            m.type === "queue:state" &&
+            !m.queue.some((entry) => entry.id === clip3.queueEntry.id),
+        ),
+    ).toBe(true);
+
+    // Nudge over WS delivers to online peers, skips sender & AFK peer, and respects 30s cooldown
+    s1.clearMessages();
+    s2.clearMessages();
+    s3.clearMessages();
+    s4Afk.clearMessages();
+
+    s1.receive({ type: "room:nudge", roomId: defaultRoom.id });
+    await flushMicrotasks(8);
+
+    expect(
+      s2.messages().some((m) => m.type === "room:nudge" && m.from.id === u1.id),
+    ).toBe(true);
+    expect(
+      s3.messages().some((m) => m.type === "room:nudge" && m.from.id === u1.id),
+    ).toBe(true);
+    expect(s1.messages().some((m) => m.type === "room:nudge")).toBe(false);
+    expect(s4Afk.messages().some((m) => m.type === "room:nudge")).toBe(false);
+
+    // Immediate retry within 30s returns NUDGE_COOLDOWN error
+    s1.receive({ type: "room:nudge", roomId: defaultRoom.id });
+    await flushMicrotasks(8);
+    expect(
+      s1
+        .messages()
+        .some((m) => m.type === "error" && m.code === "NUDGE_COOLDOWN"),
+    ).toBe(true);
+
+    // Advancing 30s allows next nudge
+    await vi.advanceTimersByTimeAsync(NUDGE_COOLDOWN_MS);
+    s2.clearMessages();
+    s1.receive({ type: "room:nudge", roomId: defaultRoom.id });
+    await flushMicrotasks(8);
+    expect(
+      s2.messages().some((m) => m.type === "room:nudge" && m.from.id === u1.id),
+    ).toBe(true);
   });
 });

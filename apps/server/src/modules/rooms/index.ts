@@ -1,16 +1,23 @@
 import {
   banUserRequestSchema,
+  cancelQueueEntryResponseSchema,
   createRoomRequestSchema,
   createRoomResponseSchema,
   joinRoomRequestSchema,
   joinRoomResponseSchema,
   kickUserRequestSchema,
+  listRoomBansResponseSchema,
   listRoomsResponseSchema,
   moderationActionResponseSchema,
+  roomBanUserParamsSchema,
   roomIdParamsSchema,
+  roomNudgeResponseSchema,
+  roomQueueEntryParamsSchema,
   skipClipRequestSchema,
   updateRoomSettingsRequestSchema,
   updateRoomSettingsResponseSchema,
+  voteSkipRequestSchema,
+  voteSkipResponseSchema,
 } from "@media-share/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { ServerAuthBridge, ServerModuleContext } from "../../types.js";
@@ -37,6 +44,9 @@ function sendApiError(
 
 function handleRoomsError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof RoomsServiceError) {
+    if (err.retryAfterSec !== undefined) {
+      reply.header("Retry-After", String(err.retryAfterSec));
+    }
     return sendApiError(reply, err.statusCode, err.code, err.message);
   }
   throw err;
@@ -327,20 +337,183 @@ export function registerRoomsRoutes(
       return handleRoomsError(reply, err);
     }
   });
+
+  app.get("/api/rooms/:roomId/bans", async (request, reply) => {
+    const auth = await authBridge.authenticateRequest(request);
+    if (!auth) {
+      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
+    }
+
+    const params = roomIdParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        params.error.issues[0]?.message ?? "Invalid room ID",
+        params.error.flatten(),
+      );
+    }
+
+    try {
+      const response = await roomsService.listRoomBans(
+        auth.user,
+        params.data.roomId,
+      );
+      return reply.code(200).send(listRoomBansResponseSchema.parse(response));
+    } catch (err: unknown) {
+      return handleRoomsError(reply, err);
+    }
+  });
+
+  app.delete("/api/rooms/:roomId/bans/:userId", async (request, reply) => {
+    const auth = await authBridge.authenticateRequest(request);
+    if (!auth) {
+      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
+    }
+
+    const params = roomBanUserParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        params.error.issues[0]?.message ?? "Invalid room or user ID",
+        params.error.flatten(),
+      );
+    }
+
+    try {
+      const response = await roomsService.unbanUser(
+        auth.user,
+        params.data.roomId,
+        params.data.userId,
+      );
+      return reply
+        .code(200)
+        .send(moderationActionResponseSchema.parse(response));
+    } catch (err: unknown) {
+      return handleRoomsError(reply, err);
+    }
+  });
+
+  app.delete("/api/rooms/:roomId/queue/:entryId", async (request, reply) => {
+    const auth = await authBridge.authenticateRequest(request);
+    if (!auth) {
+      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
+    }
+
+    const params = roomQueueEntryParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        params.error.issues[0]?.message ?? "Invalid room or queue entry ID",
+        params.error.flatten(),
+      );
+    }
+
+    try {
+      const response = await roomsService.cancelQueueEntry(
+        auth.user,
+        params.data.roomId,
+        params.data.entryId,
+      );
+      return reply
+        .code(200)
+        .send(cancelQueueEntryResponseSchema.parse(response));
+    } catch (err: unknown) {
+      return handleRoomsError(reply, err);
+    }
+  });
+
+  app.post("/api/rooms/:roomId/playback/vote-skip", async (request, reply) => {
+    const auth = await authBridge.authenticateRequest(request);
+    if (!auth) {
+      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
+    }
+
+    const params = roomIdParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        params.error.issues[0]?.message ?? "Invalid room ID",
+        params.error.flatten(),
+      );
+    }
+
+    const body = voteSkipRequestSchema.safeParse(request.body ?? {});
+    if (!body.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        body.error.issues[0]?.message ?? "Invalid vote-skip payload",
+        body.error.flatten(),
+      );
+    }
+
+    try {
+      const response = await roomsService.voteSkip(
+        auth.user,
+        params.data.roomId,
+        body.data,
+      );
+      return reply.code(200).send(voteSkipResponseSchema.parse(response));
+    } catch (err: unknown) {
+      return handleRoomsError(reply, err);
+    }
+  });
+
+  app.post("/api/rooms/:roomId/nudge", async (request, reply) => {
+    const auth = await authBridge.authenticateRequest(request);
+    if (!auth) {
+      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
+    }
+
+    const params = roomIdParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        params.error.issues[0]?.message ?? "Invalid room ID",
+        params.error.flatten(),
+      );
+    }
+
+    try {
+      const response = await roomsService.nudgeRoom(
+        auth.user,
+        params.data.roomId,
+      );
+      return reply.code(200).send(roomNudgeResponseSchema.parse(response));
+    } catch (err: unknown) {
+      return handleRoomsError(reply, err);
+    }
+  });
 }
 
 /**
  * Rooms & Moderation Module (`server-core`).
  *
  * Registers:
- * - GET   /api/rooms
- * - POST  /api/rooms
- * - POST  /api/rooms/:roomId/join
- * - PATCH /api/rooms/:roomId/settings
- * - POST  /api/rooms/:roomId/moderation/skip
- * - POST  /api/rooms/:roomId/moderation/clear-queue
- * - POST  /api/rooms/:roomId/moderation/kick
- * - POST  /api/rooms/:roomId/moderation/ban
+ * - GET    /api/rooms
+ * - POST   /api/rooms
+ * - POST   /api/rooms/:roomId/join
+ * - PATCH  /api/rooms/:roomId/settings
+ * - POST   /api/rooms/:roomId/moderation/skip
+ * - POST   /api/rooms/:roomId/moderation/clear-queue
+ * - POST   /api/rooms/:roomId/moderation/kick
+ * - POST   /api/rooms/:roomId/moderation/ban
+ * - GET    /api/rooms/:roomId/bans
+ * - DELETE /api/rooms/:roomId/bans/:userId
+ * - DELETE /api/rooms/:roomId/queue/:entryId
+ * - POST   /api/rooms/:roomId/playback/vote-skip
+ * - POST   /api/rooms/:roomId/nudge
  */
 export async function registerRoomsModule(
   app: FastifyInstance,

@@ -16,7 +16,11 @@ import {
   uuidSchema,
 } from "./common.js";
 import { mediaSenderSchema, queueEntrySchema } from "./media.js";
-import { roomMemberSchema, roomSummarySchema } from "./rooms.js";
+import {
+  roomMemberSchema,
+  roomSummarySchema,
+  voteSkipStateSchema,
+} from "./rooms.js";
 
 const epochMsSchema = z.number().int().nonnegative();
 
@@ -76,6 +80,23 @@ export const wsClientModBanSchema = z.object({
   reason: z.string().trim().max(240).optional(),
 });
 
+export const wsClientQueueCancelSchema = z.object({
+  type: z.literal("queue:cancel"),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+});
+
+export const wsClientVoteSkipSchema = z.object({
+  type: z.literal("playback:vote_skip"),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema.optional(),
+});
+
+export const wsClientRoomNudgeSchema = z.object({
+  type: z.literal("room:nudge"),
+  roomId: uuidSchema,
+});
+
 export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientAuthSchema,
   wsClientJoinRoomSchema,
@@ -86,6 +107,9 @@ export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientModClearQueueSchema,
   wsClientModKickSchema,
   wsClientModBanSchema,
+  wsClientQueueCancelSchema,
+  wsClientVoteSkipSchema,
+  wsClientRoomNudgeSchema,
 ]);
 export type ClientWsMessage = z.infer<typeof clientWsMessageSchema>;
 
@@ -141,6 +165,7 @@ export const wsServerRoomStateSchema = z.object({
   members: z.array(roomMemberSchema),
   queue: z.array(queueEntrySchema),
   nowPlaying: playbackPayloadFieldsSchema.nullable(),
+  voteSkip: voteSkipStateSchema.nullable().optional(),
   serverTimeMs: epochMsSchema,
 });
 
@@ -171,6 +196,23 @@ export const wsServerPlaybackClearSchema = z.object({
   type: z.literal("playback:clear"),
   roomId: uuidSchema,
   clearedBy: mediaSenderSchema,
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerVoteSkipStateSchema = z.object({
+  type: z.literal("playback:vote_skip_state"),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+  votes: z.number().int().min(0),
+  required: z.number().int().min(1),
+  voterUserIds: z.array(uuidSchema),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerRoomNudgeSchema = z.object({
+  type: z.literal("room:nudge"),
+  roomId: uuidSchema,
+  from: mediaSenderSchema,
   serverTimeMs: epochMsSchema,
 });
 
@@ -213,6 +255,8 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerPlaybackStartSchema,
   wsServerPlaybackSkipSchema,
   wsServerPlaybackClearSchema,
+  wsServerVoteSkipStateSchema,
+  wsServerRoomNudgeSchema,
   wsServerSyncPongSchema,
   wsServerMediaStatusSchema,
   wsServerClientUpdateAvailableSchema,
