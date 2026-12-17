@@ -1,3 +1,4 @@
+mod chat_overlay;
 mod commands;
 mod overlay;
 mod tray;
@@ -21,6 +22,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .setup(|app| {
             overlay::init_overlay(app.handle())?;
+            chat_overlay::init_chat_overlay(app.handle())?;
             tray::init_tray(app.handle())?;
 
             let start_minimized = should_start_minimized(std::env::args());
@@ -54,6 +56,11 @@ pub fn run() {
                 }
                 _ => {}
             },
+            chat_overlay::CHAT_OVERLAY_WINDOW_LABEL => {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                }
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -62,7 +69,10 @@ pub fn run() {
             commands::hide_overlay,
             commands::get_overlay_position,
             commands::save_overlay_position,
+            commands::resize_overlay_for_aspect,
             commands::send_overlay_command,
+            commands::push_chat_overlay_message,
+            commands::hide_chat_overlay,
             commands::set_presence_in_tray,
             commands::set_volume_in_tray,
             commands::check_update,

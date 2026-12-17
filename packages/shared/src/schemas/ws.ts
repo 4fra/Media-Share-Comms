@@ -1,9 +1,11 @@
 import { z } from "zod";
 import {
+  CHAT_MESSAGE_MAX_LENGTH,
   MAX_VIDEO_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
 } from "../constants.js";
 import { userPublicSchema } from "./auth.js";
+import { chatMessageSchema } from "./chat.js";
 import {
   activePresenceStatusSchema,
   isoDateStringSchema,
@@ -97,6 +99,12 @@ export const wsClientRoomNudgeSchema = z.object({
   roomId: uuidSchema,
 });
 
+export const wsClientChatSendSchema = z.object({
+  type: z.literal("chat:send"),
+  roomId: uuidSchema,
+  text: z.string().trim().min(1).max(CHAT_MESSAGE_MAX_LENGTH),
+});
+
 export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientAuthSchema,
   wsClientJoinRoomSchema,
@@ -110,6 +118,7 @@ export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientQueueCancelSchema,
   wsClientVoteSkipSchema,
   wsClientRoomNudgeSchema,
+  wsClientChatSendSchema,
 ]);
 export type ClientWsMessage = z.infer<typeof clientWsMessageSchema>;
 
@@ -166,6 +175,7 @@ export const wsServerRoomStateSchema = z.object({
   queue: z.array(queueEntrySchema),
   nowPlaying: playbackPayloadFieldsSchema.nullable(),
   voteSkip: voteSkipStateSchema.nullable().optional(),
+  chatMessages: z.array(chatMessageSchema).optional(),
   serverTimeMs: epochMsSchema,
 });
 
@@ -245,6 +255,12 @@ export const wsServerClientUpdateAvailableSchema = z.object({
   publishedAt: isoDateStringSchema,
 });
 
+export const wsServerChatMessageSchema = z.object({
+  type: z.literal("chat:message"),
+  message: chatMessageSchema,
+  serverTimeMs: epochMsSchema,
+});
+
 export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerAuthOkSchema,
   wsServerErrorSchema,
@@ -260,5 +276,6 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerSyncPongSchema,
   wsServerMediaStatusSchema,
   wsServerClientUpdateAvailableSchema,
+  wsServerChatMessageSchema,
 ]);
 export type ServerWsMessage = z.infer<typeof serverWsMessageSchema>;

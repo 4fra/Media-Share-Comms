@@ -39,6 +39,8 @@ export async function registerWsModule(
 export {
   getWsHub,
   setWsHub,
+  type BroadcastClientUpdateInput,
+  type BroadcastClientUpdateResult,
   type CancelClipActor,
   type CancelQueuedClipResult,
   type ModerationActor,

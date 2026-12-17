@@ -33,3 +33,27 @@ export const adminCleanupResponseSchema = z.object({
   cleanedAt: isoDateStringSchema,
 });
 export type AdminCleanupResponse = z.infer<typeof adminCleanupResponseSchema>;
+
+export const adminBroadcastUpdateRequestSchema = z.object({
+  version: z
+    .string()
+    .trim()
+    .regex(
+      /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,
+      "Version must be valid semver (e.g. 0.2.0)",
+    ),
+  notes: z.string().trim().max(4000).optional(),
+  mandatory: z.boolean().default(false),
+});
+export type AdminBroadcastUpdateRequest = z.infer<
+  typeof adminBroadcastUpdateRequestSchema
+>;
+
+export const adminBroadcastUpdateResponseSchema = z.object({
+  version: z.string().min(1).max(32),
+  notifiedClients: z.number().int().min(0),
+  publishedAt: isoDateStringSchema,
+});
+export type AdminBroadcastUpdateResponse = z.infer<
+  typeof adminBroadcastUpdateResponseSchema
+>;

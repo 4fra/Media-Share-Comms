@@ -34,6 +34,18 @@ export type NudgeRoomResult =
   | { ok: true; cooldownSec: number; nextAllowedAtMs: number }
   | { ok: false; retryAfterSec: number; nextAllowedAtMs: number };
 
+export interface BroadcastClientUpdateInput {
+  version: string;
+  notes?: string;
+  mandatory: boolean;
+}
+
+export interface BroadcastClientUpdateResult {
+  version: string;
+  notifiedClients: number;
+  publishedAt: string;
+}
+
 /**
  * Live coordination interface exported by `src/modules/ws` and consumed by
  * `src/modules/rooms` and `src/modules/admin` so REST routes can query live
@@ -70,6 +82,9 @@ export interface WsHubCoordinator {
     reason?: string,
   ): Promise<void>;
   broadcastRoomState(roomId: string): Promise<void>;
+  broadcastClientUpdate(
+    input: BroadcastClientUpdateInput,
+  ): BroadcastClientUpdateResult;
 }
 
 const wsHubRegistry = new WeakMap<ServerModuleContext, WsHubCoordinator>();

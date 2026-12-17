@@ -255,6 +255,15 @@ pnpm --filter client dev
 # Open http://localhost:1420 in your browser
 ```
 
+### Auto-aktualizacje, wydanie 1-click i Admin Push (PL)
+
+- **Automatyczne aktualizacje (Ed25519):** klient desktopowy Tauri v2 pobiera podpisane paczki z `GitHub Releases` (`latest.json`). 5 sekund po zalogowaniu sprawdza w tle dostępność nowej wersji; możesz też wywołać sprawdzenie ręcznie z dolnego paska albo z zasobnika systemowego (tray) i śledzić pasek postępu pobierania.
+- **Wydanie jednym kliknięciem (1-Click Release):** na GitHubie otwórz **Actions -> Release Desktop Client -> Run workflow**, podaj opcjonalną wersję (np. `0.2.0`), notatki wydania (`release_notes`) i zostaw `draft: false`. Workflow automatycznie podbije wersję (`scripts/bump-version.mjs`), zbuduje i podpisze instalatory dla Windowsa (`.exe`) oraz Linuksa (`.AppImage`) i opublikuje `latest.json`. Lokalnie wersję podbijesz też poleceniem:
+  ```bash
+  pnpm release:bump 0.2.0
+  ```
+- **Admin Push (powiadomienie znajomych na żywo):** po opublikowaniu wydania na GitHubie wejdź w aplikacji do zakładki **Admin / Diagnostyka**, kliknij **„Pobierz najnowszą wersję z GitHuba”**, a potem **„Wyślij powiadomienie do znajomych”** — wszyscy podłączeni użytkownicy ze starszą wersją natychmiast dostaną okno aktualizacji.
+
 ---
 
 ## 6. First Login & Sharing with Friends

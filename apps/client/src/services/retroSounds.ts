@@ -226,6 +226,91 @@ export class RetroSoundEngine {
   playErrorBonk(): void {
     this.playSound("errorBonk", 1);
   }
+
+  /**
+   * Short ~110ms walkie-talkie squelch burst + 2-tone roger beep via Web Audio API.
+   * Respects `sfxVolume` and degrades to a safe no-op without AudioContext.
+   */
+  playWalkieTalkieBlip(): void {
+    if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
+      return;
+    }
+
+    const ctx = this.getContext();
+    if (!ctx) {
+      return;
+    }
+
+    try {
+      const now = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const vol = clamp01(this.sfxVolume);
+
+      // 1. Brief bandpass-filtered white noise squelch tail (~45ms)
+      if (
+        typeof ctx.createBuffer === "function" &&
+        typeof ctx.createBufferSource === "function" &&
+        typeof ctx.createGain === "function"
+      ) {
+        const sampleRate = Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+        const frameCount = Math.max(1, Math.floor(sampleRate * 0.045));
+        const noiseBuffer = ctx.createBuffer(1, frameCount, sampleRate);
+        const channel = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < frameCount; i += 1) {
+          channel[i] = (Math.random() * 2 - 1) * (1 - i / frameCount);
+        }
+
+        const noiseSource = ctx.createBufferSource();
+        noiseSource.buffer = noiseBuffer;
+
+        const noiseGain = ctx.createGain();
+        noiseGain.gain.setValueAtTime(clamp01(vol * 0.16), now);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+
+        if (typeof ctx.createBiquadFilter === "function") {
+          const filter = ctx.createBiquadFilter();
+          filter.type = "bandpass";
+          filter.frequency.value = 1850;
+          filter.Q.value = 2.4;
+          noiseSource.connect(filter);
+          filter.connect(noiseGain);
+        } else {
+          noiseSource.connect(noiseGain);
+        }
+
+        noiseGain.connect(ctx.destination);
+        noiseSource.start(now);
+      }
+
+      // 2. Crisp 2-tone roger beep (~65ms total, ending ~110ms)
+      if (
+        typeof ctx.createOscillator === "function" &&
+        typeof ctx.createGain === "function"
+      ) {
+        const tones: Array<{ freq: number; start: number; dur: number; scale: number }> = [
+          { freq: 1320, start: now + 0.042, dur: 0.032, scale: 0.12 },
+          { freq: 1760, start: now + 0.074, dur: 0.036, scale: 0.14 },
+        ];
+
+        for (const tone of tones) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(tone.freq, tone.start);
+
+          gain.gain.setValueAtTime(0.001, tone.start);
+          gain.gain.linearRampToValueAtTime(clamp01(vol * tone.scale), tone.start + 0.005);
+          gain.gain.exponentialRampToValueAtTime(0.001, tone.start + tone.dur);
+
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(tone.start);
+          osc.stop(tone.start + tone.dur + 0.002);
+        }
+      }
+    } catch {
+      // Safe no-op in mocked or restricted audio environments.
+    }
+  }
 }
 
 export const retroSounds = new RetroSoundEngine();

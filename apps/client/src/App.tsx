@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  CHAT_ROOM_HISTORY_LIMIT,
   MAX_VIDEO_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
+  PREBUFFER_LEAD_MS,
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
   AuthResponse,
+  ChatMessage,
   PlaybackPayload,
   QueueEntry,
   RoomMember,
@@ -15,6 +18,11 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { AuthScreen } from "./components/AuthScreen";
+import {
+  ChatOverlayWindow,
+  WalkieTalkieOverlayStack,
+  pushWalkieTalkieOverlayItem,
+} from "./components/ChatOverlayWindow";
 import { MediaComposer } from "./components/MediaComposer";
 import type { ActiveMediaJob } from "./components/MediaComposer";
 import {
@@ -36,6 +44,7 @@ import {
   LockIcon,
 } from "./components/RetroIcons";
 import { RoomSidebar } from "./components/RoomSidebar";
+import { WalkieTalkieChatPanel } from "./components/WalkieTalkieChatPanel";
 import { ApiClientError, apiClient } from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
@@ -69,9 +78,18 @@ import {
 } from "./utils/mediaLimits";
 import { computeTargetPositionMs } from "./utils/playbackSync";
 
-function detectWindowMode(): "main" | "overlay" {
+const BROWSER_CHAT_OVERLAY_TTL_MS = 7000;
+
+function detectWindowMode(): "main" | "overlay" | "chat-overlay" {
   const params = new URLSearchParams(window.location.search);
-  return params.get("window") === "overlay" ? "overlay" : "main";
+  const win = params.get("window");
+  if (win === "overlay") {
+    return "overlay";
+  }
+  if (win === "chat-overlay") {
+    return "chat-overlay";
+  }
+  return "main";
 }
 
 function MainApp() {
@@ -116,6 +134,10 @@ function MainApp() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [replayingId, setReplayingId] = useState<string | null>(null);
   const [activeJobs, setActiveJobs] = useState<ActiveMediaJob[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [browserChatOverlayItems, setBrowserChatOverlayItems] = useState<
+    ChatMessage[]
+  >([]);
   const [toasts, setToasts] = useState<PresenceToastItem[]>([]);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -140,6 +162,9 @@ function MainApp() {
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimerRef = useRef<number | null>(null);
   const nudgeShakeTimerRef = useRef<number | null>(null);
+  const updateFeedbackTimerRef = useRef<number | null>(null);
+  const startupUpdateCheckedForUserRef = useRef<string | null>(null);
+  const browserChatOverlayTimersRef = useRef<Map<string, number>>(new Map());
   const activeOverlayEntryIdRef = useRef<string | null>(null);
   const overlayCommandChainRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -163,6 +188,43 @@ function MainApp() {
       window.clearTimeout(overlayHideTimerRef.current);
       overlayHideTimerRef.current = null;
     }
+  }, []);
+
+  const clearAllChatOverlays = useCallback(() => {
+    for (const timerId of browserChatOverlayTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    browserChatOverlayTimersRef.current.clear();
+    setBrowserChatOverlayItems([]);
+    void nativeBridge.hideChatOverlay();
+  }, []);
+
+  const pushBrowserChatOverlay = useCallback((message: ChatMessage) => {
+    setBrowserChatOverlayItems((prev) => {
+      const next = pushWalkieTalkieOverlayItem(prev, message, 4);
+      const nextIds = new Set(next.map((item) => item.id));
+      for (const [id, timerId] of browserChatOverlayTimersRef.current.entries()) {
+        if (!nextIds.has(id)) {
+          window.clearTimeout(timerId);
+          browserChatOverlayTimersRef.current.delete(id);
+        }
+      }
+      return next;
+    });
+
+    const existingTimer = browserChatOverlayTimersRef.current.get(message.id);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+
+    const timerId = window.setTimeout(() => {
+      browserChatOverlayTimersRef.current.delete(message.id);
+      setBrowserChatOverlayItems((prev) =>
+        prev.filter((item) => item.id !== message.id),
+      );
+    }, BROWSER_CHAT_OVERLAY_TTL_MS);
+
+    browserChatOverlayTimersRef.current.set(message.id, timerId);
   }, []);
 
   const stopOverlayNow = useCallback(() => {
@@ -194,7 +256,7 @@ function MainApp() {
             prev?.queueEntryId === payload.queueEntryId ? null : prev,
           );
           enqueueOverlayTask(async () => {
-            await nativeBridge.hideOverlay();
+            await nativeBridge.hideOverlay(payload.queueEntryId);
           });
         }
       }, remainingMs + 600);
@@ -228,8 +290,23 @@ function MainApp() {
       ) {
         return;
       }
+      clearOverlayHideTimer();
       const authedPayload = buildAuthenticatedPayload(payload);
       activeOverlayEntryIdRef.current = payload.queueEntryId;
+      overlayHideTimerRef.current = window.setTimeout(() => {
+        if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
+          activeOverlayEntryIdRef.current = null;
+          setNowPlaying((prev) =>
+            prev?.queueEntryId === payload.queueEntryId ? null : prev,
+          );
+          setVoteSkip((prev) =>
+            prev?.queueEntryId === payload.queueEntryId ? null : prev,
+          );
+          enqueueOverlayTask(async () => {
+            await nativeBridge.hideOverlay(payload.queueEntryId);
+          });
+        }
+      }, PREBUFFER_LEAD_MS + payload.durationMs + 2500);
       enqueueOverlayTask(async () => {
         await nativeBridge.showOverlay(authedPayload);
         await nativeBridge.sendOverlayCommand({
@@ -239,7 +316,7 @@ function MainApp() {
         });
       });
     },
-    [buildAuthenticatedPayload, enqueueOverlayTask],
+    [buildAuthenticatedPayload, clearOverlayHideTimer, enqueueOverlayTask],
   );
 
   const dispatchOverlayStart = useCallback(
@@ -344,10 +421,22 @@ function MainApp() {
 
       if (nextPresence === "afk") {
         stopOverlayNow();
+        clearAllChatOverlays();
       }
     },
-    [stopOverlayNow],
+    [clearAllChatOverlays, stopOverlayNow],
   );
+
+  const showUpdateFeedback = useCallback((text: string, durationMs: number) => {
+    if (updateFeedbackTimerRef.current !== null) {
+      window.clearTimeout(updateFeedbackTimerRef.current);
+    }
+    setUpdateFeedback(text);
+    updateFeedbackTimerRef.current = window.setTimeout(() => {
+      setUpdateFeedback(null);
+      updateFeedbackTimerRef.current = null;
+    }, durationMs);
+  }, []);
 
   const handleCheckForUpdates = useCallback(async () => {
     setCheckingUpdate(true);
@@ -361,16 +450,21 @@ function MainApp() {
           mandatory: false,
         });
       } else {
-        setUpdateFeedback("Masz najnowszą wersję");
-        window.setTimeout(() => setUpdateFeedback(null), 4000);
+        showUpdateFeedback("Masz najnowszą wersję", 4000);
       }
-    } catch {
-      setUpdateFeedback("Błąd sprawdzania aktualizacji");
-      window.setTimeout(() => setUpdateFeedback(null), 4000);
+    } catch (err: unknown) {
+      const rawMessage =
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+            ? err
+            : "";
+      const message = rawMessage.trim() || "Błąd sprawdzania aktualizacji";
+      showUpdateFeedback(message, 9000);
     } finally {
       setCheckingUpdate(false);
     }
-  }, []);
+  }, [showUpdateFeedback]);
 
   // --- Initial SFX, theme, tray & autostart sync on mount ---
   useEffect(() => {
@@ -398,8 +492,51 @@ function MainApp() {
       if (nudgeShakeTimerRef.current !== null) {
         window.clearTimeout(nudgeShakeTimerRef.current);
       }
+      if (updateFeedbackTimerRef.current !== null) {
+        window.clearTimeout(updateFeedbackTimerRef.current);
+      }
+      for (const timerId of browserChatOverlayTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      browserChatOverlayTimersRef.current.clear();
     };
   }, []);
+
+  // --- Silent startup update check 5s after authentication in Tauri ---
+  useEffect(() => {
+    if (!isTauri || !user?.id) {
+      return;
+    }
+    if (startupUpdateCheckedForUserRef.current === user.id) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      startupUpdateCheckedForUserRef.current = user.id;
+      void nativeBridge
+        .checkForUpdates()
+        .then((result) => {
+          if (!cancelled && result.available && result.version) {
+            setPendingUpdate((prev) =>
+              prev ?? {
+                version: result.version!,
+                notes: result.notes,
+                mandatory: false,
+              },
+            );
+          }
+        })
+        .catch(() => {
+          // Silently ignore startup update errors.
+        });
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isTauri, user?.id]);
 
   useEffect(() => {
     void nativeBridge.setVolumeInTray(audioRef.current.volume, audioRef.current.muted);
@@ -546,6 +683,7 @@ function MainApp() {
           roomId: previousRoomId,
         });
         stopOverlayNow();
+        clearAllChatOverlays();
       }
 
       setActiveRoom(joined.room);
@@ -555,6 +693,7 @@ function MainApp() {
       setVoteSkip(null);
       setNudgeCooldownSec(0);
       setHistory([]);
+      setChatMessages([]);
       saveLastRoomId(joined.room.id);
 
       setRooms((prev) => {
@@ -572,7 +711,7 @@ function MainApp() {
 
       void fetchRoomHistory(joined.room.id);
     },
-    [fetchRoomHistory, stopOverlayNow],
+    [clearAllChatOverlays, fetchRoomHistory, stopOverlayNow],
   );
 
   // --- Realtime WebSocket connection lifecycle ---
@@ -617,6 +756,7 @@ function MainApp() {
           setQueue(msg.queue);
           setNowPlaying(msg.nowPlaying);
           setVoteSkip(msg.voteSkip ?? null);
+          setChatMessages((msg.chatMessages ?? []).slice(-CHAT_ROOM_HISTORY_LIMIT));
           saveLastRoomId(msg.room.id);
           setRooms((prev) => {
             const exists = prev.some((r) => r.id === msg.room.id);
@@ -633,7 +773,11 @@ function MainApp() {
             );
             if (elapsedMs < msg.nowPlaying.durationMs - 500) {
               dispatchOverlayStart(msg.nowPlaying);
+            } else {
+              stopOverlayNow();
             }
+          } else {
+            stopOverlayNow();
           }
           break;
         }
@@ -738,6 +882,26 @@ function MainApp() {
           break;
         }
 
+        case "chat:message": {
+          if (msg.message.roomId === activeRoomIdRef.current) {
+            setChatMessages((prev) => {
+              if (prev.some((existing) => existing.id === msg.message.id)) {
+                return prev;
+              }
+              return [...prev, msg.message].slice(-CHAT_ROOM_HISTORY_LIMIT);
+            });
+            if (presenceRef.current !== "afk") {
+              retroSounds.playWalkieTalkieBlip();
+              if (isTauri) {
+                void nativeBridge.pushChatOverlayMessage(msg.message);
+              } else {
+                pushBrowserChatOverlay(msg.message);
+              }
+            }
+          }
+          break;
+        }
+
         case "media:status": {
           const nextJob: ActiveMediaJob = {
             jobId: msg.jobId,
@@ -791,6 +955,7 @@ function MainApp() {
             msg.code.toUpperCase().includes("BAN")
           ) {
             stopOverlayNow();
+            clearAllChatOverlays();
             void refreshRoomsList().catch(() => {
               // Ignore secondary refresh error.
             });
@@ -824,11 +989,14 @@ function MainApp() {
     user?.id,
     token,
     serverBaseUrl,
+    isTauri,
+    clearAllChatOverlays,
     clearOverlayHideTimer,
     dispatchOverlayPrepare,
     dispatchOverlayStart,
     fetchRoomHistory,
     performJoinRoom,
+    pushBrowserChatOverlay,
     pushPresenceToast,
     refreshRoomsList,
     stopOverlayNow,
@@ -849,6 +1017,7 @@ function MainApp() {
   async function handleLogout() {
     const currentToken = tokenRef.current;
     stopOverlayNow();
+    clearAllChatOverlays();
     wsClientRef.current?.disconnect();
     wsClientRef.current = null;
 
@@ -858,6 +1027,7 @@ function MainApp() {
       });
     }
 
+    startupUpdateCheckedForUserRef.current = null;
     clearAuthToken();
     setToken(null);
     setUser(null);
@@ -870,8 +1040,22 @@ function MainApp() {
     setNudgeCooldownSec(0);
     setClockOffsetMs(0);
     setHistory([]);
+    setChatMessages([]);
     setActiveJobs([]);
     setBannerError(null);
+  }
+
+  function handleSendChatMessage(text: string): boolean {
+    const roomId = activeRoomIdRef.current;
+    const trimmed = text.trim();
+    if (!roomId || !trimmed || !wsClientRef.current) {
+      return false;
+    }
+    return wsClientRef.current.send({
+      type: "chat:send",
+      roomId,
+      text: trimmed,
+    });
   }
 
   function handleSelectRoom(room: RoomSummary) {
@@ -1333,6 +1517,14 @@ function MainApp() {
             onModClearQueue={() => void handleModClearQueue()}
           />
         </div>
+
+        <WalkieTalkieChatPanel
+          currentUserId={user.id}
+          activeRoom={activeRoom}
+          messages={chatMessages}
+          wsStatus={wsStatus}
+          onSendMessage={handleSendChatMessage}
+        />
       </div>
 
       <ReceiverControlBar
@@ -1365,6 +1557,10 @@ function MainApp() {
           void handleCheckForUpdates();
         }}
       />
+
+      {!isTauri && browserChatOverlayItems.length > 0 && (
+        <WalkieTalkieOverlayStack messages={browserChatOverlayItems} />
+      )}
 
       <PresenceToastStack
         toasts={toasts}
@@ -1440,16 +1636,24 @@ export function App() {
       applyDocumentTheme(nextTheme);
     });
 
+    document.body.classList.remove("overlay-mode", "chat-overlay-mode");
     if (mode === "overlay") {
       document.body.classList.add("overlay-mode");
-    } else {
-      document.body.classList.remove("overlay-mode");
+    } else if (mode === "chat-overlay") {
+      document.body.classList.add("chat-overlay-mode");
     }
+
     return () => {
       unsubscribeTheme();
-      document.body.classList.remove("overlay-mode");
+      document.body.classList.remove("overlay-mode", "chat-overlay-mode");
     };
   }, [mode]);
 
-  return mode === "overlay" ? <OverlayWindow /> : <MainApp />;
+  if (mode === "overlay") {
+    return <OverlayWindow />;
+  }
+  if (mode === "chat-overlay") {
+    return <ChatOverlayWindow />;
+  }
+  return <MainApp />;
 }

@@ -25,6 +25,15 @@ export const ROOM_HISTORY_MAX_LIMIT = 100;
 export const NUDGE_COOLDOWN_SEC = 30;
 export const NUDGE_COOLDOWN_MS = NUDGE_COOLDOWN_SEC * 1000;
 
+export const CHAT_MESSAGE_MAX_LENGTH = 400;
+export const CHAT_ROOM_HISTORY_LIMIT = 80;
+export const CHAT_RATE_LIMIT_MAX_MESSAGES = 8;
+export const CHAT_RATE_LIMIT_WINDOW_MS = 10_000;
+
+export const OVERLAY_DEFAULT_TARGET_AREA_PX = 100_000;
+export const OVERLAY_MIN_ASPECT_RATIO = 0.35;
+export const OVERLAY_MAX_ASPECT_RATIO = 3.0;
+
 export const ALLOWED_MEDIA_PROVIDERS = [
   "youtube",
   "tiktok",

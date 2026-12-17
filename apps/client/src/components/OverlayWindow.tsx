@@ -65,11 +65,35 @@ export function OverlayWindow() {
   const audioRef = useRef(initialAudio);
   const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
+  const lastReportedAspectRef = useRef<string | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
   const driftIntervalRef = useRef<number | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
   const activeRunIdRef = useRef(0);
+
+  function notifyAspectRatio(width: number, height: number) {
+    const currentClip = clipRef.current;
+    if (!currentClip) {
+      return;
+    }
+    const safeW = Math.round(width);
+    const safeH = Math.round(height);
+    if (
+      !Number.isFinite(safeW) ||
+      !Number.isFinite(safeH) ||
+      safeW <= 0 ||
+      safeH <= 0
+    ) {
+      return;
+    }
+    const key = `${currentClip.payload.queueEntryId}:${safeW}x${safeH}`;
+    if (lastReportedAspectRef.current === key) {
+      return;
+    }
+    lastReportedAspectRef.current = key;
+    void nativeBridge.resizeOverlayForAspect(safeW, safeH);
+  }
 
   function clearPlaybackTimers() {
     if (rafIdRef.current !== null) {
@@ -121,10 +145,12 @@ export function OverlayWindow() {
   }
 
   function stopAndReset(hideWindow: boolean) {
+    const endedEntryId = clipRef.current?.payload.queueEntryId;
     activeRunIdRef.current += 1;
     clearPlaybackTimers();
     releaseVideoElement();
     clipRef.current = null;
+    lastReportedAspectRef.current = null;
     autoplayBlockedRef.current = false;
     setActiveClip(null);
     setPhase("idle");
@@ -134,7 +160,7 @@ export function OverlayWindow() {
     setPlaybackNotice(null);
 
     if (hideWindow) {
-      void nativeBridge.hideOverlay();
+      void nativeBridge.hideOverlay(endedEntryId);
     }
   }
 
@@ -191,6 +217,9 @@ export function OverlayWindow() {
         const video = videoRef.current;
         if (!video) {
           return;
+        }
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          notifyAspectRatio(video.videoWidth, video.videoHeight);
         }
         const targetNowMs = Math.max(
           0,
@@ -429,6 +458,10 @@ export function OverlayWindow() {
     };
   }, []);
 
+  if (!activeClip && nativeBridge.isTauriRuntime()) {
+    return null;
+  }
+
   return (
     <main className="overlay-frame" data-window="overlay">
       {/* Slim Frutiger Aero Drag Handle — intentionally NO close (X) button */}
@@ -483,6 +516,12 @@ export function OverlayWindow() {
             preload="auto"
             playsInline
             muted={phase !== "playing" || audio.muted || autoplayBlocked}
+            onLoadedMetadata={(e) => {
+              notifyAspectRatio(
+                e.currentTarget.videoWidth,
+                e.currentTarget.videoHeight,
+              );
+            }}
             onEnded={() => stopAndReset(true)}
             onError={() => {
               setPlaybackNotice("Nie udało się załadować wideo");
@@ -494,6 +533,12 @@ export function OverlayWindow() {
             className="overlay-media"
             src={activeClip.resolvedUrl}
             alt={activeClip.payload.title}
+            onLoad={(e) => {
+              notifyAspectRatio(
+                e.currentTarget.naturalWidth,
+                e.currentTarget.naturalHeight,
+              );
+            }}
             onError={() => {
               setPlaybackNotice("Nie udało się załadować obrazka");
             }}

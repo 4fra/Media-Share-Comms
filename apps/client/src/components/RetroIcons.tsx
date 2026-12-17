@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { MediaProvider, PresenceStatus } from "@media-share/shared";
 
 interface IconSizeProps {
@@ -304,5 +305,159 @@ export function ProviderBadge({ provider }: { provider: MediaProvider }) {
     >
       {info.text}
     </span>
+  );
+}
+
+/**
+ * Crisp retro handheld walkie-talkie SVG with whip antenna, glowing TX LED,
+ * speaker grille, LCD screen, PTT button, and jagged zigzag radio waves when transmitting.
+ */
+export function WalkieTalkieIcon({
+  size = 36,
+  transmitting = false,
+  className,
+}: {
+  size?: number;
+  transmitting?: boolean;
+  className?: string;
+}) {
+  const uid = useId().replace(/:/g, "");
+  const bodyGradId = `wt-body-${uid}`;
+  const lcdGradId = `wt-lcd-${uid}`;
+  const ledGlowId = `wt-led-${uid}`;
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={bodyGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#4c6b8a" />
+          <stop offset="48%" stopColor="#263e57" />
+          <stop offset="100%" stopColor="#142436" />
+        </linearGradient>
+        <linearGradient id={lcdGradId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor={transmitting ? "#86f7ff" : "#56b7d4"} />
+          <stop offset="100%" stopColor={transmitting ? "#139ec7" : "#1f5a73"} />
+        </linearGradient>
+        <radialGradient id={ledGlowId} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fff7a8" />
+          <stop offset="45%" stopColor="#ff452b" />
+          <stop offset="100%" stopColor="#ff1e00" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+
+      {/* Jagged zigzag radio waves when transmitting */}
+      {transmitting && (
+        <g strokeLinejoin="miter" strokeLinecap="square">
+          <polyline
+            points="16,12 10,8 14,4 7,1"
+            stroke="#fde047"
+            strokeWidth="2.2"
+            fill="none"
+          />
+          <polyline
+            points="31,12 37,8 33,4 40,1"
+            stroke="#38bdf8"
+            strokeWidth="2.2"
+            fill="none"
+          />
+          <polyline
+            points="13,18 6,15 10,11 4,9"
+            stroke="#38bdf8"
+            strokeWidth="1.8"
+            fill="none"
+          />
+          <polyline
+            points="34,18 41,15 37,11 43,9"
+            stroke="#fde047"
+            strokeWidth="1.8"
+            fill="none"
+          />
+        </g>
+      )}
+
+      {/* Whip antenna */}
+      <polygon points="21,21 25,21 24.4,5 21.6,5" fill="#1b2c3d" stroke="#7dc7f0" strokeWidth="1.2" />
+      <rect x="20.5" y="2.5" width="5" height="3.2" fill="#0f1d2b" stroke="#bae6fd" strokeWidth="1" />
+      <rect x="19.5" y="20" width="7" height="3" fill="#334e68" stroke="#9ad8fa" strokeWidth="1" />
+
+      {/* Top channel/squelch knob */}
+      <rect x="37" y="18.5" width="6" height="4.5" fill="#476685" stroke="#0c1b29" strokeWidth="1.2" />
+      <line x1="40" y1="18.5" x2="40" y2="23" stroke="#bae6fd" strokeWidth="1" />
+
+      {/* Side PTT button */}
+      <polygon
+        points="15,28 19,27 19,40 15,39"
+        fill={transmitting ? "#ff9f1c" : "#d97706"}
+        stroke="#0b1824"
+        strokeWidth="1.4"
+      />
+
+      {/* Handheld radio body (sharp beveled corners) */}
+      <polygon
+        points="20,23 44,23 47,26 47,57 44,60 20,60 18,57 18,26"
+        fill={`url(#${bodyGradId})`}
+        stroke="#8cd4f8"
+        strokeWidth="1.6"
+        strokeLinejoin="miter"
+      />
+      {/* Metallic inner highlight frame */}
+      <polyline
+        points="20,58 20,25 45,25"
+        stroke="rgba(255,255,255,0.28)"
+        strokeWidth="1.2"
+        fill="none"
+      />
+
+      {/* TX LED indicator */}
+      {transmitting && <circle cx="40.5" cy="28" r="5" fill={`url(#${ledGlowId})`} />}
+      <rect
+        x="38.5"
+        y="26"
+        width="4"
+        height="4"
+        fill={transmitting ? "#ff3b1f" : "#4a1c1c"}
+        stroke="#0b1824"
+        strokeWidth="1"
+      />
+
+      {/* Speaker grille slots */}
+      <rect x="23" y="27.5" width="12" height="2" fill="#0c1824" />
+      <rect x="23" y="31" width="16" height="2" fill="#0c1824" />
+      <rect x="23" y="34.5" width="16" height="2" fill="#0c1824" />
+
+      {/* Retro LCD screen */}
+      <rect
+        x="22.5"
+        y="39"
+        width="20"
+        height="10.5"
+        fill={`url(#${lcdGradId})`}
+        stroke="#091522"
+        strokeWidth="1.4"
+      />
+      {/* Signal bars inside LCD */}
+      <rect x="25" y="45" width="2" height="2.5" fill="#062c3d" />
+      <rect x="28" y="43.5" width="2" height="4" fill="#062c3d" />
+      <rect x="31" y="42" width="2" height="5.5" fill="#062c3d" />
+      <rect
+        x="35.5"
+        y="42"
+        width="5"
+        height="3"
+        fill={transmitting ? "#ff2e17" : "#062c3d"}
+      />
+
+      {/* Tactile keypad / control dots */}
+      <rect x="23" y="52" width="4.5" height="3" fill="#0d1e2e" stroke="#68add6" strokeWidth="0.8" />
+      <rect x="30.25" y="52" width="4.5" height="3" fill="#0d1e2e" stroke="#68add6" strokeWidth="0.8" />
+      <rect x="37.5" y="52" width="4.5" height="3" fill="#0d1e2e" stroke="#68add6" strokeWidth="0.8" />
+    </svg>
   );
 }

@@ -1,4 +1,6 @@
 import {
+  adminBroadcastUpdateRequestSchema,
+  adminBroadcastUpdateResponseSchema,
   adminCleanupResponseSchema,
   adminStatsResponseSchema,
   apiErrorSchema,
@@ -36,6 +38,8 @@ import {
   voteSkipResponseSchema,
 } from "@media-share/shared";
 import type {
+  AdminBroadcastUpdateRequest,
+  AdminBroadcastUpdateResponse,
   AdminCleanupResponse,
   AdminStatsResponse,
   AuthResponse,
@@ -652,6 +656,20 @@ export const apiClient = {
       token,
       body: {},
       schema: adminCleanupResponseSchema,
+    });
+  },
+
+  async broadcastClientUpdate(
+    baseUrl: string,
+    token: string,
+    payload: AdminBroadcastUpdateRequest,
+  ): Promise<AdminBroadcastUpdateResponse> {
+    const validated = adminBroadcastUpdateRequestSchema.parse(payload);
+    return requestJson(baseUrl, "/api/admin/broadcast-update", {
+      method: "POST",
+      token,
+      body: validated,
+      schema: adminBroadcastUpdateResponseSchema,
     });
   },
 };

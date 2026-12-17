@@ -15,7 +15,8 @@
     "lint": "eslint .",
     "db:generate": "pnpm --filter @media-share/server db:generate",
     "db:migrate": "pnpm --filter @media-share/server db:migrate",
-    "db:seed": "pnpm --filter @media-share/server db:seed"
+    "db:seed": "pnpm --filter @media-share/server db:seed",
+    "release:bump": "node scripts/bump-version.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.35.0",

@@ -160,7 +160,9 @@ export function ReceiverControlBar({
         </button>
 
         {updateFeedback && (
-          <span className="aero-pill">{updateFeedback}</span>
+          <span className="aero-pill update-feedback-pill" title={updateFeedback}>
+            <span className="update-feedback-text">{updateFeedback}</span>
+          </span>
         )}
 
         <span
