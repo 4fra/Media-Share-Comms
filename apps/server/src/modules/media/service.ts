@@ -137,6 +137,18 @@ export class MediaPipelineService {
     this.now = deps.now ?? (() => new Date());
   }
 
+  private getYtDlpOptions() {
+    return {
+      cookiesFile: this.cookiesFile,
+      onCookiesReadError: (errorCode: string) => {
+        this.logger?.warn(
+          { errorCode },
+          "Configured YTDLP_COOKIES_FILE could not be read; running yt-dlp without cookies (verify mount path and read permissions for container user)",
+        );
+      },
+    };
+  }
+
   /**
    * Awaits all currently running background link processing jobs (useful for
    * graceful shutdown or deterministic unit tests).
@@ -233,9 +245,11 @@ export class MediaPipelineService {
     let activeSafeUrl = safeUrl;
     let metadata: LinkMetadataResult;
     try {
-      metadata = await fetchLinkMetadata(this.runner, safeUrl, {
-        cookiesFile: this.cookiesFile,
-      });
+      metadata = await fetchLinkMetadata(
+        this.runner,
+        safeUrl,
+        this.getYtDlpOptions(),
+      );
     } catch (err) {
       const vReddId =
         safeUrl.provider === "reddit"
@@ -277,7 +291,7 @@ export class MediaPipelineService {
           const fallbackMeta = await fetchLinkMetadata(
             this.runner,
             fallbackSafe,
-            { cookiesFile: this.cookiesFile },
+            this.getYtDlpOptions(),
           );
           const normalizedTitle = /^(?:HLSPlaylist|DASHPlaylist)$/i.test(
             fallbackMeta.title.trim(),
@@ -737,7 +751,7 @@ export class MediaPipelineService {
           params.startSec,
           params.endSec,
           jobTmpDir,
-          { cookiesFile: this.cookiesFile },
+          this.getYtDlpOptions(),
         );
       } catch (downloadErr) {
         const vReddId =
@@ -783,7 +797,7 @@ export class MediaPipelineService {
               params.startSec,
               params.endSec,
               jobTmpDir,
-              { cookiesFile: this.cookiesFile },
+              this.getYtDlpOptions(),
             );
             sourceUrlForDb = fallbackSafe.href;
             break;

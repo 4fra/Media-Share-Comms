@@ -256,6 +256,10 @@ describe("Media Limits & Clamping (limits.ts)", () => {
         /reddit blocked/i,
       ],
       [
+        "ERROR: [Reddit] 1ykopvl: Your IP address is unable to access the Reddit API",
+        /reddit blocked/i,
+      ],
+      [
         "ERROR: [tiktok] 123: Login required to view this video",
         /account authentication/i,
       ],

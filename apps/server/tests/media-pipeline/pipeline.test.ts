@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import multipart from "@fastify/multipart";
@@ -21,12 +21,19 @@ import type { AppEnv } from "../../src/config/env.js";
 import type { AppDatabase } from "../../src/db/index.js";
 import type { MediaItemRow, QueueEntryRow } from "../../src/db/schema.js";
 import {
+  ALLOWED_YTDLP_EXTRACTORS,
   ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
   HTTPS_YTDLP_FORMAT_SELECTOR,
   MediaHttpError,
   ProcessExecutionError,
+  YTDLP_IMPERSONATE_TARGET,
+  buildYtDlpDownloadArgs,
+  buildYtDlpMetadataArgs,
   defaultProcessRunner,
+  downloadLinkSection,
+  fetchLinkMetadata,
   registerMediaModuleWithDeps,
+  shouldImpersonateYtDlp,
   type CreateMediaAndEnqueueInput,
   type DnsLookupFn,
   type ExecFileCallOptions,
@@ -1219,14 +1226,15 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     ]);
   });
 
-  it("copies cookiesFile to a temporary path for yt-dlp --cookies, cleans it up, and ignores missing files", async () => {
-    const { fetchLinkMetadata } = await import(
-      "../../src/modules/media/runner.js"
-    );
-    const { access, readFile } = await import("node:fs/promises");
+  it("copies cookiesFile to a temporary path for yt-dlp --cookies, cleans it up, and reports missing files", async () => {
+    const { access } = await import("node:fs/promises");
 
     const sourceCookies = path.join(storageDir, "cookies.txt");
-    await writeFile(sourceCookies, "# Netscape HTTP Cookie File\n.reddit.com\tTRUE\t/\tTRUE\t0\tloid\tabc123\n", "utf8");
+    await writeFile(
+      sourceCookies,
+      "# Netscape HTTP Cookie File\n.reddit.com\tTRUE\t/\tTRUE\t0\tloid\tabc123\n",
+      "utf8",
+    );
 
     let seenTempCookiesPath: string | null = null;
     let seenTempCookiesContent = "";
@@ -1261,11 +1269,365 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     // Temp copy must be cleaned up after yt-dlp completes
     await expect(access(seenTempCookiesPath!)).rejects.toThrow();
 
-    // Missing cookies file degrades gracefully without passing --cookies
+    // Missing cookies file degrades gracefully without passing --cookies and notifies callback
     seenTempCookiesPath = null;
+    const readErrorCodes: string[] = [];
     await fetchLinkMetadata(mockRunner, safeUrl, {
       cookiesFile: path.join(storageDir, "does-not-exist.txt"),
+      onCookiesReadError: (code) => readErrorCodes.push(code),
     });
     expect(seenTempCookiesPath).toBeNull();
+    expect(readErrorCodes).toEqual(["ENOENT"]);
+  });
+
+  it("builds yt-dlp metadata and download args with --impersonate chrome only for Reddit non-playlist URLs", () => {
+    const canonicalReddit = {
+      href: "https://www.reddit.com/r/lovethissmug/comments/1ykopvl/i_love_old_ytpesque_clips_where_a_scene_is/",
+      hostname: "www.reddit.com",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const shareReddit = {
+      href: "https://www.reddit.com/r/lovethissmug/s/hy6u5AbjzL",
+      hostname: "www.reddit.com",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const oldReddit = {
+      href: "https://old.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
+      hostname: "old.reddit.com",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const shortReddIt = {
+      href: "https://redd.it/6rrwyj",
+      hostname: "redd.it",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const directVReddIt = {
+      href: "https://v.redd.it/zv89llsvexdz",
+      hostname: "v.redd.it",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const directHlsPlaylist = {
+      href: "https://v.redd.it/zv89llsvexdz/HLSPlaylist.m3u8",
+      hostname: "v.redd.it",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const directDashPlaylist = {
+      href: "https://v.redd.it/zv89llsvexdz/DASHPlaylist.mpd",
+      hostname: "v.redd.it",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+    const youtubeUrl = {
+      href: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      hostname: "www.youtube.com",
+      provider: "youtube" as const,
+      resolvedAddresses: ["142.250.190.46"],
+    };
+
+    expect(shouldImpersonateYtDlp(canonicalReddit)).toBe(true);
+    expect(shouldImpersonateYtDlp(shareReddit)).toBe(true);
+    expect(shouldImpersonateYtDlp(oldReddit)).toBe(true);
+    expect(shouldImpersonateYtDlp(shortReddIt)).toBe(true);
+    expect(shouldImpersonateYtDlp(directVReddIt)).toBe(true);
+    expect(shouldImpersonateYtDlp(directHlsPlaylist)).toBe(false);
+    expect(shouldImpersonateYtDlp(directDashPlaylist)).toBe(false);
+    expect(shouldImpersonateYtDlp(youtubeUrl)).toBe(false);
+
+    const metaArgs = buildYtDlpMetadataArgs(canonicalReddit, {
+      cookiesPath: "/tmp/c.txt",
+    });
+    expect(metaArgs).toEqual([
+      "--ignore-config",
+      "--dump-single-json",
+      "--no-playlist",
+      "--no-warnings",
+      "--skip-download",
+      "--js-runtimes",
+      "node",
+      "--socket-timeout",
+      "15",
+      "--retries",
+      "2",
+      "--use-extractors",
+      ALLOWED_YTDLP_EXTRACTORS,
+      "--impersonate",
+      YTDLP_IMPERSONATE_TARGET,
+      "--cookies",
+      "/tmp/c.txt",
+      "--",
+      canonicalReddit.href,
+    ]);
+
+    const dlArgs = buildYtDlpDownloadArgs(
+      canonicalReddit,
+      1.5,
+      6.5,
+      "/tmp/out/source.%(ext)s",
+      { cookiesPath: "/tmp/c.txt" },
+    );
+    expect(dlArgs).toEqual([
+      "--ignore-config",
+      "--no-playlist",
+      "--no-warnings",
+      "--js-runtimes",
+      "node",
+      "--socket-timeout",
+      "15",
+      "--retries",
+      "2",
+      "--download-sections",
+      "*1.5-6.5",
+      "--force-keyframes-at-cuts",
+      "--max-filesize",
+      "50M",
+      "-f",
+      HTTPS_YTDLP_FORMAT_SELECTOR,
+      "--use-extractors",
+      ALLOWED_YTDLP_EXTRACTORS,
+      "--impersonate",
+      YTDLP_IMPERSONATE_TARGET,
+      "--cookies",
+      "/tmp/c.txt",
+      "-o",
+      "/tmp/out/source.%(ext)s",
+      "--",
+      canonicalReddit.href,
+    ]);
+
+    expect(buildYtDlpMetadataArgs(shareReddit)).toContain(
+      ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
+    );
+    expect(buildYtDlpMetadataArgs(shortReddIt)).toContain(
+      ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
+    );
+    expect(buildYtDlpMetadataArgs(directVReddIt)).toContain(
+      ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
+    );
+
+    const hlsArgs = buildYtDlpMetadataArgs(directHlsPlaylist, {
+      cookiesPath: "/tmp/c.txt",
+    });
+    expect(hlsArgs).not.toContain("--impersonate");
+    expect(hlsArgs).toContain("--cookies");
+    expect(hlsArgs).toContain(ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC);
+
+    const dashArgs = buildYtDlpDownloadArgs(
+      directDashPlaylist,
+      0,
+      5,
+      "/tmp/out/source.%(ext)s",
+      { cookiesPath: "/tmp/c.txt" },
+    );
+    expect(dashArgs).not.toContain("--impersonate");
+    expect(dashArgs).toContain("--cookies");
+
+    const ytArgs = buildYtDlpDownloadArgs(
+      youtubeUrl,
+      0,
+      10,
+      "/tmp/out/source.%(ext)s",
+      { cookiesPath: "/tmp/c.txt" },
+    );
+    expect(ytArgs).not.toContain("--impersonate");
+    expect(ytArgs).toContain("--cookies");
+    expect(ytArgs).toContain("/tmp/c.txt");
+  });
+
+  it("passes BOTH --impersonate chrome and writable 0600 --cookies for Reddit preview/download and preserves --cookies on fallback", async () => {
+    const { access } = await import("node:fs/promises");
+    const sourceCookies = path.join(storageDir, "readonly-cookies.txt");
+    await writeFile(
+      sourceCookies,
+      "# Netscape HTTP Cookie File\n.reddit.com\tTRUE\t/\tTRUE\t0\treddit_session\tsecret\n",
+      "utf8",
+    );
+    await chmod(sourceCookies, 0o444);
+
+    const canonicalReddit = {
+      href: "https://www.reddit.com/r/lovethissmug/comments/1ykopvl/i_love_old_ytpesque_clips_where_a_scene_is/",
+      hostname: "www.reddit.com",
+      provider: "reddit" as const,
+      resolvedAddresses: ["151.101.1.140"],
+    };
+
+    try {
+      // 1. Preview & download succeed with BOTH --impersonate chrome and writable 0600 --cookies
+      const recordedCalls: Array<{
+        args: readonly string[];
+        cookieMode: number | null;
+        cookiePath: string | null;
+      }> = [];
+      const downloadDir = await mkdtemp(path.join(storageDir, "reddit-dl-"));
+      const mockRunner: MediaProcessRunner = {
+        async execFile(_binary, args) {
+          const cookieIdx = args.indexOf("--cookies");
+          const cookiePath = cookieIdx >= 0 ? (args[cookieIdx + 1] ?? null) : null;
+          const cookieMode = cookiePath
+            ? (await stat(cookiePath)).mode & 0o777
+            : null;
+          recordedCalls.push({ args, cookieMode, cookiePath });
+
+          if (args.includes("--dump-single-json")) {
+            return {
+              stdout: JSON.stringify({
+                title: "Old YTP clip",
+                duration: 14,
+                thumbnail: null,
+              }),
+              stderr: "",
+            };
+          }
+          const outIdx = args.indexOf("-o");
+          const outTemplate = args[outIdx + 1]!;
+          await writeFile(
+            outTemplate.replace("%(ext)s", "mp4"),
+            VALID_MP4_BYTES,
+          );
+          return { stdout: "", stderr: "" };
+        },
+      };
+
+      const preview = await fetchLinkMetadata(mockRunner, canonicalReddit, {
+        cookiesFile: sourceCookies,
+      });
+      expect(preview.title).toBe("Old YTP clip");
+
+      const downloaded = await downloadLinkSection(
+        mockRunner,
+        canonicalReddit,
+        1.5,
+        6.5,
+        downloadDir,
+        { cookiesFile: sourceCookies },
+      );
+      expect(downloaded).toBe(path.join(downloadDir, "source.mp4"));
+
+      expect(recordedCalls).toHaveLength(2);
+      for (const call of recordedCalls) {
+        const impIdx = call.args.indexOf("--impersonate");
+        expect(impIdx).toBeGreaterThan(-1);
+        expect(call.args[impIdx + 1]).toBe("chrome");
+        expect(call.cookiePath).not.toBeNull();
+        expect(call.cookiePath).not.toBe(sourceCookies);
+        expect(call.cookieMode).toBe(0o600);
+        await expect(access(call.cookiePath!)).rejects.toThrow();
+      }
+
+      // 2. When impersonation fails, both preview and download retry without --impersonate while preserving --cookies
+      const fallbackPreviewCalls: Array<readonly string[]> = [];
+      const fallbackPreviewRunner: MediaProcessRunner = {
+        async execFile(binary, args) {
+          fallbackPreviewCalls.push(args);
+          if (args.includes("--impersonate")) {
+            throw new ProcessExecutionError(
+              binary,
+              "impersonate missing",
+              1,
+              false,
+              'YoutubeDLError: Impersonate target "chrome" is not available',
+            );
+          }
+          return {
+            stdout: JSON.stringify({ title: "Fallback Preview", duration: 10 }),
+            stderr: "",
+          };
+        },
+      };
+
+      const fbPreview = await fetchLinkMetadata(
+        fallbackPreviewRunner,
+        canonicalReddit,
+        { cookiesFile: sourceCookies },
+      );
+      expect(fbPreview.title).toBe("Fallback Preview");
+      expect(fallbackPreviewCalls).toHaveLength(2);
+      expect(fallbackPreviewCalls[0]).toContain("--impersonate");
+      expect(fallbackPreviewCalls[0]).toContain("--cookies");
+      expect(fallbackPreviewCalls[1]).not.toContain("--impersonate");
+      expect(fallbackPreviewCalls[1]).toContain("--cookies");
+
+      const fallbackDownloadDir = await mkdtemp(path.join(storageDir, "reddit-fb-"));
+      const fallbackDownloadCalls: Array<readonly string[]> = [];
+      const fallbackDownloadRunner: MediaProcessRunner = {
+        async execFile(binary, args) {
+          fallbackDownloadCalls.push(args);
+          if (args.includes("--impersonate")) {
+            throw new ProcessExecutionError(
+              binary,
+              "no option",
+              2,
+              false,
+              "yt-dlp: error: no such option: --impersonate",
+            );
+          }
+          const outIdx = args.indexOf("-o");
+          await writeFile(
+            args[outIdx + 1]!.replace("%(ext)s", "mp4"),
+            VALID_MP4_BYTES,
+          );
+          return { stdout: "", stderr: "" };
+        },
+      };
+
+      await downloadLinkSection(
+        fallbackDownloadRunner,
+        canonicalReddit,
+        0,
+        5,
+        fallbackDownloadDir,
+        { cookiesFile: sourceCookies },
+      );
+      expect(fallbackDownloadCalls).toHaveLength(2);
+      expect(fallbackDownloadCalls[0]).toContain("--impersonate");
+      expect(fallbackDownloadCalls[0]).toContain("--cookies");
+      expect(fallbackDownloadCalls[1]).not.toContain("--impersonate");
+      expect(fallbackDownloadCalls[1]).toContain("--cookies");
+
+      // 3. MediaPipelineService passes YTDLP_COOKIES_FILE and warns with errorCode when missing
+      const { MediaPipelineService: PipelineSvc } = await import(
+        "../../src/modules/media/index.js"
+      );
+      const warnLogs: Array<{ obj: unknown; msg: string }> = [];
+      const svcCalls: Array<readonly string[]> = [];
+      const svcWithMissingCookies = new PipelineSvc({
+        repository,
+        runner: {
+          async execFile(_binary, args) {
+            svcCalls.push(args);
+            return {
+              stdout: JSON.stringify({ title: "Reddit Post", duration: 9 }),
+              stderr: "",
+            };
+          },
+        },
+        dnsLookup: (host) => dnsLookupImpl(host),
+        fetchFn: async () => ({ status: 200, location: null }),
+        events,
+        storageDir,
+        retentionHours: MEDIA_RETENTION_HOURS,
+        cookiesFile: path.join(storageDir, "missing-cookies.txt"),
+        logger: {
+          warn(obj: unknown, msg: string) {
+            warnLogs.push({ obj, msg });
+          },
+        } as NonNullable<ConstructorParameters<typeof PipelineSvc>[0]["logger"]>,
+        now: () => currentNow,
+      });
+
+      const svcPreview = await svcWithMissingCookies.previewLink(canonicalReddit.href);
+      expect(svcPreview.title).toBe("Reddit Post");
+      expect(svcCalls[0]).toContain("--impersonate");
+      expect(svcCalls[0]).not.toContain("--cookies");
+      expect(warnLogs).toHaveLength(1);
+      expect(warnLogs[0]?.obj).toEqual({ errorCode: "ENOENT" });
+    } finally {
+      await chmod(sourceCookies, 0o644).catch(() => undefined);
+    }
   });
 });

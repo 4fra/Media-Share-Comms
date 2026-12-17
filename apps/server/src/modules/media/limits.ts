@@ -439,6 +439,7 @@ export function sanitizePublicErrorMessage(err: unknown): string {
       if (
         stderrLower.includes("[reddit]") &&
         (stderrLower.includes("account authentication is required") ||
+          stderrLower.includes("unable to access the reddit api") ||
           stderrLower.includes("403") ||
           stderrLower.includes("blocked"))
       ) {
