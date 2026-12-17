@@ -1,6 +1,8 @@
 import {
   MAX_VIDEO_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
+  NUDGE_COOLDOWN_MS,
+  NUDGE_COOLDOWN_SEC,
   PREBUFFER_LEAD_MS,
   clientWsMessageSchema,
 } from "@media-share/shared";
@@ -12,6 +14,7 @@ import type {
   QueueEntry,
   ServerWsMessage,
   UserPublic,
+  VoteSkipState,
   WsServerMediaStatus,
 } from "@media-share/shared";
 import type { ServerEventBus } from "../../types.js";
@@ -22,8 +25,12 @@ import {
 } from "../rooms/permissions.js";
 import { toRoomMembers, toRoomSummary } from "../rooms/service.js";
 import type {
+  CancelClipActor,
+  CancelQueuedClipResult,
   ModerationActor,
+  NudgeRoomResult,
   SkipClipResult,
+  VoteSkipClipResult,
   WsHubCoordinator,
 } from "./coordinator.js";
 import type { WsQueueEntryRecord, WsRepository } from "./repository.js";
@@ -33,6 +40,10 @@ const WS_READY_STATE_OPEN = 1;
 const DEFAULT_AUTH_TIMEOUT_MS = 15_000;
 const MIN_DURATION_MS = MIN_VIDEO_DURATION_SEC * 1000;
 const MAX_DURATION_MS = MAX_VIDEO_DURATION_SEC * 1000;
+
+export function computeVoteSkipThreshold(activeNonAfkCount: number): number {
+  return Math.max(1, Math.ceil(Math.max(1, activeNonAfkCount) / 2));
+}
 
 export interface WsSocketLike {
   readonly readyState: number;
@@ -72,6 +83,7 @@ interface ClientConnection {
 interface ActiveRoomPlayback {
   queueEntryId: string;
   payload: PlaybackPayload;
+  voteSkipVoters: Set<string>;
   startTimer: ReturnType<typeof setTimeout> | null;
   endTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -146,6 +158,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly allConnections = new Set<ClientConnection>();
   private readonly userConnections = new Map<string, Set<ClientConnection>>();
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
+  private readonly userLastNudgeAtMs = new Map<string, number>();
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
   private readonly roomPlayback = new Map<string, ActiveRoomPlayback>();
   private readonly roomLocks = new Map<string, Promise<void>>();
@@ -310,6 +323,48 @@ export class WsHub implements WsHubCoordinator {
     return uniqueUsers.size;
   }
 
+  getRoomActiveNonAfkCount(roomId: string): number {
+    const conns = this.roomConnections.get(roomId);
+    if (!conns || conns.size === 0) {
+      return 0;
+    }
+    const uniqueActiveUsers = new Set<string>();
+    for (const conn of conns) {
+      if (conn.user && this.getUserPresence(conn.user.id) === "online") {
+        uniqueActiveUsers.add(conn.user.id);
+      }
+    }
+    return uniqueActiveUsers.size;
+  }
+
+  getActiveRoomsCount(): number {
+    let activeRooms = 0;
+    for (const roomId of this.roomConnections.keys()) {
+      if (this.getRoomOnlineCount(roomId) > 0) {
+        activeRooms += 1;
+      }
+    }
+    return activeRooms;
+  }
+
+  getOnlineUsersCount(): number {
+    return this.userConnections.size;
+  }
+
+  getRoomVoteSkipState(roomId: string): VoteSkipState | null {
+    const active = this.roomPlayback.get(roomId);
+    if (!active) {
+      return null;
+    }
+    return {
+      roomId,
+      queueEntryId: active.queueEntryId,
+      votes: active.voteSkipVoters.size,
+      required: computeVoteSkipThreshold(this.getRoomActiveNonAfkCount(roomId)),
+      voterUserIds: [...active.voteSkipVoters],
+    };
+  }
+
   getUserPresence(userId: string): PresenceStatus {
     const conns = this.userConnections.get(userId);
     if (!conns || conns.size === 0) {
@@ -419,6 +474,232 @@ export class WsHub implements WsHubCoordinator {
     });
   }
 
+  async cancelQueuedClip(
+    roomId: string,
+    actor: CancelClipActor,
+    queueEntryId: string,
+  ): Promise<CancelQueuedClipResult> {
+    return this.withRoomLock(roomId, async () => {
+      const room = await this.repo.findRoomById(roomId);
+      if (!room) {
+        return {
+          ok: false,
+          statusCode: 404,
+          code: "ROOM_NOT_FOUND",
+          message: "Room not found",
+        };
+      }
+
+      const banned = await this.repo.isUserBanned(room.id, actor.id);
+      if (banned) {
+        return {
+          ok: false,
+          statusCode: 403,
+          code: "ROOM_BANNED",
+          message: "You are banned from this room",
+        };
+      }
+
+      const entry = await this.repo.findQueueEntryById(roomId, queueEntryId);
+      if (!entry) {
+        return {
+          ok: false,
+          statusCode: 404,
+          code: "QUEUE_ENTRY_NOT_FOUND",
+          message: "Specified queue entry was not found in this room",
+        };
+      }
+
+      const canModerate = canModerateRoom(actor, room);
+      const isOwner = entry.submittedByUserId === actor.id;
+      if (!isOwner && !canModerate) {
+        return {
+          ok: false,
+          statusCode: 403,
+          code: "FORBIDDEN",
+          message: "You can only cancel your own queued clips",
+        };
+      }
+
+      if (entry.status === "playing") {
+        return {
+          ok: false,
+          statusCode: 409,
+          code: "ENTRY_ALREADY_PLAYING",
+          message: "Cannot cancel a clip that is already playing; use skip or vote-skip instead",
+        };
+      }
+
+      if (entry.status !== "queued") {
+        return {
+          ok: false,
+          statusCode: 404,
+          code: "QUEUE_ENTRY_NOT_FOUND",
+          message: "Queue entry is no longer waiting in the queue",
+        };
+      }
+
+      const cancelled = await this.repo.cancelQueuedEntry(
+        roomId,
+        queueEntryId,
+        new Date(this.now()),
+      );
+      if (!cancelled) {
+        return {
+          ok: false,
+          statusCode: 409,
+          code: "QUEUE_STATE_CONFLICT",
+          message: "Queue entry state changed before cancellation",
+        };
+      }
+
+      const queue = await this.loadQueueEntries(roomId);
+      this.broadcastToRoom(roomId, {
+        type: "queue:state",
+        roomId,
+        queue,
+        serverTimeMs: this.now(),
+      });
+
+      return { ok: true };
+    });
+  }
+
+  async voteSkipActiveClip(
+    roomId: string,
+    actor: ModerationActor,
+    queueEntryId?: string,
+  ): Promise<VoteSkipClipResult> {
+    return this.withRoomLock(roomId, async () => {
+      if (this.getUserPresence(actor.id) === "afk") {
+        return {
+          ok: false,
+          statusCode: 403,
+          code: "AFK_CANNOT_VOTE",
+          message: "Users in AFK mode cannot vote to skip",
+        };
+      }
+
+      const active = this.roomPlayback.get(roomId);
+      if (!active) {
+        return {
+          ok: false,
+          statusCode: 404,
+          code: "NO_ACTIVE_PLAYBACK",
+          message: "No clip is currently playing in this room",
+        };
+      }
+
+      if (queueEntryId && active.queueEntryId !== queueEntryId) {
+        return {
+          ok: false,
+          statusCode: 409,
+          code: "CLIP_CHANGED",
+          message: "Current clip has already changed",
+        };
+      }
+
+      const alreadyVoted = active.voteSkipVoters.has(actor.id);
+      if (!alreadyVoted) {
+        active.voteSkipVoters.add(actor.id);
+      }
+
+      const required = computeVoteSkipThreshold(
+        this.getRoomActiveNonAfkCount(roomId),
+      );
+      const votes = active.voteSkipVoters.size;
+      const nowMs = this.now();
+
+      this.broadcastToRoom(roomId, {
+        type: "playback:vote_skip_state",
+        roomId,
+        queueEntryId: active.queueEntryId,
+        votes,
+        required,
+        voterUserIds: [...active.voteSkipVoters],
+        serverTimeMs: nowMs,
+      });
+
+      if (votes >= required) {
+        this.clearRoomPlaybackTimers(active);
+        this.roomPlayback.delete(roomId);
+        await this.repo.markQueueEntrySkipped(
+          active.queueEntryId,
+          roomId,
+          new Date(nowMs),
+        );
+
+        this.broadcastToRoom(roomId, {
+          type: "playback:skip",
+          roomId,
+          queueEntryId: active.queueEntryId,
+          skippedBy: actor,
+          serverTimeMs: nowMs,
+        });
+
+        await this.startNextClipLocked(roomId);
+        return {
+          ok: true,
+          queueEntryId: active.queueEntryId,
+          votes,
+          required,
+          skipped: true,
+          alreadyVoted,
+        };
+      }
+
+      return {
+        ok: true,
+        queueEntryId: active.queueEntryId,
+        votes,
+        required,
+        skipped: false,
+        alreadyVoted,
+      };
+    });
+  }
+
+  nudgeRoom(roomId: string, actor: ModerationActor): NudgeRoomResult {
+    const nowMs = this.now();
+    const lastAt = this.userLastNudgeAtMs.get(actor.id);
+    if (lastAt !== undefined && nowMs - lastAt < NUDGE_COOLDOWN_MS) {
+      const remainingMs = NUDGE_COOLDOWN_MS - (nowMs - lastAt);
+      return {
+        ok: false,
+        retryAfterSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+        nextAllowedAtMs: lastAt + NUDGE_COOLDOWN_MS,
+      };
+    }
+
+    this.userLastNudgeAtMs.set(actor.id, nowMs);
+
+    const conns = this.roomConnections.get(roomId);
+    if (conns && conns.size > 0) {
+      const encoded = JSON.stringify({
+        type: "room:nudge",
+        roomId,
+        from: actor,
+        serverTimeMs: nowMs,
+      } satisfies ServerWsMessage);
+
+      for (const conn of conns) {
+        if (!conn.user || conn.user.id === actor.id) {
+          continue;
+        }
+        if (this.getUserPresence(conn.user.id) === "afk") {
+          continue;
+        }
+        this.sendRaw(conn, encoded);
+      }
+    }
+
+    return {
+      ok: true,
+      cooldownSec: NUDGE_COOLDOWN_SEC,
+      nextAllowedAtMs: nowMs + NUDGE_COOLDOWN_MS,
+    };
+  }
+
   async ejectUserFromRoom(
     roomId: string,
     userId: string,
@@ -500,6 +781,7 @@ export class WsHub implements WsHubCoordinator {
     this.allConnections.clear();
     this.userConnections.clear();
     this.userPresence.clear();
+    this.userLastNudgeAtMs.clear();
     this.roomConnections.clear();
     this.roomLocks.clear();
   }
@@ -557,6 +839,15 @@ export class WsHub implements WsHubCoordinator {
           message.targetUserId,
           message.reason,
         );
+        break;
+      case "queue:cancel":
+        await this.handleQueueCancel(conn, message.roomId, message.queueEntryId);
+        break;
+      case "playback:vote_skip":
+        await this.handleVoteSkip(conn, message.roomId, message.queueEntryId);
+        break;
+      case "room:nudge":
+        await this.handleRoomNudge(conn, message.roomId);
         break;
       case "sync:ping":
         this.send(conn, {
@@ -798,6 +1089,17 @@ export class WsHub implements WsHubCoordinator {
 
     this.detachFromRoom(conn);
 
+    if (!this.shuttingDown) {
+      const stillInRoom = [...(this.userConnections.get(user.id) ?? [])].some(
+        (other) => other.activeRoomId === roomId,
+      );
+      if (!stillInRoom) {
+        void this.reconcileVoteSkipForRoom(roomId, user.id).catch(() => {
+          // Ignore secondary cleanup errors
+        });
+      }
+    }
+
     this.broadcastPresenceUpdate(
       {
         userId: user.id,
@@ -820,6 +1122,15 @@ export class WsHub implements WsHubCoordinator {
     }
 
     this.userPresence.set(user.id, status);
+
+    if (conn.activeRoomId && !this.shuttingDown) {
+      void this.reconcileVoteSkipForRoom(
+        conn.activeRoomId,
+        status === "afk" ? user.id : undefined,
+      ).catch(() => {
+        // Ignore secondary cleanup errors
+      });
+    }
 
     this.broadcastPresenceUpdate({
       userId: user.id,
@@ -1022,6 +1333,162 @@ export class WsHub implements WsHubCoordinator {
     await this.ejectUserFromRoom(room.id, target.id, "banned", reason);
   }
 
+  private async handleQueueCancel(
+    conn: ClientConnection,
+    roomId: string,
+    queueEntryId: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+    const result = await this.cancelQueuedClip(roomId, actor, queueEntryId);
+    if (!result.ok) {
+      this.send(conn, {
+        type: "error",
+        code: result.code,
+        message: result.message,
+      });
+    }
+  }
+
+  private async handleVoteSkip(
+    conn: ClientConnection,
+    roomId: string,
+    queueEntryId?: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+    if (conn.activeRoomId !== roomId) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Join the room before voting to skip",
+      });
+      return;
+    }
+
+    const result = await this.voteSkipActiveClip(
+      roomId,
+      { id: actor.id, username: actor.username },
+      queueEntryId,
+    );
+    if (!result.ok) {
+      this.send(conn, {
+        type: "error",
+        code: result.code,
+        message: result.message,
+      });
+    }
+  }
+
+  private async handleRoomNudge(
+    conn: ClientConnection,
+    roomId: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+    if (conn.activeRoomId !== roomId) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Join the room before sending a nudge",
+      });
+      return;
+    }
+
+    const banned = await this.repo.isUserBanned(roomId, actor.id);
+    if (banned) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_BANNED",
+        message: "You are banned from this room",
+      });
+      return;
+    }
+
+    const result = this.nudgeRoom(roomId, {
+      id: actor.id,
+      username: actor.username,
+    });
+    if (!result.ok) {
+      this.send(conn, {
+        type: "error",
+        code: "NUDGE_COOLDOWN",
+        message: `Odczekaj ${result.retryAfterSec}s przed kolejnym szturchnięciem.`,
+      });
+    }
+  }
+
+  private async reconcileVoteSkipForRoom(
+    roomId: string,
+    inactiveUserId?: string,
+  ): Promise<void> {
+    await this.withRoomLock(roomId, async () => {
+      if (this.shuttingDown) {
+        return;
+      }
+      const active = this.roomPlayback.get(roomId);
+      if (!active || active.voteSkipVoters.size === 0) {
+        return;
+      }
+
+      if (inactiveUserId) {
+        active.voteSkipVoters.delete(inactiveUserId);
+      }
+
+      const required = computeVoteSkipThreshold(
+        this.getRoomActiveNonAfkCount(roomId),
+      );
+      const votes = active.voteSkipVoters.size;
+      const nowMs = this.now();
+
+      if (votes >= required && votes > 0) {
+        const lastVoterId = [...active.voteSkipVoters].pop();
+        const lastVoter = lastVoterId
+          ? await this.repo.findUserById(lastVoterId)
+          : null;
+        const actor: ModerationActor = {
+          id: lastVoter?.id ?? active.payload.sender.id,
+          username: lastVoter?.username ?? active.payload.sender.username,
+        };
+
+        this.clearRoomPlaybackTimers(active);
+        this.roomPlayback.delete(roomId);
+        await this.repo.markQueueEntrySkipped(
+          active.queueEntryId,
+          roomId,
+          new Date(nowMs),
+        );
+
+        this.broadcastToRoom(roomId, {
+          type: "playback:skip",
+          roomId,
+          queueEntryId: active.queueEntryId,
+          skippedBy: actor,
+          serverTimeMs: nowMs,
+        });
+
+        await this.startNextClipLocked(roomId);
+        return;
+      }
+
+      this.broadcastToRoom(roomId, {
+        type: "playback:vote_skip_state",
+        roomId,
+        queueEntryId: active.queueEntryId,
+        votes,
+        required,
+        voterUserIds: [...active.voteSkipVoters],
+        serverTimeMs: nowMs,
+      });
+    });
+  }
+
   private handleMediaStatus(event: WsServerMediaStatus): void {
     const recipients = new Set<ClientConnection>();
 
@@ -1147,6 +1614,7 @@ export class WsHub implements WsHubCoordinator {
     const activeState: ActiveRoomPlayback = {
       queueEntryId: nextRecord.id,
       payload,
+      voteSkipVoters: new Set<string>(),
       startTimer: null,
       endTimer: null,
     };
@@ -1245,6 +1713,7 @@ export class WsHub implements WsHubCoordinator {
       ),
       queue,
       nowPlaying: this.getRoomNowPlaying(room.id),
+      voteSkip: this.getRoomVoteSkipState(room.id),
       serverTimeMs: this.now(),
     };
   }
@@ -1322,6 +1791,13 @@ export class WsHub implements WsHubCoordinator {
         this.userConnections.delete(user.id);
         this.userPresence.delete(user.id);
         if (!this.shuttingDown) {
+          if (previousRoomId) {
+            void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
+              () => {
+                // Ignore secondary cleanup errors
+              },
+            );
+          }
           this.broadcastPresenceUpdate(
             {
               userId: user.id,
@@ -1338,6 +1814,11 @@ export class WsHub implements WsHubCoordinator {
           (other) => other.activeRoomId === previousRoomId,
         );
         if (!stillInPrevRoom) {
+          void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
+            () => {
+              // Ignore secondary cleanup errors
+            },
+          );
           const fallbackRoomId =
             [...userSet].find((other) => other.activeRoomId !== null)
               ?.activeRoomId ?? null;

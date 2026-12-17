@@ -12,6 +12,7 @@ import type {
   RoomSummary,
   ServerWsMessage,
   UserPublic,
+  VoteSkipState,
 } from "@media-share/shared";
 import { AuthScreen } from "./components/AuthScreen";
 import { MediaComposer } from "./components/MediaComposer";
@@ -29,6 +30,7 @@ import type { PresenceToastItem } from "./components/PresenceToastStack";
 import { QueueAndHistoryPanel } from "./components/QueueAndHistoryPanel";
 import { ReceiverControlBar } from "./components/ReceiverControlBar";
 import {
+  BellIcon,
   BuddyFishMascot,
   GearIcon,
   LockIcon,
@@ -39,18 +41,24 @@ import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
 import { retroSounds } from "./services/retroSounds";
 import {
+  applyDocumentTheme,
   clearAuthToken,
   loadAudioSettings,
   loadAuthToken,
   loadLastRoomId,
   loadPresenceStatus,
   loadServerUrl,
+  loadSfxVolume,
+  loadTheme,
   saveAudioSettings,
   saveAuthToken,
   saveLastRoomId,
   savePresenceStatus,
   saveServerUrl,
+  saveSfxVolume,
+  saveTheme,
 } from "./services/storage";
+import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
 import type { WsConnectionStatus } from "./services/wsClient";
 import {
@@ -80,20 +88,29 @@ function MainApp() {
   );
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
 
-  // --- Audio, Presence, Tray & Autostart ---
+  // --- Audio, SFX, Theme, Presence, Tray & Autostart ---
   const [volume, setVolume] = useState<number>(initialAudio.volume);
   const [muted, setMuted] = useState<boolean>(initialAudio.muted);
+  const [sfxVolume, setSfxVolume] = useState<number>(() => loadSfxVolume());
+  const [theme, setTheme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
 
   // --- Realtime & Room state ---
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("disconnected");
   const [clockRttMs, setClockRttMs] = useState<number>(0);
+  const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [activeRoom, setActiveRoom] = useState<RoomSummary | null>(null);
   const [members, setMembers] = useState<RoomMember[]>([]);
   const [queue, setQueue] = useState<QueueEntry[]>([]);
   const [nowPlaying, setNowPlaying] = useState<PlaybackPayload | null>(null);
+  const [voteSkip, setVoteSkip] = useState<VoteSkipState | null>(null);
+  const [voteSkipSubmitting, setVoteSkipSubmitting] = useState<boolean>(false);
+  const [cancellingEntryId, setCancellingEntryId] = useState<string | null>(null);
+  const [nudgeCooldownSec, setNudgeCooldownSec] = useState<number>(0);
+  const [nudgeBusy, setNudgeBusy] = useState<boolean>(false);
+  const [isNudgeShaking, setIsNudgeShaking] = useState<boolean>(false);
   const [history, setHistory] = useState<QueueEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -122,6 +139,7 @@ function MainApp() {
   const audioRef = useRef({ volume, muted });
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimerRef = useRef<number | null>(null);
+  const nudgeShakeTimerRef = useRef<number | null>(null);
   const activeOverlayEntryIdRef = useRef<string | null>(null);
   const overlayCommandChainRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -170,6 +188,9 @@ function MainApp() {
         if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
           activeOverlayEntryIdRef.current = null;
           setNowPlaying((prev) =>
+            prev?.queueEntryId === payload.queueEntryId ? null : prev,
+          );
+          setVoteSkip((prev) =>
             prev?.queueEntryId === payload.queueEntryId ? null : prev,
           );
           enqueueOverlayTask(async () => {
@@ -263,18 +284,50 @@ function MainApp() {
     }, 5200);
   }, []);
 
+  const triggerNudgeShake = useCallback(() => {
+    if (nudgeShakeTimerRef.current !== null) {
+      window.clearTimeout(nudgeShakeTimerRef.current);
+      nudgeShakeTimerRef.current = null;
+    }
+    setIsNudgeShaking(false);
+    window.requestAnimationFrame(() => {
+      setIsNudgeShaking(true);
+      nudgeShakeTimerRef.current = window.setTimeout(() => {
+        setIsNudgeShaking(false);
+        nudgeShakeTimerRef.current = null;
+      }, 650);
+    });
+  }, []);
+
   const applyAudio = useCallback((nextVolume: number, nextMuted: boolean) => {
     const clampedVol = Math.max(0, Math.min(1, nextVolume));
     setVolume(clampedVol);
     setMuted(nextMuted);
     audioRef.current = { volume: clampedVol, muted: nextMuted };
     saveAudioSettings({ volume: clampedVol, muted: nextMuted });
-    retroSounds.setAudioPreferences(clampedVol, nextMuted);
     void nativeBridge.setVolumeInTray(clampedVol, nextMuted);
     void nativeBridge.sendOverlayCommand({
       type: "set_audio",
       volume: clampedVol,
       muted: nextMuted,
+    });
+  }, []);
+
+  const applySfxVolume = useCallback((nextSfxVolume: number) => {
+    const clamped = Math.max(0, Math.min(1, nextSfxVolume));
+    setSfxVolume(clamped);
+    saveSfxVolume(clamped);
+    retroSounds.setSfxVolume(clamped);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const nextTheme: AeroTheme = prev === "vista" ? "dark" : "vista";
+      saveTheme(nextTheme);
+      applyDocumentTheme(nextTheme);
+      void nativeBridge.broadcastTheme(nextTheme);
+      retroSounds.playClick();
+      return nextTheme;
     });
   }, []);
 
@@ -319,9 +372,36 @@ function MainApp() {
     }
   }, []);
 
-  // --- Initial audio, tray & autostart sync on mount ---
+  // --- Initial SFX, theme, tray & autostart sync on mount ---
   useEffect(() => {
-    retroSounds.setAudioPreferences(audioRef.current.volume, audioRef.current.muted);
+    retroSounds.setSfxVolume(sfxVolume);
+  }, [sfxVolume]);
+
+  useEffect(() => {
+    applyDocumentTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (nudgeCooldownSec <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNudgeCooldownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [nudgeCooldownSec > 0]);
+
+  useEffect(() => {
+    return () => {
+      if (nudgeShakeTimerRef.current !== null) {
+        window.clearTimeout(nudgeShakeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     void nativeBridge.setVolumeInTray(audioRef.current.volume, audioRef.current.muted);
     void nativeBridge.setPresenceInTray(presenceRef.current);
 
@@ -472,6 +552,8 @@ function MainApp() {
       setMembers(joined.members);
       setQueue([]);
       setNowPlaying(null);
+      setVoteSkip(null);
+      setNudgeCooldownSec(0);
       setHistory([]);
       saveLastRoomId(joined.room.id);
 
@@ -534,6 +616,7 @@ function MainApp() {
           setMembers(msg.members);
           setQueue(msg.queue);
           setNowPlaying(msg.nowPlaying);
+          setVoteSkip(msg.voteSkip ?? null);
           saveLastRoomId(msg.room.id);
           setRooms((prev) => {
             const exists = prev.some((r) => r.id === msg.room.id);
@@ -587,6 +670,7 @@ function MainApp() {
         case "playback:prepare": {
           if (msg.roomId === activeRoomIdRef.current) {
             setNowPlaying(msg);
+            setVoteSkip(null);
             if (presenceRef.current === "online") {
               retroSounds.playNewClipPop();
             }
@@ -605,6 +689,7 @@ function MainApp() {
 
         case "playback:skip": {
           if (msg.roomId === activeRoomIdRef.current) {
+            setVoteSkip(null);
             setNowPlaying((prev) => {
               if (!prev || prev.queueEntryId === msg.queueEntryId) {
                 stopOverlayNow();
@@ -620,9 +705,35 @@ function MainApp() {
         case "playback:clear": {
           if (msg.roomId === activeRoomIdRef.current) {
             setNowPlaying(null);
+            setVoteSkip(null);
             setQueue([]);
             stopOverlayNow();
             void fetchRoomHistory(msg.roomId);
+          }
+          break;
+        }
+
+        case "playback:vote_skip_state": {
+          if (msg.roomId === activeRoomIdRef.current) {
+            setVoteSkip({
+              roomId: msg.roomId,
+              queueEntryId: msg.queueEntryId,
+              votes: msg.votes,
+              required: msg.required,
+              voterUserIds: msg.voterUserIds,
+            });
+          }
+          break;
+        }
+
+        case "room:nudge": {
+          if (
+            msg.roomId === activeRoomIdRef.current &&
+            presenceRef.current !== "afk"
+          ) {
+            triggerNudgeShake();
+            retroSounds.playNudge();
+            pushPresenceToast(msg.from.username, "szturchnął(a) pokój!");
           }
           break;
         }
@@ -694,6 +805,7 @@ function MainApp() {
       onMessage: handleWsMessage,
       onClockSync: (offsetMs, rttMs) => {
         clockOffsetRef.current = offsetMs;
+        setClockOffsetMs(offsetMs);
         setClockRttMs(rttMs);
       },
     });
@@ -720,6 +832,7 @@ function MainApp() {
     pushPresenceToast,
     refreshRoomsList,
     stopOverlayNow,
+    triggerNudgeShake,
   ]);
 
   // --- Handlers ---
@@ -753,6 +866,9 @@ function MainApp() {
     setMembers([]);
     setQueue([]);
     setNowPlaying(null);
+    setVoteSkip(null);
+    setNudgeCooldownSec(0);
+    setClockOffsetMs(0);
     setHistory([]);
     setActiveJobs([]);
     setBannerError(null);
@@ -929,6 +1045,120 @@ function MainApp() {
     }
   }
 
+  async function handleCancelQueueEntry(queueEntryId: string) {
+    if (!activeRoom || !token) {
+      return;
+    }
+    setCancellingEntryId(queueEntryId);
+    setBannerError(null);
+    try {
+      await apiClient.cancelQueueEntry(
+        serverBaseUrl,
+        token,
+        activeRoom.id,
+        queueEntryId,
+      );
+      setQueue((prev) => prev.filter((item) => item.id !== queueEntryId));
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się anulować klipu w kolejce.",
+      );
+    } finally {
+      setCancellingEntryId(null);
+    }
+  }
+
+  async function handleVoteSkip() {
+    if (!activeRoom || !token || !user || !nowPlaying) {
+      return;
+    }
+    setVoteSkipSubmitting(true);
+    setBannerError(null);
+    try {
+      const result = await apiClient.voteSkip(
+        serverBaseUrl,
+        token,
+        activeRoom.id,
+        { queueEntryId: nowPlaying.queueEntryId },
+      );
+      if (result.skipped) {
+        setVoteSkip(null);
+      } else {
+        setVoteSkip((prev) => {
+          const baseVoters =
+            prev && prev.queueEntryId === result.queueEntryId
+              ? prev.voterUserIds
+              : [];
+          const nextVoters = baseVoters.includes(user.id)
+            ? baseVoters
+            : [...baseVoters, user.id];
+          return {
+            roomId: result.roomId,
+            queueEntryId: result.queueEntryId,
+            votes: result.votes,
+            required: result.required,
+            voterUserIds: nextVoters,
+          };
+        });
+      }
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się oddać głosu na pominięcie.",
+      );
+    } finally {
+      setVoteSkipSubmitting(false);
+    }
+  }
+
+  async function handleSendNudge() {
+    if (!activeRoom || !token || nudgeCooldownSec > 0 || nudgeBusy) {
+      return;
+    }
+    setNudgeBusy(true);
+    setBannerError(null);
+    try {
+      const result = await apiClient.nudgeRoom(
+        serverBaseUrl,
+        token,
+        activeRoom.id,
+      );
+      retroSounds.playClick();
+      setNudgeCooldownSec(Math.max(1, result.cooldownSec));
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      if (err instanceof ApiClientError && err.status === 429) {
+        const retryDetails = err.details;
+        const detailsRetry =
+          typeof retryDetails === "object" &&
+          retryDetails !== null &&
+          "retryAfterSec" in retryDetails &&
+          typeof retryDetails.retryAfterSec === "number" &&
+          Number.isFinite(retryDetails.retryAfterSec)
+            ? retryDetails.retryAfterSec
+            : undefined;
+        const retryAfter = err.retryAfterSec ?? detailsRetry;
+        if (retryAfter !== undefined) {
+          setNudgeCooldownSec(Math.max(1, Math.ceil(retryAfter)));
+        }
+        setBannerError(err.message);
+      } else {
+        setBannerError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Nie udało się wysłać szturchnięcia.",
+        );
+      }
+    } finally {
+      setNudgeBusy(false);
+    }
+  }
+
   // --- Auth screen ---
   if (!user || !token) {
     return (
@@ -945,9 +1175,13 @@ function MainApp() {
   const isRoomOwner = activeRoom !== null && activeRoom.ownerId === user.id;
   const canModerate = isAdmin || isRoomOwner;
   const userQueueSlots = countUserActiveSlots(queue, user.id);
+  const activeNonAfkCount = members.filter((m) => m.status === "online").length;
 
   return (
-    <main className="lobby-shell" data-window="main">
+    <main
+      className={`lobby-shell${isNudgeShaking ? " nudge-shake" : ""}`}
+      data-window="main"
+    >
       <header className="lobby-header">
         <div className="lobby-header-left">
           <BuddyFishMascot size={32} />
@@ -970,6 +1204,25 @@ function MainApp() {
         </div>
 
         <div className="lobby-header-actions">
+          <button
+            type="button"
+            className="aero-btn aero-btn-sm aero-btn-amber"
+            disabled={!activeRoom || nudgeCooldownSec > 0 || nudgeBusy}
+            title={
+              nudgeCooldownSec > 0
+                ? `Cooldown szturchnięcia: ${nudgeCooldownSec}s`
+                : "Szturchnij wszystkich w pokoju (cooldown 30s, wyciszone u AFK)"
+            }
+            onClick={() => void handleSendNudge()}
+          >
+            <BellIcon size={14} />
+            <span>
+              {nudgeCooldownSec > 0
+                ? `Szturchnij (${nudgeCooldownSec}s)`
+                : "Szturchnij"}
+            </span>
+          </button>
+
           {canModerate && activeRoom && (
             <button
               type="button"
@@ -1047,20 +1300,35 @@ function MainApp() {
           />
 
           <QueueAndHistoryPanel
+            currentUserId={user.id}
+            isAdmin={isAdmin}
+            canModerate={canModerate}
+            activeRoom={activeRoom}
+            activeNonAfkCount={activeNonAfkCount}
+            serverBaseUrl={serverBaseUrl}
+            token={token}
             queue={queue}
             nowPlaying={nowPlaying}
+            voteSkip={voteSkip}
+            voteSkipSubmitting={voteSkipSubmitting}
+            cancellingEntryId={cancellingEntryId}
             history={history}
             historyLoading={historyLoading}
             historyError={historyError}
             userQueueSlots={userQueueSlots}
-            canModerate={canModerate}
             replayingId={replayingId}
+            wsStatus={wsStatus}
+            clockRttMs={clockRttMs}
+            clockOffsetMs={clockOffsetMs}
+            isTauri={isTauri}
             onRefreshHistory={() => {
               if (activeRoom) {
                 void fetchRoomHistory(activeRoom.id);
               }
             }}
             onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
+            onCancelQueueEntry={(entryId) => void handleCancelQueueEntry(entryId)}
+            onVoteSkip={() => void handleVoteSkip()}
             onModSkip={(entryId) => void handleModSkip(entryId)}
             onModClearQueue={() => void handleModClearQueue()}
           />
@@ -1070,11 +1338,14 @@ function MainApp() {
       <ReceiverControlBar
         volume={volume}
         muted={muted}
+        sfxVolume={sfxVolume}
+        theme={theme}
         presence={presence}
         autostartEnabled={autostartEnabled}
         isTauri={isTauri}
         wsStatus={wsStatus}
         clockRttMs={clockRttMs}
+        clockOffsetMs={clockOffsetMs}
         checkingUpdate={checkingUpdate}
         updateFeedback={updateFeedback}
         onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001 ? true : false)}
@@ -1082,6 +1353,8 @@ function MainApp() {
           retroSounds.playClick();
           applyAudio(volume, !muted);
         }}
+        onSfxVolumeChange={applySfxVolume}
+        onToggleTheme={handleToggleTheme}
         onTogglePresence={() => {
           retroSounds.playClick();
           applyPresence(presence === "online" ? "afk" : "online");
@@ -1162,12 +1435,18 @@ export function App() {
   const mode = detectWindowMode();
 
   useEffect(() => {
+    applyDocumentTheme(loadTheme());
+    const unsubscribeTheme = nativeBridge.onThemeChange((nextTheme) => {
+      applyDocumentTheme(nextTheme);
+    });
+
     if (mode === "overlay") {
       document.body.classList.add("overlay-mode");
     } else {
       document.body.classList.remove("overlay-mode");
     }
     return () => {
+      unsubscribeTheme();
       document.body.classList.remove("overlay-mode");
     };
   }, [mode]);

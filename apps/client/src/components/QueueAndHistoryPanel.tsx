@@ -1,29 +1,51 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MAX_QUEUE_PER_USER } from "@media-share/shared";
-import type { PlaybackPayload, QueueEntry } from "@media-share/shared";
+import type {
+  PlaybackPayload,
+  QueueEntry,
+  RoomSummary,
+  VoteSkipState,
+} from "@media-share/shared";
 import { retroSounds } from "../services/retroSounds";
+import type { WsConnectionStatus } from "../services/wsClient";
 import {
   formatDurationSec,
   isMediaExpired,
 } from "../utils/mediaLimits";
+import { AdminDiagnosticsPanel } from "./AdminDiagnosticsPanel";
 import { BuddyFishMascot, FilmIcon, ImageIcon } from "./RetroIcons";
 
 interface QueueAndHistoryPanelProps {
+  currentUserId: string;
+  isAdmin: boolean;
+  canModerate: boolean;
+  activeRoom: RoomSummary | null;
+  activeNonAfkCount: number;
+  serverBaseUrl: string;
+  token: string;
   queue: readonly QueueEntry[];
   nowPlaying: PlaybackPayload | null;
+  voteSkip: VoteSkipState | null;
+  voteSkipSubmitting: boolean;
+  cancellingEntryId: string | null;
   history: readonly QueueEntry[];
   historyLoading: boolean;
   historyError: string | null;
   userQueueSlots: number;
-  canModerate: boolean;
   replayingId: string | null;
+  wsStatus: WsConnectionStatus;
+  clockRttMs: number;
+  clockOffsetMs: number;
+  isTauri: boolean;
   onRefreshHistory: () => void;
   onReplayHistoryItem: (entry: QueueEntry) => void;
+  onCancelQueueEntry: (queueEntryId: string) => void;
+  onVoteSkip: () => void;
   onModSkip: (queueEntryId?: string) => void;
   onModClearQueue: () => void;
 }
 
-type BottomTab = "queue" | "history";
+type BottomTab = "queue" | "history" | "admin";
 
 function formatShortTime(iso: string): string {
   const date = new Date(iso);
@@ -37,33 +59,68 @@ function formatShortTime(iso: string): string {
 }
 
 export function QueueAndHistoryPanel({
+  currentUserId,
+  isAdmin,
+  canModerate,
+  activeRoom,
+  activeNonAfkCount,
+  serverBaseUrl,
+  token,
   queue,
   nowPlaying,
+  voteSkip,
+  voteSkipSubmitting,
+  cancellingEntryId,
   history,
   historyLoading,
   historyError,
   userQueueSlots,
-  canModerate,
   replayingId,
+  wsStatus,
+  clockRttMs,
+  clockOffsetMs,
+  isTauri,
   onRefreshHistory,
   onReplayHistoryItem,
+  onCancelQueueEntry,
+  onVoteSkip,
   onModSkip,
   onModClearQueue,
 }: QueueAndHistoryPanelProps) {
   const [tab, setTab] = useState<BottomTab>("queue");
 
+  useEffect(() => {
+    if (tab === "admin" && !canModerate) {
+      setTab("queue");
+    }
+  }, [canModerate, tab]);
+
+  const effectiveTab: BottomTab = tab === "admin" && !canModerate ? "queue" : tab;
   const queuedEntries = queue.filter((item) => item.status === "queued");
   const slotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
 
+  const activeVoteMatchesClip =
+    nowPlaying !== null &&
+    voteSkip !== null &&
+    voteSkip.queueEntryId === nowPlaying.queueEntryId;
+
+  const voteSkipCount = activeVoteMatchesClip ? voteSkip.votes : 0;
+  const voteSkipRequired = activeVoteMatchesClip
+    ? voteSkip.required
+    : Math.max(1, Math.ceil(Math.max(1, activeNonAfkCount) / 2));
+  const hasVotedSkip = activeVoteMatchesClip
+    ? voteSkip.voterUserIds.includes(currentUserId)
+    : false;
+
   return (
-    <section className="aero-panel queue-panel" aria-label="Kolejka i historia pokoju">
+    <section className="aero-panel queue-panel" aria-label="Kolejka, historia i diagnostyka">
       <div className="queue-toolbar">
-        <div className="aero-tabs" style={{ maxWidth: 320 }} role="tablist">
+        <div className="aero-tabs" style={{ maxWidth: canModerate ? 460 : 320 }} role="tablist">
           <button
             type="button"
             role="tab"
-            aria-selected={tab === "queue"}
-            className={`aero-tab ${tab === "queue" ? "active" : ""}`}
+            aria-selected={effectiveTab === "queue"}
+            className={`aero-tab ${effectiveTab === "queue" ? "active" : ""}`}
             onClick={() => {
               retroSounds.playClick();
               setTab("queue");
@@ -74,8 +131,8 @@ export function QueueAndHistoryPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={tab === "history"}
-            className={`aero-tab ${tab === "history" ? "active" : ""}`}
+            aria-selected={effectiveTab === "history"}
+            className={`aero-tab ${effectiveTab === "history" ? "active" : ""}`}
             onClick={() => {
               retroSounds.playClick();
               setTab("history");
@@ -84,6 +141,20 @@ export function QueueAndHistoryPanel({
           >
             Historia pokoju
           </button>
+          {canModerate && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "admin"}
+              className={`aero-tab ${effectiveTab === "admin" ? "active" : ""}`}
+              onClick={() => {
+                retroSounds.playClick();
+                setTab("admin");
+              }}
+            >
+              Admin / Diagnostyka
+            </button>
+          )}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -105,7 +176,7 @@ export function QueueAndHistoryPanel({
             })}
           </div>
 
-          {tab === "queue" && canModerate && (
+          {effectiveTab === "queue" && canModerate && (
             <>
               <button
                 type="button"
@@ -132,7 +203,7 @@ export function QueueAndHistoryPanel({
             </>
           )}
 
-          {tab === "history" && (
+          {effectiveTab === "history" && (
             <button
               type="button"
               className="aero-btn aero-btn-sm"
@@ -148,7 +219,7 @@ export function QueueAndHistoryPanel({
         </div>
       </div>
 
-      {tab === "queue" ? (
+      {effectiveTab === "queue" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {nowPlaying && (
             <div className="now-playing-card">
@@ -160,7 +231,7 @@ export function QueueAndHistoryPanel({
                 )}
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span className="aero-pill" style={{ background: "#dcfce7", color: "#15803d", borderColor: "#4ade80" }}>
+                    <span className="aero-pill now-playing-badge">
                       TERAZ GRA
                     </span>
                     <span className="queue-title">{nowPlaying.title}</span>
@@ -172,18 +243,35 @@ export function QueueAndHistoryPanel({
                 </div>
               </div>
 
-              {canModerate && (
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <button
                   type="button"
-                  className="aero-btn aero-btn-xs aero-btn-amber"
+                  className={`aero-btn aero-btn-xs ${hasVotedSkip ? "" : "aero-btn-primary"}`}
+                  disabled={hasVotedSkip || voteSkipSubmitting}
+                  title="Zagłosuj za pominięciem aktualnego klipu (większość aktywnych uczestników)"
                   onClick={() => {
                     retroSounds.playClick();
-                    onModSkip(nowPlaying.queueEntryId);
+                    onVoteSkip();
                   }}
                 >
-                  Pomiń ten klip
+                  {hasVotedSkip
+                    ? `Zagłosowano (${voteSkipCount}/${voteSkipRequired})`
+                    : `Głosuj pomiń (${voteSkipCount}/${voteSkipRequired})`}
                 </button>
-              )}
+
+                {canModerate && (
+                  <button
+                    type="button"
+                    className="aero-btn aero-btn-xs aero-btn-amber"
+                    onClick={() => {
+                      retroSounds.playClick();
+                      onModSkip(nowPlaying.queueEntryId);
+                    }}
+                  >
+                    Pomiń (Mod)
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -192,48 +280,63 @@ export function QueueAndHistoryPanel({
               <BuddyFishMascot size={46} />
               <strong>Kolejka jest pusta!</strong>
               <span className="queue-sub">
-                Wrzuć plik lokalny albo wklej link powyżej, aby odtworzyć go wszystkim w pokoju.
+                Wrzuć plik lokalny, użyj Ctrl+V albo wklej link powyżej, aby odtworzyć go wszystkim w pokoju.
               </span>
             </div>
           ) : (
             <ul className="queue-list">
-              {queuedEntries.map((entry, idx) => (
-                <li key={entry.id} className="queue-row">
-                  <div className="queue-row-main">
-                    <span className="queue-pos-badge">#{idx + 1}</span>
-                    {entry.media.kind === "video" ? (
-                      <FilmIcon size={16} />
-                    ) : (
-                      <ImageIcon size={16} />
-                    )}
-                    <div style={{ minWidth: 0 }}>
-                      <div className="queue-title">{entry.media.title}</div>
-                      <div className="queue-sub">
-                        od: <strong>{entry.media.sender.username}</strong> ·{" "}
-                        {formatDurationSec(entry.media.durationMs / 1000)} ·{" "}
-                        {entry.media.kind.toUpperCase()}
+              {queuedEntries.map((entry, idx) => {
+                const isOwnEntry = entry.media.sender.id === currentUserId;
+                const canRemove = isOwnEntry || canModerate;
+                const busyCancelling = cancellingEntryId === entry.id;
+
+                return (
+                  <li key={entry.id} className="queue-row">
+                    <div className="queue-row-main">
+                      <span className="queue-pos-badge">#{idx + 1}</span>
+                      {entry.media.kind === "video" ? (
+                        <FilmIcon size={16} />
+                      ) : (
+                        <ImageIcon size={16} />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div className="queue-title">{entry.media.title}</div>
+                        <div className="queue-sub">
+                          od: <strong>{entry.media.sender.username}</strong> ·{" "}
+                          {formatDurationSec(entry.media.durationMs / 1000)} ·{" "}
+                          {entry.media.kind.toUpperCase()}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  {canModerate && (
-                    <button
-                      type="button"
-                      className="aero-btn aero-btn-xs"
-                      onClick={() => {
-                        retroSounds.playClick();
-                        onModSkip(entry.id);
-                      }}
-                    >
-                      Usuń
-                    </button>
-                  )}
-                </li>
-              ))}
+                    {canRemove && (
+                      <button
+                        type="button"
+                        className="aero-btn aero-btn-xs"
+                        disabled={busyCancelling}
+                        onClick={() => {
+                          retroSounds.playClick();
+                          if (isOwnEntry) {
+                            onCancelQueueEntry(entry.id);
+                          } else {
+                            onModSkip(entry.id);
+                          }
+                        }}
+                      >
+                        {busyCancelling
+                          ? "Anulowanie..."
+                          : isOwnEntry
+                            ? "Anuluj"
+                            : "Usuń"}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
-      ) : (
+      ) : effectiveTab === "history" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {historyError && (
             <div className="aero-alert aero-alert-error">{historyError}</div>
@@ -303,6 +406,18 @@ export function QueueAndHistoryPanel({
             </ul>
           )}
         </div>
+      ) : (
+        <AdminDiagnosticsPanel
+          serverBaseUrl={serverBaseUrl}
+          token={token}
+          activeRoom={activeRoom}
+          isAdmin={isAdmin}
+          canModerate={canModerate}
+          wsStatus={wsStatus}
+          clockRttMs={clockRttMs}
+          clockOffsetMs={clockOffsetMs}
+          isTauri={isTauri}
+        />
       )}
     </section>
   );

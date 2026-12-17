@@ -137,3 +137,74 @@ export const moderationActionResponseSchema = z.object({
 export type ModerationActionResponse = z.infer<
   typeof moderationActionResponseSchema
 >;
+
+export const roomBanEntrySchema = z.object({
+  roomId: uuidSchema,
+  userId: uuidSchema,
+  username: usernameSchema,
+  bannedByUserId: uuidSchema.nullable(),
+  bannedByUsername: usernameSchema.nullable(),
+  reason: z.string().nullable(),
+  createdAt: isoDateStringSchema,
+});
+export type RoomBanEntry = z.infer<typeof roomBanEntrySchema>;
+
+export const listRoomBansResponseSchema = z.object({
+  roomId: uuidSchema,
+  bans: z.array(roomBanEntrySchema),
+});
+export type ListRoomBansResponse = z.infer<typeof listRoomBansResponseSchema>;
+
+export const roomBanUserParamsSchema = z.object({
+  roomId: uuidSchema,
+  userId: uuidSchema,
+});
+export type RoomBanUserParams = z.infer<typeof roomBanUserParamsSchema>;
+
+export const roomQueueEntryParamsSchema = z.object({
+  roomId: uuidSchema,
+  entryId: uuidSchema,
+});
+export type RoomQueueEntryParams = z.infer<typeof roomQueueEntryParamsSchema>;
+
+export const cancelQueueEntryResponseSchema = z.object({
+  ok: z.literal(true),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+});
+export type CancelQueueEntryResponse = z.infer<
+  typeof cancelQueueEntryResponseSchema
+>;
+
+export const voteSkipRequestSchema = z.object({
+  queueEntryId: uuidSchema.optional(),
+});
+export type VoteSkipRequest = z.infer<typeof voteSkipRequestSchema>;
+
+export const voteSkipStateSchema = z.object({
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+  votes: z.number().int().min(0),
+  required: z.number().int().min(1),
+  voterUserIds: z.array(uuidSchema),
+});
+export type VoteSkipState = z.infer<typeof voteSkipStateSchema>;
+
+export const voteSkipResponseSchema = z.object({
+  ok: z.literal(true),
+  roomId: uuidSchema,
+  queueEntryId: uuidSchema,
+  votes: z.number().int().min(0),
+  required: z.number().int().min(1),
+  skipped: z.boolean(),
+  alreadyVoted: z.boolean(),
+});
+export type VoteSkipResponse = z.infer<typeof voteSkipResponseSchema>;
+
+export const roomNudgeResponseSchema = z.object({
+  ok: z.literal(true),
+  roomId: uuidSchema,
+  cooldownSec: z.number().int().positive(),
+  nextAllowedAtMs: z.number().int().nonnegative(),
+});
+export type RoomNudgeResponse = z.infer<typeof roomNudgeResponseSchema>;

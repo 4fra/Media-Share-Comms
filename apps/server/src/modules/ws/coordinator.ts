@@ -1,4 +1,4 @@
-import type { PresenceStatus } from "@media-share/shared";
+import type { PresenceStatus, UserRole } from "@media-share/shared";
 import type { ServerModuleContext } from "../../types.js";
 
 export interface ModerationActor {
@@ -6,18 +6,45 @@ export interface ModerationActor {
   username: string;
 }
 
+export interface CancelClipActor extends ModerationActor {
+  role: UserRole;
+}
+
 export interface SkipClipResult {
   skipped: boolean;
   found: boolean;
 }
 
+export type CancelQueuedClipResult =
+  | { ok: true }
+  | { ok: false; statusCode: number; code: string; message: string };
+
+export type VoteSkipClipResult =
+  | {
+      ok: true;
+      queueEntryId: string;
+      votes: number;
+      required: number;
+      skipped: boolean;
+      alreadyVoted: boolean;
+    }
+  | { ok: false; statusCode: number; code: string; message: string };
+
+export type NudgeRoomResult =
+  | { ok: true; cooldownSec: number; nextAllowedAtMs: number }
+  | { ok: false; retryAfterSec: number; nextAllowedAtMs: number };
+
 /**
  * Live coordination interface exported by `src/modules/ws` and consumed by
- * `src/modules/rooms` so REST routes can query live presence/online counts
- * and trigger real-time skip, clear-queue, kick, and ban broadcasts/ejections.
+ * `src/modules/rooms` and `src/modules/admin` so REST routes can query live
+ * presence/online/active-room counts and trigger real-time skip, clear-queue,
+ * queue cancellation, vote-skip, nudge, kick, and ban broadcasts/ejections.
  */
 export interface WsHubCoordinator {
   getRoomOnlineCount(roomId: string): number;
+  getRoomActiveNonAfkCount(roomId: string): number;
+  getActiveRoomsCount(): number;
+  getOnlineUsersCount(): number;
   getUserPresence(userId: string): PresenceStatus;
   skipClip(
     roomId: string,
@@ -25,6 +52,17 @@ export interface WsHubCoordinator {
     queueEntryId?: string,
   ): Promise<SkipClipResult>;
   clearRoomQueue(roomId: string, actor: ModerationActor): Promise<void>;
+  cancelQueuedClip(
+    roomId: string,
+    actor: CancelClipActor,
+    queueEntryId: string,
+  ): Promise<CancelQueuedClipResult>;
+  voteSkipActiveClip(
+    roomId: string,
+    actor: ModerationActor,
+    queueEntryId?: string,
+  ): Promise<VoteSkipClipResult>;
+  nudgeRoom(roomId: string, actor: ModerationActor): NudgeRoomResult;
   ejectUserFromRoom(
     roomId: string,
     userId: string,

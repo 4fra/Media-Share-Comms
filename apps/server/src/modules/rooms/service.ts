@@ -1,19 +1,25 @@
 import type {
   BanUserRequest,
+  CancelQueueEntryResponse,
   CreateRoomRequest,
   CreateRoomResponse,
   JoinRoomRequest,
   JoinRoomResponse,
   KickUserRequest,
+  ListRoomBansResponse,
   ListRoomsResponse,
   ModerationActionResponse,
   PresenceStatus,
+  RoomBanEntry,
   RoomMember,
+  RoomNudgeResponse,
   RoomSummary,
   SkipClipRequest,
   UpdateRoomSettingsRequest,
   UpdateRoomSettingsResponse,
   UserPublic,
+  VoteSkipRequest,
+  VoteSkipResponse,
 } from "@media-share/shared";
 import {
   hashPassword,
@@ -45,12 +51,19 @@ const PRESENCE_SORT_ORDER: Record<PresenceStatus, number> = {
 export class RoomsServiceError extends Error {
   readonly statusCode: number;
   readonly code: string;
+  readonly retryAfterSec?: number;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    retryAfterSec?: number,
+  ) {
     super(message);
     this.name = "RoomsServiceError";
     this.statusCode = statusCode;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -95,6 +108,29 @@ export interface RoomsService {
     roomId: string,
     input: BanUserRequest,
   ): Promise<ModerationActionResponse>;
+  listRoomBans(
+    actor: UserPublic,
+    roomId: string,
+  ): Promise<ListRoomBansResponse>;
+  unbanUser(
+    actor: UserPublic,
+    roomId: string,
+    targetUserId: string,
+  ): Promise<ModerationActionResponse>;
+  cancelQueueEntry(
+    actor: UserPublic,
+    roomId: string,
+    entryId: string,
+  ): Promise<CancelQueueEntryResponse>;
+  voteSkip(
+    actor: UserPublic,
+    roomId: string,
+    input: VoteSkipRequest,
+  ): Promise<VoteSkipResponse>;
+  nudgeRoom(
+    actor: UserPublic,
+    roomId: string,
+  ): Promise<RoomNudgeResponse>;
 }
 
 export function toRoomSummary(
@@ -468,6 +504,254 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
       }
 
       return { ok: true, roomId: room.id };
+    },
+
+    async listRoomBans(
+      actor: UserPublic,
+      roomId: string,
+    ): Promise<ListRoomBansResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can inspect room bans",
+        );
+      }
+
+      const rows = await repo.listRoomBans(room.id);
+      return {
+        roomId: room.id,
+        bans: rows.map(
+          (row): RoomBanEntry => ({
+            roomId: row.roomId,
+            userId: row.userId,
+            username: row.username,
+            bannedByUserId: row.bannedByUserId,
+            bannedByUsername: row.bannedByUsername,
+            reason: row.reason,
+            createdAt: row.createdAt.toISOString(),
+          }),
+        ),
+      };
+    },
+
+    async unbanUser(
+      actor: UserPublic,
+      roomId: string,
+      targetUserId: string,
+    ): Promise<ModerationActionResponse> {
+      const room = await requireRoom(roomId);
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Only the room owner or a server administrator can unban users",
+        );
+      }
+
+      const removed = await repo.unbanUserFromRoom(room.id, targetUserId);
+      if (!removed) {
+        throw new RoomsServiceError(
+          404,
+          "BAN_NOT_FOUND",
+          "Specified user is not banned from this room",
+        );
+      }
+
+      return { ok: true, roomId: room.id };
+    },
+
+    async cancelQueueEntry(
+      actor: UserPublic,
+      roomId: string,
+      entryId: string,
+    ): Promise<CancelQueueEntryResponse> {
+      const coordinator = getCoordinator();
+      if (coordinator) {
+        const result = await coordinator.cancelQueuedClip(
+          roomId,
+          { id: actor.id, username: actor.username, role: actor.role },
+          entryId,
+        );
+        if (!result.ok) {
+          throw new RoomsServiceError(
+            result.statusCode,
+            result.code,
+            result.message,
+          );
+        }
+        return { ok: true, roomId, queueEntryId: entryId };
+      }
+
+      const room = await requireRoom(roomId);
+      if (await repo.isUserBanned(room.id, actor.id)) {
+        throw new RoomsServiceError(
+          403,
+          "ROOM_BANNED",
+          "You are banned from this room",
+        );
+      }
+
+      const entry = await repo.findQueueEntryById(room.id, entryId);
+      if (!entry) {
+        throw new RoomsServiceError(
+          404,
+          "QUEUE_ENTRY_NOT_FOUND",
+          "Specified queue entry was not found in this room",
+        );
+      }
+
+      if (entry.submittedByUserId !== actor.id && !canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "You can only cancel your own queued clips",
+        );
+      }
+
+      if (entry.status === "playing") {
+        throw new RoomsServiceError(
+          409,
+          "ENTRY_ALREADY_PLAYING",
+          "Cannot cancel a clip that is already playing; use skip or vote-skip instead",
+        );
+      }
+
+      if (entry.status !== "queued") {
+        throw new RoomsServiceError(
+          404,
+          "QUEUE_ENTRY_NOT_FOUND",
+          "Queue entry is no longer waiting in the queue",
+        );
+      }
+
+      const cancelled = await repo.cancelQueuedEntry(
+        room.id,
+        entryId,
+        new Date(getNowMs()),
+      );
+      if (!cancelled) {
+        throw new RoomsServiceError(
+          409,
+          "QUEUE_STATE_CONFLICT",
+          "Queue entry state changed before cancellation",
+        );
+      }
+
+      return { ok: true, roomId: room.id, queueEntryId: entryId };
+    },
+
+    async voteSkip(
+      actor: UserPublic,
+      roomId: string,
+      input: VoteSkipRequest,
+    ): Promise<VoteSkipResponse> {
+      const room = await requireRoom(roomId);
+
+      if (await repo.isUserBanned(room.id, actor.id)) {
+        throw new RoomsServiceError(
+          403,
+          "ROOM_BANNED",
+          "You are banned from this room",
+        );
+      }
+
+      if (
+        !canModerateRoom(actor, room) &&
+        !(await repo.isRoomMember(room.id, actor.id))
+      ) {
+        throw new RoomsServiceError(
+          403,
+          "NOT_ROOM_MEMBER",
+          "Join the room first to vote-skip clips",
+        );
+      }
+
+      const coordinator = getCoordinator();
+      if (!coordinator) {
+        throw new RoomsServiceError(
+          503,
+          "REALTIME_UNAVAILABLE",
+          "Realtime playback coordinator is unavailable",
+        );
+      }
+
+      const res = await coordinator.voteSkipActiveClip(
+        room.id,
+        { id: actor.id, username: actor.username },
+        input.queueEntryId,
+      );
+      if (!res.ok) {
+        throw new RoomsServiceError(res.statusCode, res.code, res.message);
+      }
+
+      return {
+        ok: true,
+        roomId: room.id,
+        queueEntryId: res.queueEntryId,
+        votes: res.votes,
+        required: res.required,
+        skipped: res.skipped,
+        alreadyVoted: res.alreadyVoted,
+      };
+    },
+
+    async nudgeRoom(
+      actor: UserPublic,
+      roomId: string,
+    ): Promise<RoomNudgeResponse> {
+      const room = await requireRoom(roomId);
+
+      if (await repo.isUserBanned(room.id, actor.id)) {
+        throw new RoomsServiceError(
+          403,
+          "ROOM_BANNED",
+          "You are banned from this room",
+        );
+      }
+
+      if (
+        !canModerateRoom(actor, room) &&
+        !(await repo.isRoomMember(room.id, actor.id))
+      ) {
+        throw new RoomsServiceError(
+          403,
+          "NOT_ROOM_MEMBER",
+          "Join the room first to nudge participants",
+        );
+      }
+
+      const coordinator = getCoordinator();
+      if (!coordinator) {
+        throw new RoomsServiceError(
+          503,
+          "REALTIME_UNAVAILABLE",
+          "Realtime coordinator is unavailable",
+        );
+      }
+
+      const res = coordinator.nudgeRoom(room.id, {
+        id: actor.id,
+        username: actor.username,
+      });
+      if (!res.ok) {
+        throw new RoomsServiceError(
+          429,
+          "NUDGE_COOLDOWN",
+          `Odczekaj ${res.retryAfterSec}s przed kolejnym szturchnięciem.`,
+          res.retryAfterSec,
+        );
+      }
+
+      return {
+        ok: true,
+        roomId: room.id,
+        cooldownSec: res.cooldownSec,
+        nextAllowedAtMs: res.nextAllowedAtMs,
+      };
     },
   };
 }

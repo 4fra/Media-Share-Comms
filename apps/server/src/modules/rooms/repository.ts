@@ -1,4 +1,4 @@
-import type { UserRole } from "@media-share/shared";
+import type { QueueEntryStatus, UserRole } from "@media-share/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
@@ -34,6 +34,23 @@ export interface TargetUserRecord {
   role: UserRole;
 }
 
+export interface RoomBanWithUserRecord {
+  roomId: string;
+  userId: string;
+  username: string;
+  bannedByUserId: string | null;
+  bannedByUsername: string | null;
+  reason: string | null;
+  createdAt: Date;
+}
+
+export interface QueueEntryOwnershipRecord {
+  id: string;
+  roomId: string;
+  submittedByUserId: string | null;
+  status: QueueEntryStatus;
+}
+
 export interface CreateRoomRecordParams {
   slug: string;
   name: string;
@@ -59,6 +76,7 @@ export interface RoomsRepository {
     params: UpdateRoomSettingsRecordParams,
   ): Promise<RoomRecord | null>;
   isUserBanned(roomId: string, userId: string): Promise<boolean>;
+  isRoomMember(roomId: string, userId: string): Promise<boolean>;
   addRoomMember(roomId: string, userId: string): Promise<void>;
   removeRoomMember(roomId: string, userId: string): Promise<void>;
   listRoomMembers(roomId: string): Promise<RoomMemberWithUserRecord[]>;
@@ -70,6 +88,17 @@ export interface RoomsRepository {
     reason: string | null;
     now: Date;
   }): Promise<void>;
+  listRoomBans(roomId: string): Promise<RoomBanWithUserRecord[]>;
+  unbanUserFromRoom(roomId: string, userId: string): Promise<boolean>;
+  findQueueEntryById(
+    roomId: string,
+    queueEntryId: string,
+  ): Promise<QueueEntryOwnershipRecord | null>;
+  cancelQueuedEntry(
+    roomId: string,
+    queueEntryId: string,
+    endedAt: Date,
+  ): Promise<boolean>;
   skipQueueEntryFallback(
     roomId: string,
     queueEntryId: string | undefined,
@@ -229,6 +258,17 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
       return rows.length > 0;
     },
 
+    async isRoomMember(roomId: string, userId: string): Promise<boolean> {
+      const rows = await db
+        .select({ userId: roomMembers.userId })
+        .from(roomMembers)
+        .where(
+          and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId)),
+        )
+        .limit(1);
+      return rows.length > 0;
+    },
+
     async addRoomMember(roomId: string, userId: string): Promise<void> {
       await db
         .insert(roomMembers)
@@ -308,6 +348,102 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             ),
           );
       });
+    },
+
+    async listRoomBans(roomId: string): Promise<RoomBanWithUserRecord[]> {
+      const rows = await db
+        .select({
+          roomId: roomBans.roomId,
+          userId: roomBans.userId,
+          username: users.username,
+          bannedByUserId: roomBans.bannedByUserId,
+          reason: roomBans.reason,
+          createdAt: roomBans.createdAt,
+        })
+        .from(roomBans)
+        .innerJoin(users, eq(roomBans.userId, users.id))
+        .where(eq(roomBans.roomId, roomId))
+        .orderBy(desc(roomBans.createdAt));
+
+      const bannedByIds = [
+        ...new Set(
+          rows
+            .map((r) => r.bannedByUserId)
+            .filter((id): id is string => id !== null),
+        ),
+      ];
+
+      const bannedByMap = new Map<string, string>();
+      if (bannedByIds.length > 0) {
+        const bannerRows = await db
+          .select({ id: users.id, username: users.username })
+          .from(users)
+          .where(inArray(users.id, bannedByIds));
+        for (const banner of bannerRows) {
+          bannedByMap.set(banner.id, banner.username);
+        }
+      }
+
+      return rows.map((row) => ({
+        roomId: row.roomId,
+        userId: row.userId,
+        username: row.username,
+        bannedByUserId: row.bannedByUserId,
+        bannedByUsername: row.bannedByUserId
+          ? (bannedByMap.get(row.bannedByUserId) ?? null)
+          : null,
+        reason: row.reason,
+        createdAt: row.createdAt,
+      }));
+    },
+
+    async unbanUserFromRoom(roomId: string, userId: string): Promise<boolean> {
+      const deleted = await db
+        .delete(roomBans)
+        .where(and(eq(roomBans.roomId, roomId), eq(roomBans.userId, userId)))
+        .returning({ userId: roomBans.userId });
+      return deleted.length > 0;
+    },
+
+    async findQueueEntryById(
+      roomId: string,
+      queueEntryId: string,
+    ): Promise<QueueEntryOwnershipRecord | null> {
+      const rows = await db
+        .select({
+          id: queueEntries.id,
+          roomId: queueEntries.roomId,
+          submittedByUserId: queueEntries.submittedByUserId,
+          status: queueEntries.status,
+        })
+        .from(queueEntries)
+        .where(
+          and(
+            eq(queueEntries.id, queueEntryId),
+            eq(queueEntries.roomId, roomId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async cancelQueuedEntry(
+      roomId: string,
+      queueEntryId: string,
+      endedAt: Date,
+    ): Promise<boolean> {
+      const updated = await db
+        .update(queueEntries)
+        .set({ status: "skipped", endedAt })
+        .where(
+          and(
+            eq(queueEntries.id, queueEntryId),
+            eq(queueEntries.roomId, roomId),
+            eq(queueEntries.status, "queued"),
+          ),
+        )
+        .returning({ id: queueEntries.id });
+      return updated.length > 0;
     },
 
     async skipQueueEntryFallback(

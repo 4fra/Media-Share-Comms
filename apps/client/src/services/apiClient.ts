@@ -1,7 +1,10 @@
 import {
+  adminCleanupResponseSchema,
+  adminStatsResponseSchema,
   apiErrorSchema,
   authResponseSchema,
   banUserRequestSchema,
+  cancelQueueEntryResponseSchema,
   changeServerPasswordRequestSchema,
   changeServerPasswordResponseSchema,
   createRoomRequestSchema,
@@ -16,6 +19,7 @@ import {
   kickUserRequestSchema,
   linkPreviewRequestSchema,
   linkPreviewResponseSchema,
+  listRoomBansResponseSchema,
   listRoomsResponseSchema,
   loginRequestSchema,
   logoutResponseSchema,
@@ -23,14 +27,20 @@ import {
   moderationActionResponseSchema,
   registerRequestSchema,
   roomHistoryResponseSchema,
+  roomNudgeResponseSchema,
   skipClipRequestSchema,
   updateRoomSettingsRequestSchema,
   updateRoomSettingsResponseSchema,
   uploadMediaResponseSchema,
+  voteSkipRequestSchema,
+  voteSkipResponseSchema,
 } from "@media-share/shared";
 import type {
+  AdminCleanupResponse,
+  AdminStatsResponse,
   AuthResponse,
   BanUserRequest,
+  CancelQueueEntryResponse,
   ChangeServerPasswordRequest,
   ChangeServerPasswordResponse,
   CreateRoomRequest,
@@ -44,6 +54,7 @@ import type {
   KickUserRequest,
   LinkPreviewRequest,
   LinkPreviewResponse,
+  ListRoomBansResponse,
   ListRoomsResponse,
   LoginRequest,
   LogoutResponse,
@@ -54,10 +65,13 @@ import type {
   QueueEntry,
   RegisterRequest,
   RoomHistoryResponse,
+  RoomNudgeResponse,
   SkipClipRequest,
   UpdateRoomSettingsRequest,
   UpdateRoomSettingsResponse,
   UploadMediaResponse,
+  VoteSkipRequest,
+  VoteSkipResponse,
 } from "@media-share/shared";
 import { normalizeServerBaseUrl } from "./storage";
 
@@ -65,13 +79,21 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: unknown;
+  readonly retryAfterSec?: number;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    retryAfterSec?: number,
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
     this.details = details;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -98,7 +120,17 @@ function buildApiUrl(baseUrl: string, path: string): string {
   return `${normalized}${cleanPath}`;
 }
 
+function parseRetryAfterHeader(response: Response): number | undefined {
+  const raw = response.headers.get("retry-after");
+  if (!raw) {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : undefined;
+}
+
 async function parseErrorResponse(response: Response): Promise<ApiClientError> {
+  const retryAfterSec = parseRetryAfterHeader(response);
   try {
     const raw: unknown = await response.json();
     const parsed = apiErrorSchema.safeParse(raw);
@@ -108,6 +140,7 @@ async function parseErrorResponse(response: Response): Promise<ApiClientError> {
         parsed.data.error.code,
         parsed.data.error.message,
         parsed.data.error.details,
+        retryAfterSec,
       );
     }
   } catch {
@@ -118,6 +151,8 @@ async function parseErrorResponse(response: Response): Promise<ApiClientError> {
     response.status,
     `HTTP_${response.status}`,
     response.statusText || `Błąd serwera (HTTP ${response.status})`,
+    undefined,
+    retryAfterSec,
   );
 }
 
@@ -125,7 +160,7 @@ async function requestJson<T>(
   baseUrl: string,
   path: string,
   options: {
-    method: "GET" | "POST" | "PUT" | "PATCH";
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     token?: string;
     body?: unknown;
     schema: ParseableSchema<T>;
@@ -509,5 +544,114 @@ export const apiClient = {
         schema: roomHistoryResponseSchema,
       },
     );
+  },
+
+  async cancelQueueEntry(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    entryId: string,
+  ): Promise<CancelQueueEntryResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/queue/${encodeURIComponent(entryId)}`,
+      {
+        method: "DELETE",
+        token,
+        schema: cancelQueueEntryResponseSchema,
+      },
+    );
+  },
+
+  async voteSkip(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    body: VoteSkipRequest = {},
+  ): Promise<VoteSkipResponse> {
+    const validated = voteSkipRequestSchema.parse(body);
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/playback/vote-skip`,
+      {
+        method: "POST",
+        token,
+        body: validated,
+        schema: voteSkipResponseSchema,
+      },
+    );
+  },
+
+  async nudgeRoom(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+  ): Promise<RoomNudgeResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/nudge`,
+      {
+        method: "POST",
+        token,
+        body: {},
+        schema: roomNudgeResponseSchema,
+      },
+    );
+  },
+
+  async listRoomBans(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+  ): Promise<ListRoomBansResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/bans`,
+      {
+        method: "GET",
+        token,
+        schema: listRoomBansResponseSchema,
+      },
+    );
+  },
+
+  async unbanUser(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+    userId: string,
+  ): Promise<ModerationActionResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/rooms/${encodeURIComponent(roomId)}/bans/${encodeURIComponent(userId)}`,
+      {
+        method: "DELETE",
+        token,
+        schema: moderationActionResponseSchema,
+      },
+    );
+  },
+
+  async getAdminStats(
+    baseUrl: string,
+    token: string,
+  ): Promise<AdminStatsResponse> {
+    return requestJson(baseUrl, "/api/admin/stats", {
+      method: "GET",
+      token,
+      schema: adminStatsResponseSchema,
+    });
+  },
+
+  async runAdminCleanup(
+    baseUrl: string,
+    token: string,
+  ): Promise<AdminCleanupResponse> {
+    return requestJson(baseUrl, "/api/admin/cleanup", {
+      method: "POST",
+      token,
+      body: {},
+      schema: adminCleanupResponseSchema,
+    });
   },
 };

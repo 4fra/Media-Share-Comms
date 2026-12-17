@@ -18,6 +18,7 @@ import {
 } from "../../db/schema.js";
 import type { SessionWithUserRecord } from "../auth/repository.js";
 import type {
+  QueueEntryOwnershipRecord,
   RoomMemberWithUserRecord,
   RoomRecord,
   TargetUserRecord,
@@ -73,6 +74,15 @@ export interface WsRepository {
   listRoomMembers(roomId: string): Promise<RoomMemberWithUserRecord[]>;
   findUserById(userId: string): Promise<TargetUserRecord | null>;
   listQueuedEntries(roomId: string): Promise<WsQueueEntryRecord[]>;
+  findQueueEntryById(
+    roomId: string,
+    queueEntryId: string,
+  ): Promise<QueueEntryOwnershipRecord | null>;
+  cancelQueuedEntry(
+    roomId: string,
+    queueEntryId: string,
+    endedAt: Date,
+  ): Promise<boolean>;
   markQueueEntryPlaying(
     queueEntryId: string,
     startedAt: Date,
@@ -346,6 +356,47 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
             ? { id: row.senderId, username: row.senderUsername }
             : DELETED_SENDER_FALLBACK,
       }));
+    },
+
+    async findQueueEntryById(
+      roomId: string,
+      queueEntryId: string,
+    ): Promise<QueueEntryOwnershipRecord | null> {
+      const rows = await db
+        .select({
+          id: queueEntries.id,
+          roomId: queueEntries.roomId,
+          submittedByUserId: queueEntries.submittedByUserId,
+          status: queueEntries.status,
+        })
+        .from(queueEntries)
+        .where(
+          and(
+            eq(queueEntries.id, queueEntryId),
+            eq(queueEntries.roomId, roomId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async cancelQueuedEntry(
+      roomId: string,
+      queueEntryId: string,
+      endedAt: Date,
+    ): Promise<boolean> {
+      const updated = await db
+        .update(queueEntries)
+        .set({ status: "skipped", endedAt })
+        .where(
+          and(
+            eq(queueEntries.id, queueEntryId),
+            eq(queueEntries.roomId, roomId),
+            eq(queueEntries.status, "queued"),
+          ),
+        )
+        .returning({ id: queueEntries.id });
+      return updated.length > 0;
     },
 
     async markQueueEntryPlaying(

@@ -1,26 +1,26 @@
 /**
  * Synthesized retro MSN Messenger / Gadu-Gadu & Freddi Fish playful sound
  * effects via Web Audio API. Zero external audio assets or CDN requests.
+ * Controlled independently via the UI SFX volume slider.
  */
-
-interface AudioPreferences {
-  volume: number;
-  muted: boolean;
-}
 
 class RetroSoundEngine {
   private ctx: AudioContext | null = null;
-  private prefs: AudioPreferences = { volume: 0.85, muted: false };
+  private sfxVolume = 0.75;
 
-  setAudioPreferences(volume: number, muted: boolean): void {
-    this.prefs = {
-      volume: Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.85)),
-      muted,
-    };
+  setSfxVolume(volume: number): void {
+    this.sfxVolume = Math.max(
+      0,
+      Math.min(1, Number.isFinite(volume) ? volume : 0.75),
+    );
+  }
+
+  getSfxVolume(): number {
+    return this.sfxVolume;
   }
 
   private getContext(): AudioContext | null {
-    if (this.prefs.muted || this.prefs.volume <= 0.001) {
+    if (this.sfxVolume <= 0.001) {
       return null;
     }
     if (typeof window === "undefined") {
@@ -69,7 +69,7 @@ class RetroSoundEngine {
       );
     }
 
-    const scaledPeak = Math.max(0.0001, options.gainPeak * this.prefs.volume * 0.4);
+    const scaledPeak = Math.max(0.0001, options.gainPeak * this.sfxVolume * 0.4);
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(scaledPeak, now + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + options.durationSec);
@@ -136,6 +136,35 @@ class RetroSoundEngine {
       durationSec: 0.12,
       gainPeak: 0.4,
     });
+  }
+
+  /**
+   * Classic MSN Messenger / GG multi-burst vibrating nudge chime.
+   */
+  playNudge(): void {
+    const ctx = this.getContext();
+    if (!ctx) {
+      return;
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const offset = i * 0.14;
+      this.scheduleTone(ctx, {
+        type: "sawtooth",
+        startFreq: 175,
+        endFreq: 115,
+        startOffsetSec: offset,
+        durationSec: 0.09,
+        gainPeak: 0.6,
+      });
+      this.scheduleTone(ctx, {
+        type: "square",
+        startFreq: 520,
+        endFreq: 390,
+        startOffsetSec: offset + 0.02,
+        durationSec: 0.07,
+        gainPeak: 0.3,
+      });
+    }
   }
 
   /**
