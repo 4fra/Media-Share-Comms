@@ -1,4 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  RETRO_SOUND_ASSETS,
+  RetroSoundEngine,
+  type RetroSoundId,
+} from "../src/services/retroSounds";
 import {
   DEFAULT_SFX_VOLUME,
   applyDocumentTheme,
@@ -186,5 +191,186 @@ describe("Theme & SFX volume persistence", () => {
 
     saveSfxVolume(-0.4);
     expect(loadSfxVolume()).toBe(0);
+  });
+});
+
+describe("RetroSoundEngine (Frutiger Aero bundled WAV playback)", () => {
+  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const originalFetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+  const originalAudioDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Audio");
+
+  afterEach(() => {
+    if (originalWindowDescriptor) {
+      Object.defineProperty(globalThis, "window", originalWindowDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "window");
+    }
+
+    if (originalFetchDescriptor) {
+      Object.defineProperty(globalThis, "fetch", originalFetchDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "fetch");
+    }
+
+    if (originalAudioDescriptor) {
+      Object.defineProperty(globalThis, "Audio", originalAudioDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "Audio");
+    }
+  });
+
+  it("maps all 6 UI sound IDs to bundled WAV assets", () => {
+    const ids: RetroSoundId[] = [
+      "buddyOnline",
+      "newClipPop",
+      "nudge",
+      "click",
+      "success",
+      "errorBonk",
+    ];
+    for (const id of ids) {
+      expect(typeof RETRO_SOUND_ASSETS[id]).toBe("string");
+      expect(RETRO_SOUND_ASSETS[id]).toMatch(/\.wav(?:$|\?)|^data:audio\/wav/);
+    }
+  });
+
+  it("clamps SFX volume and suppresses all playback when muted (0)", () => {
+    const fetchSpy = vi.fn();
+    Object.defineProperty(globalThis, "window", {
+      value: { AudioContext: vi.fn() },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "fetch", {
+      value: fetchSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    const engine = new RetroSoundEngine();
+    engine.setSfxVolume(1.5);
+    expect(engine.getSfxVolume()).toBe(1);
+    engine.setSfxVolume(-1);
+    expect(engine.getSfxVolume()).toBe(0);
+
+    engine.playBuddyOnline();
+    engine.playNewClipPop();
+    engine.playNudge();
+    engine.playClick();
+    engine.playSuccess();
+    engine.playErrorBonk();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("decodes, caches, and plays WAV buffers via Web Audio API without re-fetching", async () => {
+    const starts: number[] = [];
+    const gains: number[] = [];
+    const decodeSpy = vi.fn(async (buf: ArrayBuffer) => ({
+      duration: 0.6,
+      byteLength: buf.byteLength,
+    }));
+
+    class FakeAudioContext {
+      state = "running";
+      destination = {};
+      resume = vi.fn(async () => undefined);
+      decodeAudioData = decodeSpy;
+      createBufferSource() {
+        return {
+          buffer: null,
+          connect: vi.fn(),
+          start: (when: number) => {
+            starts.push(when);
+          },
+        };
+      }
+      createGain() {
+        const node = {
+          gain: { value: 1 },
+          connect: vi.fn(),
+        };
+        gains.push(0);
+        Object.defineProperty(node.gain, "value", {
+          get() {
+            return gains[gains.length - 1] ?? 1;
+          },
+          set(v: number) {
+            gains[gains.length - 1] = v;
+          },
+        });
+        return node;
+      }
+    }
+
+    const fetchedUrls: string[] = [];
+    Object.defineProperty(globalThis, "window", {
+      value: { AudioContext: FakeAudioContext },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "fetch", {
+      value: vi.fn(async (url: string) => {
+        fetchedUrls.push(url);
+        return {
+          ok: true,
+          arrayBuffer: async () => new ArrayBuffer(16),
+        };
+      }),
+      configurable: true,
+      writable: true,
+    });
+
+    const engine = new RetroSoundEngine();
+    engine.setSfxVolume(0.5);
+    engine.playClick();
+
+    await vi.waitFor(() => {
+      expect(starts.length).toBe(1);
+    });
+    expect(gains[0]).toBeCloseTo(0.35, 5);
+
+    const fetchCountAfterWarmup = fetchedUrls.length;
+    engine.playClick();
+    engine.playSuccess();
+    await vi.waitFor(() => {
+      expect(starts.length).toBe(3);
+    });
+    // Cached buffers should not trigger additional fetches
+    expect(fetchedUrls.length).toBe(fetchCountAfterWarmup);
+  });
+
+  it("falls back to HTMLAudioElement when AudioContext is unavailable", () => {
+    const played: Array<{ src: string; volume: number }> = [];
+    class FakeAudio {
+      src: string;
+      volume = 1;
+      constructor(src: string) {
+        this.src = src;
+      }
+      play() {
+        played.push({ src: this.src, volume: this.volume });
+        return Promise.resolve();
+      }
+    }
+
+    Object.defineProperty(globalThis, "window", {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "Audio", {
+      value: FakeAudio,
+      configurable: true,
+      writable: true,
+    });
+
+    const engine = new RetroSoundEngine();
+    engine.setSfxVolume(0.8);
+    engine.playBuddyOnline();
+
+    expect(played).toHaveLength(1);
+    expect(played[0]?.src).toBe(RETRO_SOUND_ASSETS.buddyOnline);
+    expect(played[0]?.volume).toBeCloseTo(0.8, 5);
   });
 });

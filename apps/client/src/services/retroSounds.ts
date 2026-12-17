@@ -1,29 +1,70 @@
-/**
- * Synthesized retro MSN Messenger / Gadu-Gadu & Freddi Fish playful sound
- * effects via Web Audio API. Zero external audio assets or CDN requests.
- * Controlled independently via the UI SFX volume slider.
- */
+import buddyOnlineUrl from "../assets/sounds/buddy-online.wav";
+import clickUrl from "../assets/sounds/click.wav";
+import errorUrl from "../assets/sounds/error.wav";
+import newClipPopUrl from "../assets/sounds/new-clip-pop.wav";
+import nudgeUrl from "../assets/sounds/nudge.wav";
+import successUrl from "../assets/sounds/success.wav";
 
-class RetroSoundEngine {
+export type RetroSoundId =
+  | "buddyOnline"
+  | "newClipPop"
+  | "nudge"
+  | "click"
+  | "success"
+  | "errorBonk";
+
+export const RETRO_SOUND_ASSETS: Readonly<Record<RetroSoundId, string>> = {
+  buddyOnline: buddyOnlineUrl,
+  newClipPop: newClipPopUrl,
+  nudge: nudgeUrl,
+  click: clickUrl,
+  success: successUrl,
+  errorBonk: errorUrl,
+};
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, value));
+}
+
+/**
+ * Frutiger Aero desktop UI sound engine backed by bundled KDE Oxygen & Ocean
+ * PCM WAV assets. Uses Web Audio `AudioBufferSourceNode` + `GainNode` for
+ * crisp overlapping playback, with automatic `HTMLAudioElement` fallback.
+ */
+export class RetroSoundEngine {
   private ctx: AudioContext | null = null;
   private sfxVolume = 0.75;
+  private readonly bufferCache = new Map<RetroSoundId, AudioBuffer>();
+  private readonly inFlightLoads = new Map<
+    RetroSoundId,
+    Promise<AudioBuffer | null>
+  >();
+  private preloadStarted = false;
 
   setSfxVolume(volume: number): void {
-    this.sfxVolume = Math.max(
-      0,
-      Math.min(1, Number.isFinite(volume) ? volume : 0.75),
-    );
+    this.sfxVolume = Number.isFinite(volume) ? clamp01(volume) : 0.75;
   }
 
   getSfxVolume(): number {
     return this.sfxVolume;
   }
 
-  private getContext(): AudioContext | null {
+  preload(): void {
     if (this.sfxVolume <= 0.001) {
-      return null;
+      return;
     }
-    if (typeof window === "undefined") {
+    const ctx = this.getContext();
+    if (!ctx) {
+      return;
+    }
+    this.startBackgroundPreload(ctx);
+  }
+
+  private getContext(): AudioContext | null {
+    if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
       return null;
     }
     const AudioCtx = window.AudioContext;
@@ -45,194 +86,145 @@ class RetroSoundEngine {
     }
   }
 
-  private scheduleTone(
+  private startBackgroundPreload(ctx: AudioContext): void {
+    if (this.preloadStarted) {
+      return;
+    }
+    this.preloadStarted = true;
+    const ids = Object.keys(RETRO_SOUND_ASSETS) as RetroSoundId[];
+    for (const id of ids) {
+      if (!this.bufferCache.has(id)) {
+        void this.loadBuffer(ctx, id);
+      }
+    }
+  }
+
+  private loadBuffer(
     ctx: AudioContext,
-    options: {
-      type: OscillatorType;
-      startFreq: number;
-      endFreq?: number;
-      startOffsetSec: number;
-      durationSec: number;
-      gainPeak: number;
-    },
+    id: RetroSoundId,
+  ): Promise<AudioBuffer | null> {
+    const cached = this.bufferCache.get(id);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+
+    const existing = this.inFlightLoads.get(id);
+    if (existing) {
+      return existing;
+    }
+
+    if (typeof fetch !== "function") {
+      return Promise.resolve(null);
+    }
+
+    const assetUrl = RETRO_SOUND_ASSETS[id];
+    const loadPromise = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const response = await fetch(assetUrl);
+        if (!response.ok) {
+          return null;
+        }
+        const arrayBuffer = await response.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrayBuffer);
+        this.bufferCache.set(id, decoded);
+        return decoded;
+      } catch {
+        return null;
+      } finally {
+        this.inFlightLoads.delete(id);
+      }
+    })();
+
+    this.inFlightLoads.set(id, loadPromise);
+    return loadPromise;
+  }
+
+  private playBuffer(
+    ctx: AudioContext,
+    buffer: AudioBuffer,
+    gainScale: number,
   ): void {
-    const now = ctx.currentTime + options.startOffsetSec;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = options.type;
-    osc.frequency.setValueAtTime(options.startFreq, now);
-    if (options.endFreq !== undefined) {
-      osc.frequency.exponentialRampToValueAtTime(
-        Math.max(20, options.endFreq),
-        now + options.durationSec,
-      );
+    if (this.sfxVolume <= 0.001) {
+      return;
     }
-
-    const scaledPeak = Math.max(0.0001, options.gainPeak * this.sfxVolume * 0.4);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(scaledPeak, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + options.durationSec);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + options.durationSec + 0.02);
+    try {
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = buffer;
+      gain.gain.value = clamp01(this.sfxVolume * gainScale);
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      source.start(0);
+    } catch {
+      // Ignore playback errors in restricted/headlessly mocked audio environments.
+    }
   }
 
-  /**
-   * Classic MSN / Gadu-Gadu crystalline 3-note buddy-online chime (G5 -> B5 -> D6).
-   */
+  private playHtmlAudio(id: RetroSoundId, gainScale: number): void {
+    if (this.sfxVolume <= 0.001 || typeof Audio === "undefined") {
+      return;
+    }
+    try {
+      const audio = new Audio(RETRO_SOUND_ASSETS[id]);
+      audio.volume = clamp01(this.sfxVolume * gainScale);
+      void audio.play().catch(() => {
+        // Ignore autoplay restrictions before user gesture.
+      });
+    } catch {
+      // Ignore environments without HTMLAudioElement support.
+    }
+  }
+
+  private playSound(id: RetroSoundId, gainScale = 1): void {
+    if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
+      return;
+    }
+
+    const ctx = this.getContext();
+    if (!ctx) {
+      this.playHtmlAudio(id, gainScale);
+      return;
+    }
+
+    this.startBackgroundPreload(ctx);
+
+    const cached = this.bufferCache.get(id);
+    if (cached) {
+      this.playBuffer(ctx, cached, gainScale);
+      return;
+    }
+
+    void this.loadBuffer(ctx, id).then((decoded) => {
+      if (decoded) {
+        this.playBuffer(ctx, decoded, gainScale);
+      } else {
+        this.playHtmlAudio(id, gainScale);
+      }
+    });
+  }
+
   playBuddyOnline(): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 783.99,
-      startOffsetSec: 0,
-      durationSec: 0.16,
-      gainPeak: 0.55,
-    });
-    this.scheduleTone(ctx, {
-      type: "triangle",
-      startFreq: 987.77,
-      startOffsetSec: 0.1,
-      durationSec: 0.18,
-      gainPeak: 0.5,
-    });
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 1174.66,
-      startOffsetSec: 0.2,
-      durationSec: 0.34,
-      gainPeak: 0.65,
-    });
+    this.playSound("buddyOnline", 1);
   }
 
-  /**
-   * Playful Freddi Fish underwater bubble-pop chirp for newly queued/playing clips.
-   */
   playNewClipPop(): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 340,
-      endFreq: 860,
-      startOffsetSec: 0,
-      durationSec: 0.11,
-      gainPeak: 0.55,
-    });
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 620,
-      endFreq: 1240,
-      startOffsetSec: 0.08,
-      durationSec: 0.12,
-      gainPeak: 0.4,
-    });
+    this.playSound("newClipPop", 1);
   }
 
-  /**
-   * Classic MSN Messenger / GG multi-burst vibrating nudge chime.
-   */
   playNudge(): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-    for (let i = 0; i < 3; i += 1) {
-      const offset = i * 0.14;
-      this.scheduleTone(ctx, {
-        type: "sawtooth",
-        startFreq: 175,
-        endFreq: 115,
-        startOffsetSec: offset,
-        durationSec: 0.09,
-        gainPeak: 0.6,
-      });
-      this.scheduleTone(ctx, {
-        type: "square",
-        startFreq: 520,
-        endFreq: 390,
-        startOffsetSec: offset + 0.02,
-        durationSec: 0.07,
-        gainPeak: 0.3,
-      });
-    }
+    this.playSound("nudge", 1);
   }
 
-  /**
-   * Subtle Vista Aero glossy button click.
-   */
   playClick(): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-    this.scheduleTone(ctx, {
-      type: "triangle",
-      startFreq: 1120,
-      endFreq: 680,
-      startOffsetSec: 0,
-      durationSec: 0.04,
-      gainPeak: 0.25,
-    });
+    this.playSound("click", 0.7);
   }
 
-  /**
-   * Bright two-tone Vista confirmation chime.
-   */
   playSuccess(): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 1046.5,
-      startOffsetSec: 0,
-      durationSec: 0.14,
-      gainPeak: 0.4,
-    });
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 1318.51,
-      startOffsetSec: 0.1,
-      durationSec: 0.24,
-      gainPeak: 0.45,
-    });
+    this.playSound("success", 1);
   }
 
-  /**
-   * Playful cartoon error bonk.
-   */
   playErrorBonk(): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-    this.scheduleTone(ctx, {
-      type: "triangle",
-      startFreq: 260,
-      endFreq: 125,
-      startOffsetSec: 0,
-      durationSec: 0.19,
-      gainPeak: 0.65,
-    });
-    this.scheduleTone(ctx, {
-      type: "sine",
-      startFreq: 195,
-      endFreq: 110,
-      startOffsetSec: 0.08,
-      durationSec: 0.2,
-      gainPeak: 0.45,
-    });
+    this.playSound("errorBonk", 1);
   }
 }
 
