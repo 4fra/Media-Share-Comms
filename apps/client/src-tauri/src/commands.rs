@@ -264,6 +264,32 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+pub fn sync_quick_send_session(
+    app: tauri::AppHandle,
+    session: crate::quick_send::QuickSendSession,
+) -> Result<(), String> {
+    crate::quick_send::sync_quick_send_session(&app, session)
+}
+
+#[tauri::command]
+pub fn clear_quick_send_session(app: tauri::AppHandle) -> Result<(), String> {
+    crate::quick_send::clear_quick_send_session(&app)
+}
+
+#[tauri::command]
+pub fn get_context_menu_status() -> crate::context_menu::ContextMenuStatus {
+    crate::context_menu::get_context_menu_status()
+}
+
+#[tauri::command]
+pub fn set_context_menu_enabled(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<crate::context_menu::ContextMenuStatus, String> {
+    crate::context_menu::set_context_menu_enabled(&app, enabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

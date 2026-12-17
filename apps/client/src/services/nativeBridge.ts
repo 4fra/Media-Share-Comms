@@ -96,6 +96,12 @@ export interface NativeBridge {
   checkForUpdates(): Promise<UpdateCheckResult>;
   installAvailableUpdate(): Promise<void>;
   onUpdaterProgress(handler: (progress: UpdaterProgressEvent) => void): Unsubscribe;
+
+  // Quick-send context menu session & OS explorer menu integration
+  syncQuickSendSession(session: QuickSendSessionPayload): Promise<void>;
+  clearQuickSendSession(): Promise<void>;
+  getContextMenuStatus(): Promise<ContextMenuStatus>;
+  setContextMenuEnabled(enabled: boolean): Promise<ContextMenuStatus>;
 }
 
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
@@ -526,5 +532,46 @@ export const nativeBridge: NativeBridge = {
       handler,
     );
   },
+
+  async syncQuickSendSession(session) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("sync_quick_send_session", { session });
+  },
+
+  async clearQuickSendSession() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("clear_quick_send_session");
+  },
+
+  async getContextMenuStatus() {
+    if (!isTauriEnvironment()) {
+      return { supported: false, enabled: false, targets: [] };
+    }
+    return invoke<ContextMenuStatus>("get_context_menu_status");
+  },
+
+  async setContextMenuEnabled(enabled) {
+    if (!isTauriEnvironment()) {
+      return { supported: false, enabled: false, targets: [] };
+    }
+    return invoke<ContextMenuStatus>("set_context_menu_enabled", { enabled });
+  },
 };
+
+export interface QuickSendSessionPayload {
+  serverUrl: string;
+  token: string;
+  roomId: string;
+  roomName?: string;
+}
+
+export interface ContextMenuStatus {
+  supported: boolean;
+  enabled: boolean;
+  targets: string[];
+}
 

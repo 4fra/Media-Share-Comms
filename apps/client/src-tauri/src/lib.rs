@@ -1,6 +1,8 @@
 mod chat_overlay;
 mod commands;
+mod context_menu;
 mod overlay;
+mod quick_send;
 mod tray;
 
 use tauri::{Manager, WindowEvent};
@@ -19,11 +21,16 @@ where
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(exit_code) = quick_send::try_handle_cli_before_gui() {
+        std::process::exit(exit_code);
+    }
+
     let builder = tauri::Builder::default()
         .setup(|app| {
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
             tray::init_tray(app.handle())?;
+            context_menu::init_context_menu(app.handle());
 
             let start_minimized = should_start_minimized(std::env::args());
             if let Some(main_window) = app.get_webview_window(overlay::MAIN_WINDOW_LABEL) {
@@ -77,6 +84,10 @@ pub fn run() {
             commands::set_volume_in_tray,
             commands::check_update,
             commands::install_update,
+            commands::sync_quick_send_session,
+            commands::clear_quick_send_session,
+            commands::get_context_menu_status,
+            commands::set_context_menu_enabled,
         ]);
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

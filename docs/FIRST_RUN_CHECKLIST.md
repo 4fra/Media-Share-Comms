@@ -100,3 +100,11 @@ Przejdź poniższe punkty na docelowym komputerze z dwoma kontami (albo samemu z
 - [ ] **Nudge (Szturchnij) i osobny suwak SFX:** kliknięcie **Szturchnij** lekko trzęsie oknem odbiorców online i gra dźwięk powiadomienia na poziomie suwaka **SFX** (niezależnym od głośności klipów); drugie kliknięcie przed upływem 30s jest zablokowane cooldownem; odbiorca w trybie **AFK** nie dostaje ani dźwięku, ani potrząśnięcia.
 - [ ] **Motywy Vista Glass / Dark Aero:** przełączenie motywu w dolnym pasku natychmiast zmienia wygląd głównego okna, okna `overlay` oraz nakładki `chat_overlay`, i zapamiętuje wybór po restarcie.
 - [ ] **Panel Admin / Diagnostyka i Admin Push:** zweryfikuj widoczność pingu (`RTT`), `Δt` (`clockOffsetMs`), wersji klienta, paska zużycia dysku (`X MB / 2 GB`), ręcznego przycisku czyszczenia, listy banów z przyciskiem **Odbanuj** oraz sekcji **Aktualizacje klienta (Push do znajomych)**.
+
+### 5. Szybkie wysyłanie z eksploratora plików (Menu PPM / CLI)
+
+1. Po uruchomieniu aplikacji desktopowej Tauri i zalogowaniu do pokoju sprawdź, czy checkbox **Menu PPM** obok **Autostart** jest zaznaczony (możesz najechać kursorem, aby zobaczyć wykryte integracje systemowe).
+2. Zamknij lub zminimalizuj główne okno aplikacji do zasobnika (ważne: pozostaw zalogowaną sesję pokoju).
+3. W **Eksploratorze Windows** albo linuksowym menedżerze plików (**Dolphin** na KDE Wayland/X11, **Files/Nautilus** na GNOME, **Nemo**, **Thunar**, **Caja**, **PCManFM(-Qt)**) kliknij PPM na plik `.mp4` / `.png` / `.jpg` i wybierz **Wyślij do Media Share Comms** (w Nautilusie bez `python-nautilus`: *Skrypty -> Wyślij do Media Share Comms*).
+4. **Oczekiwany wynik:** okno główne aplikacji NIE powinno się otwierać ani przejmować fokusu; po chwili pojawi się ciche systemowe powiadomienie potwierdzające wysyłkę, a klip trafi do kolejki pokoju.
+5. Odznacz **Menu PPM**, aby natychmiast wyczyścić wpisy w systemie, i zaznacz ponownie (lub przetestuj `media-share-comms-client --unregister-context-menu` / `--register-context-menu`).

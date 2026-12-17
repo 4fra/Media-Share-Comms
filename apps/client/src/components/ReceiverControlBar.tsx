@@ -11,6 +11,9 @@ interface ReceiverControlBarProps {
   theme: AeroTheme;
   presence: ActivePresenceStatus;
   autostartEnabled: boolean;
+  contextMenuSupported: boolean;
+  contextMenuEnabled: boolean;
+  contextMenuTargets: string[];
   isTauri: boolean;
   wsStatus: WsConnectionStatus;
   clockRttMs: number;
@@ -23,6 +26,7 @@ interface ReceiverControlBarProps {
   onToggleTheme: () => void;
   onTogglePresence: () => void;
   onToggleAutostart: (enabled: boolean) => void;
+  onToggleContextMenu: (enabled: boolean) => void;
   onCheckUpdates: () => void;
 }
 
@@ -41,6 +45,9 @@ export function ReceiverControlBar({
   theme,
   presence,
   autostartEnabled,
+  contextMenuSupported,
+  contextMenuEnabled,
+  contextMenuTargets,
   isTauri,
   wsStatus,
   clockRttMs,
@@ -53,6 +60,7 @@ export function ReceiverControlBar({
   onToggleTheme,
   onTogglePresence,
   onToggleAutostart,
+  onToggleContextMenu,
   onCheckUpdates,
 }: ReceiverControlBarProps) {
   const volumePercent = Math.round(volume * 100);
@@ -147,6 +155,27 @@ export function ReceiverControlBar({
             onChange={(e) => onToggleAutostart(e.target.checked)}
           />
           <span>Autostart</span>
+        </label>
+
+        <label
+          className="autostart-check"
+          title={
+            !isTauri
+              ? "Menu kontekstowe PPM wymaga aplikacji desktopowej Tauri"
+              : contextMenuSupported
+                ? contextMenuTargets.length > 0
+                  ? `Aktywne w: ${contextMenuTargets.join(", ")}`
+                  : "Dodaj opcję „Wyślij do Media Share Comms” pod prawym przyciskiem myszy na plikach"
+                : "Integracja menu kontekstowego PPM jest dostępna na Windows i Linux"
+          }
+        >
+          <input
+            type="checkbox"
+            checked={contextMenuEnabled}
+            disabled={!isTauri || !contextMenuSupported}
+            onChange={(e) => onToggleContextMenu(e.target.checked)}
+          />
+          <span>Menu PPM</span>
         </label>
 
         <button

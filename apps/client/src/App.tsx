@@ -113,6 +113,9 @@ function MainApp() {
   const [theme, setTheme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
+  const [contextMenuSupported, setContextMenuSupported] = useState<boolean>(false);
+  const [contextMenuEnabled, setContextMenuEnabled] = useState<boolean>(false);
+  const [contextMenuTargets, setContextMenuTargets] = useState<string[]>([]);
 
   // --- Realtime & Room state ---
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("disconnected");
@@ -549,8 +552,40 @@ function MainApp() {
         .catch(() => {
           // Ignore if autostart plugin is unavailable.
         });
+      void nativeBridge
+        .getContextMenuStatus()
+        .then((status) => {
+          setContextMenuSupported(status.supported);
+          setContextMenuEnabled(status.enabled);
+          setContextMenuTargets(status.targets);
+        })
+        .catch(() => {
+          // Ignore if context menu status command is unavailable.
+        });
     }
   }, [isTauri]);
+
+  useEffect(() => {
+    if (!isTauri) {
+      return;
+    }
+    if (token && serverBaseUrl && activeRoom?.id) {
+      void nativeBridge
+        .syncQuickSendSession({
+          serverUrl: serverBaseUrl,
+          token,
+          roomId: activeRoom.id,
+          roomName: activeRoom.name,
+        })
+        .catch(() => {
+          // Ignore quick-send session sync errors outside Tauri runtime.
+        });
+    } else {
+      void nativeBridge.clearQuickSendSession().catch(() => {
+        // Ignore cleanup errors.
+      });
+    }
+  }, [isTauri, token, serverBaseUrl, activeRoom?.id, activeRoom?.name]);
 
   // --- Two-way system tray action listener ---
   useEffect(() => {
@@ -1029,6 +1064,11 @@ function MainApp() {
 
     startupUpdateCheckedForUserRef.current = null;
     clearAuthToken();
+    if (isTauri) {
+      void nativeBridge.clearQuickSendSession().catch(() => {
+        // Ignore cleanup errors.
+      });
+    }
     setToken(null);
     setUser(null);
     setRooms([]);
@@ -1226,6 +1266,25 @@ function MainApp() {
       setAutostartEnabled(!enabled);
       retroSounds.playErrorBonk();
       setBannerError("Nie udało się zmienić ustawienia autostartu.");
+    }
+  }
+
+  async function handleToggleContextMenu(enabled: boolean) {
+    setContextMenuEnabled(enabled);
+    try {
+      const status = await nativeBridge.setContextMenuEnabled(enabled);
+      setContextMenuSupported(status.supported);
+      setContextMenuEnabled(status.enabled);
+      setContextMenuTargets(status.targets);
+      retroSounds.playClick();
+    } catch (err) {
+      setContextMenuEnabled(!enabled);
+      retroSounds.playErrorBonk();
+      const message =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : "Nie udało się zmienić ustawienia menu kontekstowego PPM.";
+      setBannerError(message);
     }
   }
 
@@ -1534,6 +1593,9 @@ function MainApp() {
         theme={theme}
         presence={presence}
         autostartEnabled={autostartEnabled}
+        contextMenuSupported={contextMenuSupported}
+        contextMenuEnabled={contextMenuEnabled}
+        contextMenuTargets={contextMenuTargets}
         isTauri={isTauri}
         wsStatus={wsStatus}
         clockRttMs={clockRttMs}
@@ -1552,6 +1614,7 @@ function MainApp() {
           applyPresence(presence === "online" ? "afk" : "online");
         }}
         onToggleAutostart={(enabled) => void handleToggleAutostart(enabled)}
+        onToggleContextMenu={(enabled) => void handleToggleContextMenu(enabled)}
         onCheckUpdates={() => {
           retroSounds.playClick();
           void handleCheckForUpdates();
