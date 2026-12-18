@@ -29,9 +29,9 @@
 .hw-brushed {
   background-color: var(--hw-gunmetal);
   background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.03) 0%,
-    rgba(0, 0, 0, 0.08) 100%
+          180deg,
+          rgba(255, 255, 255, 0.03) 0%,
+          rgba(0, 0, 0, 0.08) 100%
   );
 }
 
@@ -102,9 +102,9 @@
   border: 1px solid #060708;
   border-radius: 7px;
   box-shadow:
-    inset 0 3px 6px rgba(0, 0, 0, 0.92),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
-    0 1px 0 rgba(255, 255, 255, 0.08);
+          inset 0 3px 6px rgba(0, 0, 0, 0.92),
+          inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+          0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .hw-lcd-glass {
@@ -116,17 +116,17 @@
   overflow: hidden;
   background-color: var(--hw-lcd-cavity);
   background-image: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.035) 0%,
-    rgba(255, 255, 255, 0.01) 36%,
-    rgba(255, 255, 255, 0) 37%,
-    rgba(0, 0, 0, 0.18) 100%
+          135deg,
+          rgba(255, 255, 255, 0.035) 0%,
+          rgba(255, 255, 255, 0.01) 36%,
+          rgba(255, 255, 255, 0) 37%,
+          rgba(0, 0, 0, 0.18) 100%
   );
   border: 1px solid #050706;
   border-radius: 3px;
   box-shadow:
-    inset 0 2px 6px rgba(0, 0, 0, 0.92),
-    inset 0 0 0 1px rgba(245, 166, 35, 0.06);
+          inset 0 2px 6px rgba(0, 0, 0, 0.92),
+          inset 0 0 0 1px rgba(245, 166, 35, 0.06);
   font-family: var(--hw-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--hw-text-lcd);
@@ -164,8 +164,8 @@
   position: relative;
   background-color: #101316;
   background-image:
-    radial-gradient(circle at center, #050607 1.35px, transparent 1.45px),
-    radial-gradient(circle at center, rgba(255, 255, 255, 0.06) 1.35px, transparent 1.45px);
+          radial-gradient(circle at center, #050607 1.35px, transparent 1.45px),
+          radial-gradient(circle at center, rgba(255, 255, 255, 0.06) 1.35px, transparent 1.45px);
   background-size: 6px 6px;
   background-position: 0 0, 0 0.75px;
   border: 1px solid var(--hw-seam-dark);
@@ -195,9 +195,9 @@
   cursor: pointer;
   user-select: none;
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.22),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.55),
-    0 3px 5px rgba(0, 0, 0, 0.7);
+          inset 0 1px 1px rgba(255, 255, 255, 0.22),
+          inset 0 -3px 0 rgba(0, 0, 0, 0.55),
+          0 3px 5px rgba(0, 0, 0, 0.7);
   transition: transform 40ms ease, box-shadow 40ms ease, filter 80ms ease;
 }
 
@@ -209,8 +209,8 @@
 .hw-key[data-pressed="true"]:not(:disabled) {
   transform: translateY(2px);
   box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.8),
-    0 1px 1px rgba(0, 0, 0, 0.6);
+          inset 0 2px 4px rgba(0, 0, 0, 0.8),
+          0 1px 1px rgba(0, 0, 0, 0.6);
 }
 
 .hw-key:focus-visible {
@@ -228,9 +228,9 @@
   background-image: linear-gradient(180deg, #4b5460 0%, #353c45 55%, #272c33 100%);
   color: #eef2f6;
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.24),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
-    0 3px 5px rgba(0, 0, 0, 0.7);
+          inset 0 1px 1px rgba(255, 255, 255, 0.24),
+          inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+          0 3px 5px rgba(0, 0, 0, 0.7);
 }
 
 .hw-key--alert {
@@ -238,9 +238,9 @@
   background-image: linear-gradient(180deg, #f2b718 0%, #d9a000 55%, #a87a00 100%);
   color: var(--hw-alert-ink);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.34),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
-    0 3px 5px rgba(0, 0, 0, 0.7);
+          inset 0 1px 1px rgba(255, 255, 255, 0.34),
+          inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+          0 3px 5px rgba(0, 0, 0, 0.7);
 }
 
 .hw-key--danger {
@@ -248,9 +248,9 @@
   background-image: linear-gradient(180deg, #e55248 0%, #d43f35 55%, #9e2922 100%);
   color: #fdf2f1;
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.24),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
-    0 3px 5px rgba(0, 0, 0, 0.7);
+          inset 0 1px 1px rgba(255, 255, 255, 0.24),
+          inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+          0 3px 5px rgba(0, 0, 0, 0.7);
 }
 
 /* === LED Pip === */
@@ -265,8 +265,8 @@
   background-color: #090b0d;
   border: 1px solid #050607;
   box-shadow:
-    inset 0 1px 2px rgba(0, 0, 0, 0.95),
-    0 1px 0 rgba(255, 255, 255, 0.08);
+          inset 0 1px 2px rgba(0, 0, 0, 0.95),
+          0 1px 0 rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
 }
 
@@ -406,8 +406,8 @@
   background: linear-gradient(180deg, #090b0c 0%, #171a1e 100%);
   border: 1px solid #050607;
   box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.9),
-    0 1px 0 rgba(255, 255, 255, 0.06);
+          inset 0 1px 3px rgba(0, 0, 0, 0.9),
+          0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .hw-fader-input::-webkit-slider-thumb {
@@ -419,14 +419,14 @@
   border-radius: 2px;
   border: 1px solid #090b0d;
   background:
-    repeating-linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.35) 0px,
-      rgba(0, 0, 0, 0.35) 1px,
-      rgba(255, 255, 255, 0.14) 1px,
-      rgba(255, 255, 255, 0.14) 2px
-    ),
-    linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
+          repeating-linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.35) 0px,
+                  rgba(0, 0, 0, 0.35) 1px,
+                  rgba(255, 255, 255, 0.14) 1px,
+                  rgba(255, 255, 255, 0.14) 2px
+          ),
+          linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
   box-shadow: var(--hw-shadow-raised);
 }
 
@@ -436,8 +436,8 @@
   background: linear-gradient(180deg, #090b0c 0%, #171a1e 100%);
   border: 1px solid #050607;
   box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.9),
-    0 1px 0 rgba(255, 255, 255, 0.06);
+          inset 0 1px 3px rgba(0, 0, 0, 0.9),
+          0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .hw-fader-input::-moz-range-thumb {
@@ -446,14 +446,14 @@
   border-radius: 2px;
   border: 1px solid #090b0d;
   background:
-    repeating-linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.35) 0px,
-      rgba(0, 0, 0, 0.35) 1px,
-      rgba(255, 255, 255, 0.14) 1px,
-      rgba(255, 255, 255, 0.14) 2px
-    ),
-    linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
+          repeating-linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.35) 0px,
+                  rgba(0, 0, 0, 0.35) 1px,
+                  rgba(255, 255, 255, 0.14) 1px,
+                  rgba(255, 255, 255, 0.14) 2px
+          ),
+          linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
   box-shadow: var(--hw-shadow-raised);
 }
 
@@ -558,8 +558,8 @@ body:not(.overlay-mode) #root {
   height: 14px;
   border-radius: 6px 6px 2px 2px;
   background:
-    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.22) 0%, transparent 50%),
-    linear-gradient(90deg, #0c0e11 0%, #2a3038 34%, #171b20 70%, #090b0d 100%);
+          radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.22) 0%, transparent 50%),
+          linear-gradient(90deg, #0c0e11 0%, #2a3038 34%, #171b20 70%, #090b0d 100%);
   border: 1px solid #060709;
   border-bottom: none;
   display: flex;
@@ -573,13 +573,13 @@ body:not(.overlay-mode) #root {
   height: 118px;
   clip-path: polygon(22% 0%, 78% 0%, 100% 100%, 0% 100%);
   background:
-    linear-gradient(
-      90deg,
-      #0a0c0e 0%,
-      #2b313a 30%,
-      #1a1e24 58%,
-      #090b0d 100%
-    );
+          linear-gradient(
+                  90deg,
+                  #0a0c0e 0%,
+                  #2b313a 30%,
+                  #1a1e24 58%,
+                  #090b0d 100%
+          );
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   position: relative;
 }
@@ -591,21 +591,21 @@ body:not(.overlay-mode) #root {
   border-right: 1px solid #080a0c;
   border-radius: 4px 4px 1px 1px;
   background:
-    linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.56) 0%,
-      rgba(255, 255, 255, 0.12) 30%,
-      rgba(255, 255, 255, 0.03) 56%,
-      rgba(0, 0, 0, 0.64) 100%
-    ),
-    repeating-linear-gradient(
-      180deg,
-      #252a30 0px,
-      #2e343c 2.5px,
-      #121519 3px,
-      #0b0d10 5px,
-      #1f242a 5.5px
-    );
+          linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.56) 0%,
+                  rgba(255, 255, 255, 0.12) 30%,
+                  rgba(255, 255, 255, 0.03) 56%,
+                  rgba(0, 0, 0, 0.64) 100%
+          ),
+          repeating-linear-gradient(
+                  180deg,
+                  #252a30 0px,
+                  #2e343c 2.5px,
+                  #121519 3px,
+                  #0b0d10 5px,
+                  #1f242a 5.5px
+          );
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.08);
   box-sizing: border-box;
 }
@@ -616,25 +616,25 @@ body:not(.overlay-mode) #root {
   border-radius: 3px 3px 1px 1px;
   border: 1px solid #090b0d;
   background:
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.22) 0%,
-      rgba(255, 255, 255, 0) 26%,
-      rgba(0, 0, 0, 0.45) 100%
-    ),
-    linear-gradient(
-      90deg,
-      #171b1f 0%,
-      #555f6b 26%,
-      #363d46 62%,
-      #13161a 100%
-    );
+          linear-gradient(
+                  180deg,
+                  rgba(255, 255, 255, 0.22) 0%,
+                  rgba(255, 255, 255, 0) 26%,
+                  rgba(0, 0, 0, 0.45) 100%
+          ),
+          linear-gradient(
+                  90deg,
+                  #171b1f 0%,
+                  #555f6b 26%,
+                  #363d46 62%,
+                  #13161a 100%
+          );
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 -1px 2px rgba(0, 0, 0, 0.6);
+          inset 0 1px 0 rgba(255, 255, 255, 0.28),
+          0 -1px 2px rgba(0, 0, 0, 0.6);
 }
 
 .hw-wt-antenna-collar::after {
@@ -642,11 +642,11 @@ body:not(.overlay-mode) #root {
   position: absolute;
   inset: 4px 1px 5px;
   background: repeating-linear-gradient(
-    90deg,
-    rgba(0, 0, 0, 0.54) 0px,
-    rgba(0, 0, 0, 0.54) 1.5px,
-    rgba(255, 255, 255, 0.16) 1.5px,
-    rgba(255, 255, 255, 0.16) 3px
+          90deg,
+          rgba(0, 0, 0, 0.54) 0px,
+          rgba(0, 0, 0, 0.54) 1.5px,
+          rgba(255, 255, 255, 0.16) 1.5px,
+          rgba(255, 255, 255, 0.16) 3px
   );
   border-top: 1px solid rgba(0, 0, 0, 0.65);
   border-bottom: 1px solid rgba(0, 0, 0, 0.75);
@@ -700,36 +700,36 @@ body:not(.overlay-mode) #root {
   flex-direction: column;
   box-sizing: border-box;
   background: linear-gradient(
-    90deg,
-    #14181c 0%,
-    #4b5561 28%,
-    #5c6775 38%,
-    #2f353e 68%,
-    #111418 100%
+          90deg,
+          #14181c 0%,
+          #4b5561 28%,
+          #5c6775 38%,
+          #2f353e 68%,
+          #111418 100%
   );
   box-shadow:
-    inset 0 2px 1px rgba(255, 255, 255, 0.28),
-    inset 0 -1px 2px rgba(0, 0, 0, 0.65);
+          inset 0 2px 1px rgba(255, 255, 255, 0.28),
+          inset 0 -1px 2px rgba(0, 0, 0, 0.65);
 }
 
 .hw-wt-knob-knurl {
   flex: 1;
   width: 100%;
   background:
-    linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.52) 0%,
-      rgba(255, 255, 255, 0.14) 30%,
-      rgba(255, 255, 255, 0.04) 55%,
-      rgba(0, 0, 0, 0.58) 100%
-    ),
-    repeating-linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.54) 0px,
-      rgba(0, 0, 0, 0.54) 1.5px,
-      rgba(255, 255, 255, 0.16) 1.5px,
-      rgba(255, 255, 255, 0.16) 3.5px
-    );
+          linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.52) 0%,
+                  rgba(255, 255, 255, 0.14) 30%,
+                  rgba(255, 255, 255, 0.04) 55%,
+                  rgba(0, 0, 0, 0.58) 100%
+          ),
+          repeating-linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.54) 0px,
+                  rgba(0, 0, 0, 0.54) 1.5px,
+                  rgba(255, 255, 255, 0.16) 1.5px,
+                  rgba(255, 255, 255, 0.16) 3.5px
+          );
   border-bottom: 1px solid rgba(0, 0, 0, 0.72);
 }
 
@@ -739,11 +739,11 @@ body:not(.overlay-mode) #root {
   width: 100%;
   flex-shrink: 0;
   background: linear-gradient(
-    90deg,
-    #101317 0%,
-    #363e48 32%,
-    #22272e 68%,
-    #0e1114 100%
+          90deg,
+          #101317 0%,
+          #363e48 32%,
+          #22272e 68%,
+          #0e1114 100%
   );
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
@@ -790,8 +790,8 @@ body:not(.overlay-mode) #root {
   border-radius: 3px 3px 0 0;
   border: 1px solid #07090b;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(0, 0, 0, 0.35) 100%),
-    linear-gradient(90deg, #13161a 0%, #444d59 30%, #262b32 70%, #101316 100%);
+          linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(0, 0, 0, 0.35) 100%),
+          linear-gradient(90deg, #13161a 0%, #444d59 30%, #262b32 70%, #101316 100%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   box-sizing: border-box;
 }
@@ -838,14 +838,14 @@ body:not(.overlay-mode) #root {
   border: 1px solid #0a0c0e;
   border-right: none;
   background:
-    repeating-linear-gradient(
-      180deg,
-      rgba(0, 0, 0, 0.14) 0px,
-      rgba(0, 0, 0, 0.14) 2px,
-      rgba(255, 255, 255, 0.1) 2px,
-      rgba(255, 255, 255, 0.1) 4px
-    ),
-    linear-gradient(90deg, #f0b318 0%, #d99b08 55%, #a87404 100%);
+          repeating-linear-gradient(
+                  180deg,
+                  rgba(0, 0, 0, 0.14) 0px,
+                  rgba(0, 0, 0, 0.14) 2px,
+                  rgba(255, 255, 255, 0.1) 2px,
+                  rgba(255, 255, 255, 0.1) 4px
+          ),
+          linear-gradient(90deg, #f0b318 0%, #d99b08 55%, #a87404 100%);
   color: #161207;
   display: flex;
   flex-direction: column;
@@ -855,9 +855,9 @@ body:not(.overlay-mode) #root {
   cursor: pointer;
   z-index: 2;
   box-shadow:
-    inset 1px 1px 1px rgba(255, 255, 255, 0.42),
-    inset 0 -2px 2px rgba(0, 0, 0, 0.42),
-    -3px 2px 6px rgba(0, 0, 0, 0.6);
+          inset 1px 1px 1px rgba(255, 255, 255, 0.42),
+          inset 0 -2px 2px rgba(0, 0, 0, 0.42),
+          -3px 2px 6px rgba(0, 0, 0, 0.6);
   transition: transform 45ms ease, filter 80ms ease, opacity 120ms ease;
 }
 
@@ -868,8 +868,8 @@ body:not(.overlay-mode) #root {
 .hw-wt-side-ptt:active:not(:disabled) {
   transform: translateX(2px);
   box-shadow:
-    inset 2px 1px 3px rgba(0, 0, 0, 0.55),
-    -1px 1px 2px rgba(0, 0, 0, 0.5);
+          inset 2px 1px 3px rgba(0, 0, 0, 0.55),
+          -1px 1px 2px rgba(0, 0, 0, 0.5);
 }
 
 .hw-wt-side-ptt:disabled {
@@ -1054,14 +1054,14 @@ body:not(.overlay-mode) #root {
   width: 6px;
   flex-shrink: 0;
   background:
-    repeating-linear-gradient(
-      180deg,
-      #1d2126 0px,
-      #252b32 5px,
-      #0c0e11 5.5px,
-      #0c0e11 8.5px,
-      #1a1e23 9px
-    );
+          repeating-linear-gradient(
+                  180deg,
+                  #1d2126 0px,
+                  #252b32 5px,
+                  #0c0e11 5.5px,
+                  #0c0e11 8.5px,
+                  #1a1e23 9px
+          );
   border-top: 1px solid #2c323a;
   border-bottom: 1px solid #07090b;
 }
@@ -1100,26 +1100,26 @@ body:not(.overlay-mode) #root {
   border-radius: 16px 16px 22px 22px;
   background-color: #191d22;
   background-image:
-    linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.34) 0%,
-      rgba(255, 255, 255, 0.045) 22%,
-      rgba(255, 255, 255, 0.065) 50%,
-      rgba(255, 255, 255, 0.04) 78%,
-      rgba(0, 0, 0, 0.38) 100%
-    ),
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.06) 0%,
-      rgba(255, 255, 255, 0.01) 12%,
-      rgba(0, 0, 0, 0.18) 100%
-    );
+          linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.34) 0%,
+                  rgba(255, 255, 255, 0.045) 22%,
+                  rgba(255, 255, 255, 0.065) 50%,
+                  rgba(255, 255, 255, 0.04) 78%,
+                  rgba(0, 0, 0, 0.38) 100%
+          ),
+          linear-gradient(
+                  180deg,
+                  rgba(255, 255, 255, 0.06) 0%,
+                  rgba(255, 255, 255, 0.01) 12%,
+                  rgba(0, 0, 0, 0.18) 100%
+          );
   border: 2px solid #080a0c;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 3px 0 5px rgba(0, 0, 0, 0.42),
-    inset -3px 0 5px rgba(0, 0, 0, 0.52),
-    inset 0 -4px 6px rgba(0, 0, 0, 0.88);
+          inset 0 1px 0 rgba(255, 255, 255, 0.22),
+          inset 3px 0 5px rgba(0, 0, 0, 0.42),
+          inset -3px 0 5px rgba(0, 0, 0, 0.52),
+          inset 0 -4px 6px rgba(0, 0, 0, 0.88);
 }
 
 .hw-wt-chassis::before {
@@ -1148,9 +1148,9 @@ body:not(.overlay-mode) #root {
   border-color: #6b4914;
   color: #ffd27d;
   box-shadow:
-    inset 0 1px 0 rgba(255, 210, 125, 0.25),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.65),
-    0 2px 4px rgba(0, 0, 0, 0.72);
+          inset 0 1px 0 rgba(255, 210, 125, 0.25),
+          inset 0 -2px 0 rgba(0, 0, 0, 0.65),
+          0 2px 4px rgba(0, 0, 0, 0.72);
 }
 
 /* Recessed Well for Lower Controls */
@@ -1160,8 +1160,8 @@ body:not(.overlay-mode) #root {
   border: 1px solid #07090b;
   border-radius: 6px;
   box-shadow:
-    inset 0 2px 5px rgba(0, 0, 0, 0.88),
-    0 1px 0 rgba(255, 255, 255, 0.07);
+          inset 0 2px 5px rgba(0, 0, 0, 0.88),
+          0 1px 0 rgba(255, 255, 255, 0.07);
   flex-shrink: 0;
 }
 
@@ -1217,9 +1217,9 @@ body:not(.overlay-mode) #root {
   cursor: pointer;
   user-select: none;
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.2),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.6),
-    0 3px 6px rgba(0, 0, 0, 0.72);
+          inset 0 1px 1px rgba(255, 255, 255, 0.2),
+          inset 0 -3px 0 rgba(0, 0, 0, 0.6),
+          0 3px 6px rgba(0, 0, 0, 0.72);
   transition: transform 45ms ease, box-shadow 45ms ease, filter 80ms ease;
 }
 
@@ -1230,8 +1230,8 @@ body:not(.overlay-mode) #root {
 .hw-vfo-key:active {
   transform: translateY(2px);
   box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.85),
-    0 1px 1px rgba(0, 0, 0, 0.6);
+          inset 0 2px 4px rgba(0, 0, 0, 0.85),
+          0 1px 1px rgba(0, 0, 0, 0.6);
 }
 
 /* Channel Dropdown Popover (floats over LCD without pushing layout) */
@@ -1249,8 +1249,8 @@ body:not(.overlay-mode) #root {
   border: 1px solid #07090b;
   border-radius: 6px;
   box-shadow:
-    0 12px 24px rgba(0, 0, 0, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+          0 12px 24px rgba(0, 0, 0, 0.85),
+          inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 /* Inline 1-line LCD Status / Error / OSD Toast (zero layout shift) */
@@ -1335,9 +1335,9 @@ body:not(.overlay-mode) #root {
   border: 1px solid var(--hw-seam-dark);
   border-radius: var(--hw-radius-panel);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
-    0 14px 32px rgba(0, 0, 0, 0.84);
+          inset 0 1px 0 rgba(255, 255, 255, 0.12),
+          inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+          0 14px 32px rgba(0, 0, 0, 0.84);
   color: #d6dce2;
   font-family: var(--hw-font-mono);
 }
@@ -1427,8 +1427,8 @@ body:not(.overlay-mode) #root {
 .hw-select:focus {
   border-color: rgba(245, 166, 35, 0.72);
   box-shadow:
-    var(--hw-shadow-recessed),
-    0 0 0 1px rgba(245, 166, 35, 0.28);
+          var(--hw-shadow-recessed),
+          0 0 0 1px rgba(245, 166, 35, 0.28);
 }
 
 .hw-input:disabled,
@@ -1657,9 +1657,9 @@ body:not(.overlay-mode) #root {
   border: 1px solid #090b0e;
   border-radius: 16px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 -2px 4px rgba(0, 0, 0, 0.7),
-    0 18px 40px rgba(0, 0, 0, 0.78);
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          inset 0 -2px 4px rgba(0, 0, 0, 0.7),
+          0 18px 40px rgba(0, 0, 0, 0.78);
   color: #d6dce2;
   font-family: var(--hw-font-mono);
 }
@@ -1691,27 +1691,60 @@ body:not(.overlay-mode) #root {
    Hardware Presence Toast (amber-LCD card)
    ========================================================================== */
 
+@keyframes hw-toast-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 .hw-toast-stack {
   position: fixed;
+  top: 14px;
   right: 14px;
-  bottom: 14px;
   z-index: 70;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 8px;
-  max-width: 280px;
+  max-width: 292px;
   pointer-events: none;
+}
+
+.hw-toast-stack.standalone {
+  inset: 0;
+  top: 0;
+  right: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  padding: 8px 10px 22px 20px;
+  box-sizing: border-box;
+  justify-content: flex-start;
+  align-items: flex-end;
+  overflow: hidden;
 }
 
 .hw-presence-toast {
   pointer-events: auto;
+  width: 100%;
+  max-width: 292px;
   padding: 4px;
   background-color: #14171b;
   border: 1px solid rgba(245, 166, 35, 0.55);
   border-radius: 6px;
   box-shadow:
-    0 10px 24px rgba(0, 0, 0, 0.8),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+          0 10px 20px rgba(0, 0, 0, 0.72),
+          inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: hw-toast-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.hw-toast-stack.standalone .hw-presence-toast {
+  pointer-events: none;
 }
 
 .hw-presence-toast-cavity {
@@ -1747,8 +1780,3 @@ body:not(.overlay-mode) #root {
 .hw-presence-toast-close:hover {
   background-color: rgba(245, 166, 35, 0.14);
 }
-
-
-
-
-

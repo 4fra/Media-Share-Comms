@@ -18,10 +18,10 @@
   --aero-radius-sm: 6px;
 
   --aero-body-bg:
-    radial-gradient(circle at 12% 14%, rgba(167, 243, 255, 0.88) 0%, transparent 42%),
-    radial-gradient(circle at 86% 18%, rgba(125, 211, 252, 0.72) 0%, transparent 38%),
-    radial-gradient(circle at 74% 88%, rgba(134, 239, 172, 0.45) 0%, transparent 40%),
-    linear-gradient(155deg, #0b5aa2 0%, #1d8bd2 36%, #61ccf2 72%, #c9f2ff 100%);
+          radial-gradient(circle at 12% 14%, rgba(167, 243, 255, 0.88) 0%, transparent 42%),
+          radial-gradient(circle at 86% 18%, rgba(125, 211, 252, 0.72) 0%, transparent 38%),
+          radial-gradient(circle at 74% 88%, rgba(134, 239, 172, 0.45) 0%, transparent 40%),
+          linear-gradient(155deg, #0b5aa2 0%, #1d8bd2 36%, #61ccf2 72%, #c9f2ff 100%);
   --aero-scroll-track: rgba(186, 230, 253, 0.4);
   --aero-scroll-thumb: linear-gradient(180deg, #87d6ff 0%, #3092d9 52%, #1d75bc 100%);
   --aero-scroll-thumb-hover: linear-gradient(180deg, #a7e4ff 0%, #3ba4ef 52%, #1f82cf 100%);
@@ -114,10 +114,10 @@
   --aero-badge-ink: #0c4d80;
 
   --aero-receiver-bg: linear-gradient(
-    180deg,
-    rgba(244, 252, 255, 0.94) 0%,
-    rgba(209, 239, 255, 0.92) 52%,
-    rgba(227, 246, 255, 0.95) 100%
+          180deg,
+          rgba(244, 252, 255, 0.94) 0%,
+          rgba(209, 239, 255, 0.92) 52%,
+          rgba(227, 246, 255, 0.95) 100%
   );
   --aero-receiver-border: #6ab0dc;
   --aero-receiver-shadow: 0 4px 14px rgba(10, 58, 102, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
@@ -168,10 +168,10 @@
   --aero-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 
   --aero-body-bg:
-    radial-gradient(circle at 14% 16%, rgba(46, 148, 214, 0.28) 0%, transparent 45%),
-    radial-gradient(circle at 86% 20%, rgba(28, 128, 168, 0.24) 0%, transparent 42%),
-    radial-gradient(circle at 72% 88%, rgba(36, 130, 96, 0.2) 0%, transparent 42%),
-    linear-gradient(160deg, #060d17 0%, #0d1c2e 48%, #10263c 100%);
+          radial-gradient(circle at 14% 16%, rgba(46, 148, 214, 0.28) 0%, transparent 45%),
+          radial-gradient(circle at 86% 20%, rgba(28, 128, 168, 0.24) 0%, transparent 42%),
+          radial-gradient(circle at 72% 88%, rgba(36, 130, 96, 0.2) 0%, transparent 42%),
+          linear-gradient(160deg, #060d17 0%, #0d1c2e 48%, #10263c 100%);
   --aero-scroll-track: rgba(20, 38, 58, 0.55);
   --aero-scroll-thumb: linear-gradient(180deg, #4b7da8 0%, #275178 52%, #1a3a58 100%);
   --aero-scroll-thumb-hover: linear-gradient(180deg, #5d97c8 0%, #316492 52%, #20496e 100%);
@@ -264,10 +264,10 @@
   --aero-badge-ink: #cfe7fc;
 
   --aero-receiver-bg: linear-gradient(
-    180deg,
-    rgba(38, 56, 76, 0.94) 0%,
-    rgba(20, 33, 48, 0.96) 52%,
-    rgba(14, 24, 36, 0.98) 100%
+          180deg,
+          rgba(38, 56, 76, 0.94) 0%,
+          rgba(20, 33, 48, 0.96) 52%,
+          rgba(14, 24, 36, 0.98) 100%
   );
   --aero-receiver-border: rgba(96, 152, 198, 0.48);
   --aero-receiver-shadow: 0 -2px 18px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.18);
@@ -337,7 +337,8 @@ body.overlay-mode {
   user-select: none;
 }
 
-body.chat-overlay-mode {
+body.chat-overlay-mode,
+body.toast-overlay-mode {
   background: transparent !important;
   overflow: hidden;
   user-select: none;
@@ -410,8 +411,8 @@ body.chat-overlay-mode {
 .aero-btn:hover:not(:disabled) {
   filter: brightness(1.04);
   box-shadow:
-    0 2px 8px rgba(24, 134, 214, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+          0 2px 8px rgba(24, 134, 214, 0.34),
+          inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 .aero-btn:active:not(:disabled) {
@@ -428,11 +429,11 @@ body.chat-overlay-mode {
   color: #ffffff;
   text-shadow: 0 1px 1px rgba(7, 46, 82, 0.65);
   background: linear-gradient(
-    180deg,
-    #70d2ff 0%,
-    #259ee8 48%,
-    #0e79c4 52%,
-    #21a0e8 100%
+          180deg,
+          #70d2ff 0%,
+          #259ee8 48%,
+          #0e79c4 52%,
+          #21a0e8 100%
   );
   border-color: #0b64a6;
 }
@@ -441,11 +442,11 @@ body.chat-overlay-mode {
   color: #ffffff;
   text-shadow: 0 1px 1px rgba(10, 74, 28, 0.65);
   background: linear-gradient(
-    180deg,
-    #8ef5a4 0%,
-    #2ec956 48%,
-    #169e3a 52%,
-    #29bc4e 100%
+          180deg,
+          #8ef5a4 0%,
+          #2ec956 48%,
+          #169e3a 52%,
+          #29bc4e 100%
   );
   border-color: #137f30;
 }
@@ -460,11 +461,11 @@ body.chat-overlay-mode {
   color: #ffffff;
   text-shadow: 0 1px 1px rgba(107, 13, 13, 0.65);
   background: linear-gradient(
-    180deg,
-    #ff9c9c 0%,
-    #ea4444 48%,
-    #c41f1f 52%,
-    #df3838 100%
+          180deg,
+          #ff9c9c 0%,
+          #ea4444 48%,
+          #c41f1f 52%,
+          #df3838 100%
   );
   border-color: #9b1c1c;
 }
@@ -496,8 +497,8 @@ body.chat-overlay-mode {
 .aero-input:focus {
   border-color: #1685d4;
   box-shadow:
-    inset 0 1px 2px rgba(13, 66, 114, 0.1),
-    0 0 0 3px rgba(56, 189, 248, 0.34);
+          inset 0 1px 2px rgba(13, 66, 114, 0.1),
+          0 0 0 3px rgba(56, 189, 248, 0.34);
 }
 
 .aero-label {
@@ -583,10 +584,10 @@ body.chat-overlay-mode {
   position: absolute;
   border-radius: 50%;
   background: radial-gradient(
-    circle at 32% 28%,
-    rgba(255, 255, 255, 0.92),
-    rgba(137, 232, 255, 0.32) 58%,
-    rgba(255, 255, 255, 0.08) 100%
+          circle at 32% 28%,
+          rgba(255, 255, 255, 0.92),
+          rgba(137, 232, 255, 0.32) 58%,
+          rgba(255, 255, 255, 0.08) 100%
   );
   border: 1px solid rgba(255, 255, 255, 0.6);
   box-shadow: inset 0 -4px 10px rgba(14, 116, 194, 0.16);
@@ -1637,8 +1638,8 @@ body.chat-overlay-mode {
   text-shadow: 0 1px 2px rgba(4, 30, 56, 0.8);
   background: linear-gradient(180deg, #5cc9ff 0%, #1582cf 52%, #0a63a8 100%);
   box-shadow:
-    0 4px 14px rgba(4, 24, 48, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+          0 4px 14px rgba(4, 24, 48, 0.6),
+          inset 0 1px 0 rgba(255, 255, 255, 0.75);
   cursor: pointer;
   z-index: 5;
 }
@@ -1809,8 +1810,8 @@ body.chat-overlay-mode {
   border: 2px dashed var(--aero-dropzone-hover-border);
   background: var(--aero-dropzone-hover-bg);
   box-shadow:
-    0 0 0 4px rgba(56, 189, 248, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+          0 0 0 4px rgba(56, 189, 248, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.65);
   backdrop-filter: blur(4px);
 }
 
@@ -1839,11 +1840,11 @@ body.chat-overlay-mode {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(
-    180deg,
-    #8ef5ff 0%,
-    #36b5f5 46%,
-    #0e79c4 52%,
-    #2ea4ea 100%
+          180deg,
+          #8ef5ff 0%,
+          #36b5f5 46%,
+          #0e79c4 52%,
+          #2ea4ea 100%
   );
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
   transition: width 0.16s ease;
@@ -2076,44 +2077,44 @@ body.chat-overlay-mode {
   padding: 3px;
   background: var(--wt-burst-border);
   clip-path: polygon(
-    0% 8%,
-    6% 0%,
-    13% 7%,
-    20% 0%,
-    27% 7%,
-    34% 0%,
-    41% 7%,
-    48% 0%,
-    55% 7%,
-    62% 0%,
-    69% 7%,
-    76% 0%,
-    83% 7%,
-    90% 0%,
-    96% 7%,
-    100% 2%,
-    97% 28%,
-    100% 50%,
-    97% 72%,
-    100% 98%,
-    94% 92%,
-    87% 100%,
-    80% 93%,
-    73% 100%,
-    66% 93%,
-    59% 100%,
-    52% 93%,
-    45% 100%,
-    38% 93%,
-    31% 100%,
-    24% 93%,
-    17% 100%,
-    10% 93%,
-    3% 100%,
-    0% 92%,
-    3% 68%,
-    0% 50%,
-    3% 30%
+          0% 8%,
+          6% 0%,
+          13% 7%,
+          20% 0%,
+          27% 7%,
+          34% 0%,
+          41% 7%,
+          48% 0%,
+          55% 7%,
+          62% 0%,
+          69% 7%,
+          76% 0%,
+          83% 7%,
+          90% 0%,
+          96% 7%,
+          100% 2%,
+          97% 28%,
+          100% 50%,
+          97% 72%,
+          100% 98%,
+          94% 92%,
+          87% 100%,
+          80% 93%,
+          73% 100%,
+          66% 93%,
+          59% 100%,
+          52% 93%,
+          45% 100%,
+          38% 93%,
+          31% 100%,
+          24% 93%,
+          17% 100%,
+          10% 93%,
+          3% 100%,
+          0% 92%,
+          3% 68%,
+          0% 50%,
+          3% 30%
   );
 }
 
@@ -2123,44 +2124,44 @@ body.chat-overlay-mode {
   background: var(--wt-burst-bg);
   color: var(--wt-burst-ink);
   clip-path: polygon(
-    0% 8%,
-    6% 0%,
-    13% 7%,
-    20% 0%,
-    27% 7%,
-    34% 0%,
-    41% 7%,
-    48% 0%,
-    55% 7%,
-    62% 0%,
-    69% 7%,
-    76% 0%,
-    83% 7%,
-    90% 0%,
-    96% 7%,
-    100% 2%,
-    97% 28%,
-    100% 50%,
-    97% 72%,
-    100% 98%,
-    94% 92%,
-    87% 100%,
-    80% 93%,
-    73% 100%,
-    66% 93%,
-    59% 100%,
-    52% 93%,
-    45% 100%,
-    38% 93%,
-    31% 100%,
-    24% 93%,
-    17% 100%,
-    10% 93%,
-    3% 100%,
-    0% 92%,
-    3% 68%,
-    0% 50%,
-    3% 30%
+          0% 8%,
+          6% 0%,
+          13% 7%,
+          20% 0%,
+          27% 7%,
+          34% 0%,
+          41% 7%,
+          48% 0%,
+          55% 7%,
+          62% 0%,
+          69% 7%,
+          76% 0%,
+          83% 7%,
+          90% 0%,
+          96% 7%,
+          100% 2%,
+          97% 28%,
+          100% 50%,
+          97% 72%,
+          100% 98%,
+          94% 92%,
+          87% 100%,
+          80% 93%,
+          73% 100%,
+          66% 93%,
+          59% 100%,
+          52% 93%,
+          45% 100%,
+          38% 93%,
+          31% 100%,
+          24% 93%,
+          17% 100%,
+          10% 93%,
+          3% 100%,
+          0% 92%,
+          3% 68%,
+          0% 50%,
+          3% 30%
   );
 }
 
@@ -2235,4 +2236,3 @@ body.chat-overlay-mode {
     transform: translate3d(0, 0, 0) scale(1);
   }
 }
-

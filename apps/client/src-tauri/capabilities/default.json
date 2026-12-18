@@ -1,8 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for main, overlay, and chat_overlay windows",
-  "windows": ["main", "overlay", "chat_overlay"],
+  "description": "Default desktop capabilities for main, overlay, chat_overlay, and toast_overlay windows",
+  "windows": [
+    "main",
+    "overlay",
+    "chat_overlay",
+    "toast_overlay"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

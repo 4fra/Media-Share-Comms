@@ -13,6 +13,7 @@ use tauri::Emitter;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::chat_overlay;
+use crate::toast_overlay;
 use crate::overlay::{self, OverlayCommandEvent, OverlayPosition};
 use crate::tray::{self, PresenceStatus};
 
@@ -135,6 +136,19 @@ pub fn push_chat_overlay_message(
 #[tauri::command]
 pub fn hide_chat_overlay(app: AppHandle) -> Result<(), String> {
     chat_overlay::hide_chat_overlay(&app)
+}
+
+#[tauri::command]
+pub fn push_toast_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    toast_overlay::push_toast_overlay(&app, payload)
+}
+
+#[tauri::command]
+pub fn hide_toast_overlay(app: AppHandle) -> Result<(), String> {
+    toast_overlay::hide_toast_overlay(&app)
 }
 
 #[tauri::command]

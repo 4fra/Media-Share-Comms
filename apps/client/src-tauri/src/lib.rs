@@ -3,6 +3,7 @@ mod commands;
 mod context_menu;
 mod overlay;
 mod quick_send;
+mod toast_overlay;
 mod tray;
 
 use tauri::{Manager, WindowEvent};
@@ -75,6 +76,7 @@ pub fn run() {
         .setup(|app| {
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
+            toast_overlay::init_toast_overlay(app.handle())?;
             tray::init_tray(app.handle())?;
             context_menu::init_context_menu(app.handle());
 
@@ -115,6 +117,11 @@ pub fn run() {
                     api.prevent_close();
                 }
             }
+            toast_overlay::TOAST_OVERLAY_WINDOW_LABEL => {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                }
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -127,6 +134,8 @@ pub fn run() {
             commands::send_overlay_command,
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
+            commands::push_toast_overlay,
+            commands::hide_toast_overlay,
             commands::set_presence_in_tray,
             commands::set_volume_in_tray,
             commands::check_update,

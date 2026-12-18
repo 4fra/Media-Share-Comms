@@ -33,7 +33,10 @@ import {
 } from "./components/Modals";
 import type { PendingUpdateInfo } from "./components/Modals";
 import { OverlayWindow } from "./components/OverlayWindow";
-import { PresenceToastStack } from "./components/PresenceToastStack";
+import {
+  PresenceToastOverlayWindow,
+  PresenceToastStack,
+} from "./components/PresenceToastStack";
 import type {
   PresenceToastItem,
   PresenceToastTone,
@@ -87,7 +90,11 @@ const CHAT_OVERLAY_TTL_MS = 7000;
 const CHAT_OVERLAY_EXIT_LEAD_MS = 320;
 const HOLOGRAM_OUT_LEAD_MS = 320;
 
-function detectWindowMode(): "main" | "overlay" | "chat-overlay" {
+function detectWindowMode():
+  | "main"
+  | "overlay"
+  | "chat-overlay"
+  | "toast-overlay" {
   const params = new URLSearchParams(window.location.search);
   const win = params.get("window");
   if (win === "overlay") {
@@ -95,6 +102,9 @@ function detectWindowMode(): "main" | "overlay" | "chat-overlay" {
   }
   if (win === "chat-overlay") {
     return "chat-overlay";
+  }
+  if (win === "toast-overlay") {
+    return "toast-overlay";
   }
   return "main";
 }
@@ -479,12 +489,17 @@ function MainApp() {
   const pushPresenceToast = useCallback(
     (username: string, subtitle: string, tone: PresenceToastTone = "online") => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, username, subtitle, tone }]);
+      const toast: PresenceToastItem = { id, username, subtitle, tone };
+      if (isTauri) {
+        void nativeBridge.pushPresenceToast(toast);
+        return;
+      }
+      setToasts((prev) => [...prev.slice(-3), toast]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((item) => item.id !== id));
       }, 5200);
     },
-    [],
+    [isTauri],
   );
 
   const triggerNudgeShake = useCallback(() => {
@@ -1182,6 +1197,8 @@ function MainApp() {
     const currentToken = tokenRef.current;
     stopOverlayNow();
     clearAllChatOverlays();
+    setToasts([]);
+    void nativeBridge.hidePresenceToastOverlay();
     wsClientRef.current?.disconnect();
     wsClientRef.current = null;
 
@@ -2090,12 +2107,14 @@ function MainApp() {
         <WalkieTalkieOverlayStack messages={browserChatOverlayItems} />
       )}
 
-      <PresenceToastStack
-        toasts={toasts}
-        onDismiss={(id) =>
-          setToasts((prev) => prev.filter((item) => item.id !== id))
-        }
-      />
+      {!isTauri && (
+        <PresenceToastStack
+          toasts={toasts}
+          onDismiss={(id) =>
+            setToasts((prev) => prev.filter((item) => item.id !== id))
+          }
+        />
+      )}
     </main>
   );
 }
@@ -2109,16 +2128,26 @@ export function App() {
       applyDocumentTheme(nextTheme);
     });
 
-    document.body.classList.remove("overlay-mode", "chat-overlay-mode");
+    document.body.classList.remove(
+      "overlay-mode",
+      "chat-overlay-mode",
+      "toast-overlay-mode",
+    );
     if (mode === "overlay") {
       document.body.classList.add("overlay-mode");
     } else if (mode === "chat-overlay") {
       document.body.classList.add("chat-overlay-mode");
+    } else if (mode === "toast-overlay") {
+      document.body.classList.add("toast-overlay-mode");
     }
 
     return () => {
       unsubscribeTheme();
-      document.body.classList.remove("overlay-mode", "chat-overlay-mode");
+      document.body.classList.remove(
+        "overlay-mode",
+        "chat-overlay-mode",
+        "toast-overlay-mode",
+      );
     };
   }, [mode]);
 
@@ -2127,6 +2156,9 @@ export function App() {
   }
   if (mode === "chat-overlay") {
     return <ChatOverlayWindow />;
+  }
+  if (mode === "toast-overlay") {
+    return <PresenceToastOverlayWindow />;
   }
   return <MainApp />;
 }

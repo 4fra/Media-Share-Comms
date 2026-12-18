@@ -34,6 +34,15 @@ export interface UpdaterProgressEvent {
   contentLength?: number;
 }
 
+export type PresenceToastTone = "online" | "offline" | "nudge";
+
+export interface PresenceToastPayload {
+  id: string;
+  username: string;
+  subtitle: string;
+  tone?: PresenceToastTone;
+}
+
 /**
  * Events emitted from the native system tray menu back to the main React UI
  * for two-way state sync (mute, AFK/DND, check updates, focus window).
@@ -82,6 +91,12 @@ export interface NativeBridge {
   onChatOverlayMessage(handler: (message: ChatMessage) => void): Unsubscribe;
   onChatOverlayClear(handler: () => void): Unsubscribe;
 
+  // Dedicated transparent click-through top-right presence toast overlay
+  pushPresenceToast(toast: PresenceToastPayload): Promise<void>;
+  hidePresenceToastOverlay(): Promise<void>;
+  onPresenceToast(handler: (toast: PresenceToastPayload) => void): Unsubscribe;
+  onPresenceToastClear(handler: () => void): Unsubscribe;
+
   // Theme sync between Main, Media Overlay, and Chat Overlay windows
   broadcastTheme(theme: AeroTheme): Promise<void>;
   onThemeChange(handler: (theme: AeroTheme) => void): Unsubscribe;
@@ -106,17 +121,21 @@ export interface NativeBridge {
 
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
 const CHAT_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:chat-overlay";
+const TOAST_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:toast-overlay";
 const THEME_BROADCAST_CHANNEL = "media-share-comms:theme";
 const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
 const THEME_STORAGE_KEY = "msc:theme";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
 const CHAT_OVERLAY_MESSAGE_EVENT = "chat_overlay:message";
 const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
+const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
+const TOAST_OVERLAY_CLEAR_EVENT = "toast_overlay:clear";
 const THEME_CHANGE_EVENT = "ui:theme";
 const TRAY_ACTION_EVENT = "tray:action";
 const UPDATER_PROGRESS_EVENT = "updater:progress";
 const OVERLAY_WINDOW_LABEL = "overlay";
 const CHAT_OVERLAY_WINDOW_LABEL = "chat_overlay";
+const TOAST_OVERLAY_WINDOW_LABEL = "toast_overlay";
 const MAIN_WINDOW_LABEL = "main";
 
 function isTauriEnvironment(): boolean {
@@ -398,6 +417,82 @@ export const nativeBridge: NativeBridge = {
     };
   },
 
+  async pushPresenceToast(toast) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("push_toast_overlay", { payload: toast });
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(TOAST_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "push", toast });
+      channel.close();
+    }
+  },
+
+  async hidePresenceToastOverlay() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("hide_toast_overlay");
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(TOAST_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "clear" });
+      channel.close();
+    }
+  },
+
+  onPresenceToast(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<PresenceToastPayload>(
+        TOAST_OVERLAY_PUSH_EVENT,
+        TOAST_OVERLAY_WINDOW_LABEL,
+        handler,
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(TOAST_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown; toast?: PresenceToastPayload } | null;
+      if (data?.type === "push" && data.toast) {
+        handler(data.toast);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  onPresenceToastClear(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<unknown>(
+        TOAST_OVERLAY_CLEAR_EVENT,
+        TOAST_OVERLAY_WINDOW_LABEL,
+        () => {
+          handler();
+        },
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(TOAST_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown } | null;
+      if (data?.type === "clear") {
+        handler();
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
   async broadcastTheme(theme) {
     if (isTauriEnvironment()) {
       try {
@@ -409,6 +504,11 @@ export const nativeBridge: NativeBridge = {
         await emitTo(CHAT_OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
       } catch {
         // Ignore if chat_overlay webview is not yet listening.
+      }
+      try {
+        await emitTo(TOAST_OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
+      } catch {
+        // Ignore if toast_overlay webview is not yet listening.
       }
     }
     if (typeof BroadcastChannel !== "undefined") {
@@ -426,7 +526,11 @@ export const nativeBridge: NativeBridge = {
       const targetLabels =
         currentLabel !== null
           ? [currentLabel]
-          : [OVERLAY_WINDOW_LABEL, CHAT_OVERLAY_WINDOW_LABEL];
+          : [
+            OVERLAY_WINDOW_LABEL,
+            CHAT_OVERLAY_WINDOW_LABEL,
+            TOAST_OVERLAY_WINDOW_LABEL,
+          ];
 
       for (const targetLabel of targetLabels) {
         cleanups.push(
@@ -574,4 +678,3 @@ export interface ContextMenuStatus {
   enabled: boolean;
   targets: string[];
 }
-
