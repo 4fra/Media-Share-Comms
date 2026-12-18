@@ -47,7 +47,6 @@ import type {
   SubmitFilePayload,
   SubmitLinkPayload,
 } from "./components/transceiver/MediaDeck";
-import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
 import { ApiClientError, apiClient } from "./services/apiClient";
@@ -1605,32 +1604,25 @@ function MainApp() {
         wsStatus={wsStatus}
         isPlaying={nowPlaying !== null}
         isAdmin={isAdmin}
+        hasActiveRoom={activeRoom !== null}
+        nudgeCooldownSec={nudgeCooldownSec}
+        nudgeBusy={nudgeBusy}
+        onSendNudge={() => void handleSendNudge()}
         onOpenSettings={() => {
           retroSounds.playClick();
           setSettingsOpen(true);
         }}
       >
-        <TopFaceplate
-          currentUser={user}
-          presence={presence}
-          rooms={rooms}
-          activeRoom={activeRoom}
-          members={members}
-          canModerate={canModerate}
-          onSelectRoom={handleSelectRoom}
-          onOpenCreateRoom={() => setCreateRoomOpen(true)}
-          onKickMember={(member) => void handleKickMember(member)}
-          onBanMember={(member) => void handleBanMember(member)}
-          onLogout={() => void handleLogout()}
-        />
-
         <MediaDeck
           activeTab={activeTab}
           onChangeTab={setActiveTab}
           currentUser={user}
+          presence={presence}
           wsStatus={wsStatus}
           canModerate={canModerate}
+          rooms={rooms}
           activeRoom={activeRoom}
+          members={members}
           queue={queue}
           nowPlaying={nowPlaying}
           voteSkip={voteSkip}
@@ -1666,19 +1658,20 @@ function MainApp() {
           onModSkip={(entryId) => void handleModSkip(entryId)}
           onModClearQueue={() => void handleModClearQueue()}
           onSendChatMessage={handleSendChatMessage}
+          onSelectRoom={handleSelectRoom}
+          onOpenCreateRoom={() => setCreateRoomOpen(true)}
+          onKickMember={(member) => void handleKickMember(member)}
+          onBanMember={(member) => void handleBanMember(member)}
+          onLogout={() => void handleLogout()}
         />
 
         <LowerControlDeck
-          hasActiveRoom={activeRoom !== null}
-          nudgeCooldownSec={nudgeCooldownSec}
-          nudgeBusy={nudgeBusy}
           volume={volume}
           muted={muted}
           sfxVolume={sfxVolume}
           presence={presence}
           wsStatus={wsStatus}
           clockRttMs={clockRttMs}
-          onSendNudge={() => void handleSendNudge()}
           onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
           onSfxVolumeChange={applySfxVolume}
           onTogglePresence={() => {

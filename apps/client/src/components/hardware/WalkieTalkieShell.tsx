@@ -7,6 +7,10 @@ export interface WalkieTalkieShellProps {
   wsStatus: WsConnectionStatus;
   isPlaying: boolean;
   isAdmin: boolean;
+  hasActiveRoom: boolean;
+  nudgeCooldownSec: number;
+  nudgeBusy: boolean;
+  onSendNudge: () => void;
   onOpenSettings: () => void;
   children: ReactNode;
 }
@@ -39,39 +43,14 @@ async function handleWindowClose(): Promise<void> {
   }
 }
 
-function TorxScrew({
-  top,
-  right,
-  bottom,
-  left,
-}: {
-  top?: number;
-  right?: number;
-  bottom?: number;
-  left?: number;
-}) {
-  return (
-    <span
-      className="hw-wt-screw-bezel"
-      aria-hidden="true"
-      style={{ top, right, bottom, left }}
-    >
-      <span className="hw-wt-screw">
-        <svg width="7" height="7" viewBox="0 0 10 10" fill="none">
-          <path
-            d="M5 1.1L6.1 2.5L7.9 2.3L7.5 4.1L9 5L7.5 5.9L7.9 7.7L6.1 7.5L5 8.9L3.9 7.5L2.1 7.7L2.5 5.9L1 5L2.5 4.1L2.1 2.3L3.9 2.5L5 1.1Z"
-            fill="#0a0c0e"
-          />
-        </svg>
-      </span>
-    </span>
-  );
-}
-
 export function WalkieTalkieShell({
   wsStatus,
   isPlaying,
   isAdmin,
+  hasActiveRoom,
+  nudgeCooldownSec,
+  nudgeBusy,
+  onSendNudge,
   onOpenSettings,
   children,
 }: WalkieTalkieShellProps) {
@@ -83,9 +62,11 @@ export function WalkieTalkieShell({
         ? "amber"
         : "off";
 
+  const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
+
   return (
     <div className="hw-wt-shell">
-      {/* Top 200px transparent zone with tall flexible whip antenna & rotary knob */}
+      {/* Top 180px transparent zone: tall slim whip antenna + knurled rotary knob */}
       <div className="hw-wt-top-zone">
         <div
           className="hw-wt-antenna"
@@ -118,24 +99,50 @@ export function WalkieTalkieShell({
         </div>
       </div>
 
-      {/* Rugged molded radio body with beveled side bumpers */}
+      {/* Unified molded DMR transceiver body + 26px left rail with protruding side PTT */}
       <div className="hw-wt-body-wrap">
-        <div className="hw-wt-bumper hw-wt-bumper--left" aria-hidden="true" />
+        <div className="hw-wt-left-rail">
+          <button
+            type="button"
+            className="hw-wt-side-ptt"
+            disabled={pttDisabled}
+            onClick={onSendNudge}
+            aria-label="Szturchnij"
+            title={
+              nudgeCooldownSec > 0
+                ? `Szturchnij (odczekaj ${nudgeCooldownSec}s)`
+                : "Szturchnij"
+            }
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span className="hw-wt-side-ptt-label">
+              {nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}
+            </span>
+          </button>
+
+          <div className="hw-wt-bumper hw-wt-bumper--left" aria-hidden="true" />
+        </div>
 
         <div className="hw-wt-chassis">
-          {/* Recessed Corner Torx Screws */}
-          <TorxScrew top={5} left={5} />
-          <TorxScrew top={5} right={5} />
-          <TorxScrew bottom={5} left={5} />
-          <TorxScrew bottom={5} right={5} />
-
-          {/* Top Bezel Bar (Window Drag Region — full title, zero ellipsis) */}
+          {/* Slim Top Title Bar (30px, Window Drag Region) */}
           <header
             data-tauri-drag-region
-            className="hw-brushed"
             style={{
-              padding: "5px 9px",
-              margin: "0 14px",
+              height: 30,
+              padding: "0 2px",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
@@ -148,13 +155,13 @@ export function WalkieTalkieShell({
               data-tauri-drag-region
               className="hw-silkscreen"
               style={{
-                color: "#dce2e8",
+                color: "#c8d0d8",
                 fontSize: 10,
-                letterSpacing: "0.1em",
+                letterSpacing: "0.14em",
                 whiteSpace: "nowrap",
               }}
             >
-              Media Share Comms
+              Media Share
             </span>
 
             <div
@@ -171,14 +178,15 @@ export function WalkieTalkieShell({
                 onClick={onOpenSettings}
                 style={{
                   minHeight: 24,
-                  padding: "2px 8px",
-                  fontSize: 9,
-                  letterSpacing: "0.08em",
-                  whiteSpace: "nowrap",
+                  minWidth: 26,
+                  padding: "0 6px",
+                  fontSize: 12,
+                  lineHeight: 1,
                 }}
-                title={isAdmin ? "Ustawienia i panel admina" : "Ustawienia"}
+                aria-label="Ustawienia"
+                title={isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
               >
-                Ustawienia
+                ⚙
               </TactileKey>
 
               <TactileKey
@@ -188,7 +196,7 @@ export function WalkieTalkieShell({
                 style={{
                   minHeight: 24,
                   minWidth: 24,
-                  padding: "2px 6px",
+                  padding: "0 6px",
                   fontSize: 11,
                   lineHeight: 1,
                 }}
@@ -205,7 +213,7 @@ export function WalkieTalkieShell({
                 style={{
                   minHeight: 24,
                   minWidth: 24,
-                  padding: "2px 6px",
+                  padding: "0 6px",
                   fontSize: 12,
                   lineHeight: 1,
                 }}
@@ -217,14 +225,14 @@ export function WalkieTalkieShell({
             </div>
           </header>
 
-          {/* Main Handheld Vertical Content */}
+          {/* Unified Handheld Transceiver Interior */}
           <div
             style={{
               flex: 1,
               minHeight: 0,
               display: "flex",
               flexDirection: "column",
-              gap: 6,
+              gap: 8,
               position: "relative",
             }}
           >

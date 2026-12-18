@@ -4,6 +4,7 @@ export interface LcdBayProps extends HTMLAttributes<HTMLDivElement> {
   label?: string;
   statusText?: string;
   compact?: boolean;
+  flush?: boolean;
   children?: ReactNode;
 }
 
@@ -11,6 +12,7 @@ export function LcdBay({
   label,
   statusText,
   compact = false,
+  flush = false,
   className = "",
   children,
   ...rest
@@ -20,7 +22,7 @@ export function LcdBay({
       <div
         className="hw-lcd-glass"
         style={{
-          padding: compact ? "3px 7px" : "8px 10px",
+          padding: flush ? 0 : compact ? "3px 7px" : "8px 10px",
         }}
       >
         <div className="hw-lcd-content">

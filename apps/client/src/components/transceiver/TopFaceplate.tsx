@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   ActivePresenceStatus,
+  PlaybackPayload,
   RoomMember,
   RoomSummary,
   UserPublic,
+  VoteSkipState,
 } from "@media-share/shared";
 import { LedPip } from "../hardware/LedPip";
-import { TactileKey } from "../hardware/TactileKey";
 import { ChannelSidebar } from "./ChannelSidebar";
 
 export interface TopFaceplateProps {
@@ -16,6 +17,11 @@ export interface TopFaceplateProps {
   activeRoom: RoomSummary | null;
   members: RoomMember[];
   canModerate: boolean;
+  nowPlaying: PlaybackPayload | null;
+  voteSkip: VoteSkipState | null;
+  voteSkipSubmitting: boolean;
+  onVoteSkip: () => void;
+  onModSkip: () => void;
   onSelectRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
   onKickMember: (member: RoomMember) => void;
@@ -30,6 +36,11 @@ export function TopFaceplate({
   activeRoom,
   members,
   canModerate,
+  nowPlaying,
+  voteSkip,
+  voteSkipSubmitting,
+  onVoteSkip,
+  onModSkip,
   onSelectRoom,
   onOpenCreateRoom,
   onKickMember,
@@ -84,44 +95,63 @@ export function TopFaceplate({
     }
   };
 
+  const hasVotedSkip = voteSkip
+    ? voteSkip.voterUserIds.includes(currentUser.id)
+    : false;
+
   const roomLabel = activeRoom
-    ? `${activeRoom.hasPassword ? "* " : ""}${activeRoom.name} · ${members.length} os. · ${activeRoom.maxClipSec}s`
+    ? `${activeRoom.hasPassword ? "* " : ""}${activeRoom.name} · ${members.length} os.`
     : "Brak pokoju";
+
+  const navBtnStyle = {
+    background: "none",
+    border: "none",
+    color: canCycle ? "#f5a623" : "rgba(245, 166, 35, 0.28)",
+    fontFamily: "var(--hw-font-mono)",
+    fontSize: 10,
+    lineHeight: 1,
+    padding: "2px 4px",
+    cursor: canCycle ? "pointer" : "default",
+    flexShrink: 0,
+  } as const;
 
   return (
     <div
       ref={containerRef}
       style={{
         position: "relative",
+        height: 30,
         flexShrink: 0,
+        padding: "0 6px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 6,
+        borderBottom: "1px solid rgba(245, 166, 35, 0.22)",
+        backgroundColor: "rgba(245, 166, 35, 0.05)",
+        zIndex: 10,
       }}
     >
-      {/* Compact bezel channel selector strip (no second stacked LCD box) */}
+      {/* Left: Inline LCD Channel Control [◀] ● Główny · N os. ▾ [▶] */}
       <div
-        className="hw-recessed"
         style={{
-          padding: "3px 4px",
           display: "flex",
           alignItems: "center",
-          gap: 4,
+          gap: 2,
+          minWidth: 0,
+          flexShrink: 1,
         }}
       >
-        <TactileKey
+        <button
           type="button"
           disabled={!canCycle}
           onClick={() => handleCycle(-1)}
-          style={{
-            minHeight: 24,
-            minWidth: 24,
-            padding: "1px 5px",
-            fontSize: 9,
-            flexShrink: 0,
-          }}
+          style={navBtnStyle}
           aria-label="Poprzedni pokój"
           title="Poprzedni pokój"
         >
           ◀
-        </TactileKey>
+        </button>
 
         <button
           type="button"
@@ -129,24 +159,24 @@ export function TopFaceplate({
           aria-haspopup="dialog"
           onClick={() => setPopoverOpen((prev) => !prev)}
           style={{
-            flex: 1,
-            minWidth: 0,
-            height: 24,
-            padding: "0 8px",
-            display: "flex",
+            display: "inline-flex",
             alignItems: "center",
-            justifyContent: "center",
-            gap: 6,
+            gap: 5,
+            minWidth: 0,
+            maxWidth: 195,
+            height: 22,
+            padding: "0 5px",
             background: popoverOpen
-              ? "rgba(245, 166, 35, 0.14)"
-              : "rgba(255, 255, 255, 0.03)",
+              ? "rgba(245, 166, 35, 0.16)"
+              : "transparent",
             border: popoverOpen
-              ? "1px solid rgba(245, 166, 35, 0.45)"
-              : "1px solid rgba(255, 255, 255, 0.06)",
-            borderRadius: 3,
-            color: "#f5a623",
+              ? "1px solid rgba(245, 166, 35, 0.4)"
+              : "1px solid transparent",
+            borderRadius: 2,
+            color: "#ffd27d",
             fontFamily: "var(--hw-font-mono)",
-            fontSize: 11,
+            fontSize: 10,
+            fontWeight: 700,
             cursor: "pointer",
           }}
           title="Kliknij, aby rozwinąć pokoje i uczestników"
@@ -161,58 +191,86 @@ export function TopFaceplate({
           >
             {roomLabel}
           </span>
-          <span
-            style={{
-              fontSize: 10,
-              color: "#a47a2f",
-              flexShrink: 0,
-            }}
-            aria-hidden="true"
-          >
+          <span className="hw-lcd-dim" style={{ fontSize: 9, flexShrink: 0 }}>
             {popoverOpen ? "▴" : "▾"}
           </span>
         </button>
 
-        <TactileKey
+        <button
           type="button"
           disabled={!canCycle}
           onClick={() => handleCycle(1)}
-          style={{
-            minHeight: 24,
-            minWidth: 24,
-            padding: "1px 5px",
-            fontSize: 9,
-            flexShrink: 0,
-          }}
+          style={navBtnStyle}
           aria-label="Następny pokój"
           title="Następny pokój"
         >
           ▶
-        </TactileKey>
-
-        <TactileKey
-          type="button"
-          variant="primary"
-          onClick={() => {
-            setPopoverOpen(false);
-            onOpenCreateRoom();
-          }}
-          style={{
-            minHeight: 24,
-            minWidth: 26,
-            padding: "1px 7px",
-            fontSize: 12,
-            lineHeight: 1,
-            flexShrink: 0,
-          }}
-          aria-label="Nowy pokój"
-          title="Nowy pokój"
-        >
-          +
-        </TactileKey>
+        </button>
       </div>
 
-      {/* Floating Hardware Popover for Rooms, Participants & Account */}
+      {/* Right: Fixed-Height Active Playback Slot (never changes height) */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: 6,
+          minWidth: 0,
+          flex: 1,
+        }}
+      >
+        {nowPlaying ? (
+          <>
+            <span
+              style={{
+                fontSize: 10,
+                color: "#f5a623",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                minWidth: 0,
+              }}
+              title={nowPlaying.title}
+            >
+              ▶ {nowPlaying.title}
+            </span>
+            <button
+              type="button"
+              disabled={voteSkipSubmitting || hasVotedSkip}
+              onClick={canModerate ? onModSkip : onVoteSkip}
+              style={{
+                background: "rgba(245, 166, 35, 0.14)",
+                border: "1px solid rgba(245, 166, 35, 0.35)",
+                borderRadius: 2,
+                color: "#ffd27d",
+                fontFamily: "var(--hw-font-mono)",
+                fontSize: 9,
+                padding: "1px 5px",
+                cursor: voteSkipSubmitting || hasVotedSkip ? "default" : "pointer",
+                opacity: voteSkipSubmitting || hasVotedSkip ? 0.5 : 1,
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+              }}
+            >
+              {voteSkip && !canModerate
+                ? `Pomiń ${voteSkip.votes}/${voteSkip.required}`
+                : "Pomiń"}
+            </button>
+          </>
+        ) : (
+          <span
+            className="hw-lcd-dim"
+            style={{
+              fontSize: 10,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {activeRoom ? `maks. ${activeRoom.maxClipSec}s` : ""}
+          </span>
+        )}
+      </div>
+
+      {/* Floating Hardware Popover for Rooms, Participants, + Nowy & Wyloguj */}
       {popoverOpen && (
         <div
           className="hw-channel-popover"
