@@ -92,7 +92,8 @@ pub fn init_chat_overlay(app: &AppHandle) -> tauri::Result<()> {
         configure_overlay_no_focus_steal(&chat_window);
         let _ = chat_window.set_always_on_top(true);
         let _ = chat_window.set_skip_taskbar(true);
-        let _ = chat_window.set_ignore_cursor_events(true);
+        // Click-through cannot be applied on Linux before the hidden window has been
+        // realized; it is set in `push_chat_overlay_message` after showing it.
         place_chat_overlay_bottom_right(&chat_window);
     }
     Ok(())
@@ -109,10 +110,11 @@ pub fn push_chat_overlay_message(
         .ok_or_else(|| "Chat overlay window is not available".to_string())?;
 
     place_chat_overlay_bottom_right(&chat_window);
-    let _ = chat_window.set_ignore_cursor_events(true);
     let _ = chat_window.set_always_on_top(true);
     let _ = chat_window.set_skip_taskbar(true);
     show_overlay_without_focus(&chat_window)?;
+    // Apply click-through only after the native window is visible/realized.
+    let _ = chat_window.set_ignore_cursor_events(true);
 
     app.emit_to(CHAT_OVERLAY_WINDOW_LABEL, CHAT_OVERLAY_MESSAGE_EVENT, &payload)
         .map_err(|err| format!("Failed to emit chat overlay message: {err}"))?;

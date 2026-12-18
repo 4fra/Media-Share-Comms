@@ -89,7 +89,8 @@ pub fn init_toast_overlay(app: &AppHandle) -> tauri::Result<()> {
         configure_overlay_no_focus_steal(&toast_window);
         let _ = toast_window.set_always_on_top(true);
         let _ = toast_window.set_skip_taskbar(true);
-        let _ = toast_window.set_ignore_cursor_events(true);
+        // Click-through cannot be applied on Linux before the hidden window has been
+        // realized; it is set in `push_toast_overlay` after showing it.
         place_toast_overlay_top_right(&toast_window);
     }
     Ok(())
@@ -104,10 +105,11 @@ pub fn push_toast_overlay(app: &AppHandle, payload: serde_json::Value) -> Result
         .ok_or_else(|| "Toast overlay window is not available".to_string())?;
 
     place_toast_overlay_top_right(&toast_window);
-    let _ = toast_window.set_ignore_cursor_events(true);
     let _ = toast_window.set_always_on_top(true);
     let _ = toast_window.set_skip_taskbar(true);
     show_overlay_without_focus(&toast_window)?;
+    // Apply click-through only after the native window is visible/realized.
+    let _ = toast_window.set_ignore_cursor_events(true);
 
     app.emit_to(TOAST_OVERLAY_WINDOW_LABEL, TOAST_OVERLAY_PUSH_EVENT, &payload)
         .map_err(|err| format!("Failed to emit toast overlay item: {err}"))?;
