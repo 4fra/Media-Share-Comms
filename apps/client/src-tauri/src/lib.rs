@@ -19,13 +19,59 @@ where
         .any(|arg| arg.as_ref() == MINIMIZED_STARTUP_ARG)
 }
 
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(config_dir) = quick_send::resolve_app_config_dir() {
+            let _ = std::fs::create_dir_all(&config_dir);
+            let log_path = config_dir.join("crash.log");
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+            {
+                use std::io::Write;
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let bt = std::backtrace::Backtrace::force_capture();
+                let _ = writeln!(file, "=== PANIC (unix={ts}) ===\n{info}\n{bt}\n");
+            }
+        }
+        default_hook(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_hook();
+
     if let Some(exit_code) = quick_send::try_handle_cli_before_gui() {
         std::process::exit(exit_code);
     }
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !should_start_minimized(&args) {
+                tray::focus_main_window(app);
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![MINIMIZED_STARTUP_ARG]),
+        ))
+        .plugin(tauri_plugin_updater::Builder::new().build());
+
+    let mut builder = builder.manage(tray::TrayState::default());
+    if let Some(overlay_state) = overlay::create_initial_overlay_state() {
+        builder = builder.manage(overlay_state);
+    }
+
+    builder
         .setup(|app| {
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
@@ -37,6 +83,7 @@ pub fn run() {
                 if start_minimized {
                     let _ = main_window.hide();
                 } else {
+                    let _ = main_window.unminimize();
                     let _ = main_window.show();
                     let _ = main_window.set_focus();
                 }
@@ -88,17 +135,7 @@ pub fn run() {
             commands::clear_quick_send_session,
             commands::get_context_menu_status,
             commands::set_context_menu_enabled,
-        ]);
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![MINIMIZED_STARTUP_ARG]),
-        ))
-        .plugin(tauri_plugin_updater::Builder::new().build());
-
-    builder
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Media Share Comms desktop application");
 }

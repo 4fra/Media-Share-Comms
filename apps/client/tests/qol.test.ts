@@ -194,7 +194,7 @@ describe("Theme & SFX volume persistence", () => {
   });
 });
 
-describe("RetroSoundEngine (Frutiger Aero bundled WAV playback)", () => {
+describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
   const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
   const originalFetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
   const originalAudioDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Audio");
@@ -219,18 +219,25 @@ describe("RetroSoundEngine (Frutiger Aero bundled WAV playback)", () => {
     }
   });
 
-  it("maps all 6 UI sound IDs to bundled WAV assets", () => {
+  it("maps all 11 UI sound IDs to bundled WAV/MP3 assets", () => {
     const ids: RetroSoundId[] = [
       "buddyOnline",
-      "newClipPop",
-      "nudge",
+      "buddyOffline",
+      "messageIn",
+      "messageOut",
+      "hologramIn",
+      "hologramOut",
+      "roomSwitch",
+      "ptt",
+      "volumeClick",
       "click",
-      "success",
       "errorBonk",
     ];
     for (const id of ids) {
       expect(typeof RETRO_SOUND_ASSETS[id]).toBe("string");
-      expect(RETRO_SOUND_ASSETS[id]).toMatch(/\.wav(?:$|\?)|^data:audio\/wav/);
+      expect(RETRO_SOUND_ASSETS[id]).toMatch(
+        /\.(?:wav|mp3)(?:$|\?)|^data:audio\/(?:wav|mpeg)/,
+      );
     }
   });
 
@@ -254,8 +261,13 @@ describe("RetroSoundEngine (Frutiger Aero bundled WAV playback)", () => {
     expect(engine.getSfxVolume()).toBe(0);
 
     engine.playBuddyOnline();
-    engine.playNewClipPop();
-    engine.playNudge();
+    engine.playBuddyOffline();
+    engine.playMessageIn();
+    engine.playMessageOut();
+    engine.playHologramIn();
+    engine.playHologramOut();
+    engine.playRoomSwitch();
+    engine.playPtt();
     engine.playClick();
     engine.playSuccess();
     engine.playErrorBonk();

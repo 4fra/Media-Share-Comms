@@ -702,14 +702,27 @@ pub(crate) fn is_window_visible_platform(window: &Window) -> bool {
     window.is_visible().unwrap_or(false)
 }
 
+/// Creates `OverlayState` early (before windows are created) using the resolved
+/// per-user config directory so early IPC or window events never race `init_overlay`.
+pub fn create_initial_overlay_state() -> Option<OverlayState> {
+    let config_dir = crate::quick_send::resolve_app_config_dir()?;
+    let position_path = config_dir.join(OVERLAY_POSITION_FILE);
+    let initial = read_position_from_path(&position_path);
+    Some(OverlayState::new(position_path, initial))
+}
+
 /// Initializes managed overlay state, loads persisted coordinates, configures
 /// WebView autoplay policies, and applies non-focus-stealing overlay hints.
 pub fn init_overlay(app: &AppHandle) -> tauri::Result<()> {
-    let config_dir = app.path().app_config_dir()?;
-    let position_path = config_dir.join(OVERLAY_POSITION_FILE);
-    let initial = read_position_from_path(&position_path);
-
-    app.manage(OverlayState::new(position_path, initial));
+    let initial = if let Some(state) = app.try_state::<OverlayState>() {
+        state.cached_position()
+    } else {
+        let config_dir = app.path().app_config_dir()?;
+        let position_path = config_dir.join(OVERLAY_POSITION_FILE);
+        let initial = read_position_from_path(&position_path);
+        app.manage(OverlayState::new(position_path, initial));
+        initial
+    };
 
     if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         configure_webview_autoplay(&main_window);
@@ -740,7 +753,9 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
     };
     let reported_pos = window.outer_position().ok().map(|p| (p.x, p.y));
 
-    let state = window.app_handle().state::<OverlayState>();
+    let Some(state) = window.app_handle().try_state::<OverlayState>() else {
+        return;
+    };
     let previous = state.cached_position();
 
     let Some(mut next) = merge_overlay_geometry_update(
@@ -812,7 +827,7 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
 /// Returns the persisted overlay position (clamped to currently attached monitors),
 /// or `None` if no position has been saved yet.
 pub fn get_overlay_position(app: &AppHandle) -> Option<OverlayPosition> {
-    let state = app.state::<OverlayState>();
+    let state = app.try_state::<OverlayState>()?;
     let saved = state.cached_position()?;
 
     if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
@@ -830,7 +845,9 @@ pub fn save_overlay_position(
     app: &AppHandle,
     pos: OverlayPosition,
 ) -> Result<OverlayPosition, String> {
-    let state = app.state::<OverlayState>();
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return Err("Overlay state is not initialized yet".to_string());
+    };
     let mut clamped = if let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
         let monitors = collect_monitors_from_webview(&overlay_window);
         let clamped = clamp_overlay_to_monitors(Some(pos), &monitors);
@@ -870,7 +887,9 @@ pub fn resize_overlay_for_aspect(
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "Overlay window is not available".to_string())?;
 
-    let state = app.state::<OverlayState>();
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return Err("Overlay state is not initialized yet".to_string());
+    };
     let monitors = collect_monitors_from_webview(&overlay_window);
 
     let current = if let Some(cached) = state.cached_position() {
@@ -918,7 +937,9 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "Overlay window is not available".to_string())?;
 
-    let state = app.state::<OverlayState>();
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return Err("Overlay state is not initialized yet".to_string());
+    };
     let entry_id = payload
         .get("queueEntryId")
         .and_then(|v| v.as_str())
@@ -953,7 +974,9 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
 /// Emits `overlay:command` `{ type: "stop" }` to the overlay window and hides it,
 /// unless `expected_entry_id` identifies an older clip that has already been superseded.
 pub fn hide_overlay(app: &AppHandle, expected_entry_id: Option<String>) -> Result<(), String> {
-    let state = app.state::<OverlayState>();
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return Ok(());
+    };
     {
         let mut guard = state
             .active_entry_id

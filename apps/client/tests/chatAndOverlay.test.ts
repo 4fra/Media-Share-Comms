@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ChatMessage } from "@media-share/shared";
 import { pushWalkieTalkieOverlayItem } from "../src/components/ChatOverlayWindow";
 import {
   extractDroppedFile,
   type DropDataTransferLike,
 } from "../src/components/MediaComposer";
-import { RetroSoundEngine } from "../src/services/retroSounds";
+import { RETRO_SOUND_ASSETS, RetroSoundEngine } from "../src/services/retroSounds";
 import { CLIENT_VERSION } from "../src/utils/mediaLimits";
 
 function makeChatMessage(id: string, text: string, username = "ziomek"): ChatMessage {
@@ -96,6 +96,10 @@ describe("RetroSoundEngine.playWalkieTalkieBlip", () => {
     globalThis,
     "window",
   );
+  const originalAudioDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "Audio",
+  );
 
   afterEach(() => {
     if (originalWindowDescriptor) {
@@ -103,63 +107,36 @@ describe("RetroSoundEngine.playWalkieTalkieBlip", () => {
     } else {
       Reflect.deleteProperty(globalThis, "window");
     }
+
+    if (originalAudioDescriptor) {
+      Object.defineProperty(globalThis, "Audio", originalAudioDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "Audio");
+    }
   });
 
-  it("plays squelch + roger beep when AudioContext is available and no-ops safely when muted or missing", () => {
-    const oscStarts: number[] = [];
-    const bufferStarts: number[] = [];
+  it("plays bundled message-in sound asset and suppresses playback when muted", () => {
+    const played: Array<{ src: string; volume: number }> = [];
 
-    class FakeAudioContext {
-      state = "running";
-      currentTime = 1.0;
-      sampleRate = 44100;
-      destination = {};
-      resume = vi.fn(async () => undefined);
-      createBuffer(_channels: number, length: number) {
-        const data = new Float32Array(length);
-        return {
-          getChannelData: () => data,
-        };
+    class FakeAudio {
+      src: string;
+      volume = 1;
+      constructor(src: string) {
+        this.src = src;
       }
-      createBufferSource() {
-        return {
-          buffer: null,
-          connect: vi.fn(),
-          start: (t: number) => bufferStarts.push(t),
-        };
-      }
-      createBiquadFilter() {
-        return {
-          type: "bandpass",
-          frequency: { value: 0 },
-          Q: { value: 0 },
-          connect: vi.fn(),
-        };
-      }
-      createOscillator() {
-        return {
-          type: "triangle",
-          frequency: { setValueAtTime: vi.fn() },
-          connect: vi.fn(),
-          start: (t: number) => oscStarts.push(t),
-          stop: vi.fn(),
-        };
-      }
-      createGain() {
-        return {
-          gain: {
-            value: 1,
-            setValueAtTime: vi.fn(),
-            linearRampToValueAtTime: vi.fn(),
-            exponentialRampToValueAtTime: vi.fn(),
-          },
-          connect: vi.fn(),
-        };
+      play() {
+        played.push({ src: this.src, volume: this.volume });
+        return Promise.resolve();
       }
     }
 
     Object.defineProperty(globalThis, "window", {
-      value: { AudioContext: FakeAudioContext },
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "Audio", {
+      value: FakeAudio,
       configurable: true,
       writable: true,
     });
@@ -168,23 +145,19 @@ describe("RetroSoundEngine.playWalkieTalkieBlip", () => {
     engine.setSfxVolume(0.6);
     engine.playWalkieTalkieBlip();
 
-    expect(bufferStarts).toHaveLength(1);
-    expect(oscStarts).toHaveLength(2);
+    expect(played).toHaveLength(1);
+    expect(played[0]?.src).toBe(RETRO_SOUND_ASSETS.messageIn);
+    expect(played[0]?.volume).toBeCloseTo(0.6, 5);
 
-    // Muted should produce zero nodes
+    // Muted should produce zero play calls
     engine.setSfxVolume(0);
     engine.playWalkieTalkieBlip();
-    expect(bufferStarts).toHaveLength(1);
-    expect(oscStarts).toHaveLength(2);
+    expect(played).toHaveLength(1);
 
-    // Missing AudioContext should no-op without throwing
-    Object.defineProperty(globalThis, "window", {
-      value: {},
-      configurable: true,
-      writable: true,
-    });
-    const noCtxEngine = new RetroSoundEngine();
-    noCtxEngine.setSfxVolume(0.8);
-    expect(() => noCtxEngine.playWalkieTalkieBlip()).not.toThrow();
+    // Missing Audio should no-op without throwing
+    Reflect.deleteProperty(globalThis, "Audio");
+    const noAudioEngine = new RetroSoundEngine();
+    noAudioEngine.setSfxVolume(0.8);
+    expect(() => noAudioEngine.playWalkieTalkieBlip()).not.toThrow();
   });
 });

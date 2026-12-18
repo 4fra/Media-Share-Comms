@@ -141,15 +141,15 @@ function isTextEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function MediaComposer({
-  serverBaseUrl,
-  token,
-  activeRoom,
-  userQueueSlots,
-  activeJobs,
-  onTrackJob,
-  onDismissJob,
-  onMediaSubmitted,
-}: MediaComposerProps) {
+                                serverBaseUrl,
+                                token,
+                                activeRoom,
+                                userQueueSlots,
+                                activeJobs,
+                                onTrackJob,
+                                onDismissJob,
+                                onMediaSubmitted,
+                              }: MediaComposerProps) {
   const [tab, setTab] = useState<ComposerTab>("file");
   const roomMaxClipSec = activeRoom?.maxClipSec ?? 60;
   const slotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
@@ -469,7 +469,7 @@ export function MediaComposer({
           displaySec: clampImageDisplaySec(localDisplaySec),
         });
       }
-      retroSounds.playNewClipPop();
+      retroSounds.playMessageOut();
       clearLocalSelection();
       onMediaSubmitted();
     } catch (err) {
@@ -493,7 +493,7 @@ export function MediaComposer({
       retroSounds.playErrorBonk();
       setLinkError(
         parsed.error.issues[0]?.message ??
-          "Dozwolone są tylko linki YouTube, TikTok, Reddit i Facebook.",
+        "Dozwolone są tylko linki YouTube, TikTok, Reddit i Facebook.",
       );
       return;
     }
@@ -550,7 +550,7 @@ export function MediaComposer({
         title: linkTitle.trim() || linkPreview.title,
       });
 
-      retroSounds.playNewClipPop();
+      retroSounds.playMessageOut();
       if (result.kind === "job") {
         onTrackJob({
           jobId: result.job.jobId,

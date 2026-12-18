@@ -54,11 +54,25 @@ impl Default for TraySyncData {
     }
 }
 
-/// Managed Tauri state holding references to tray check items and synced UI state.
-pub struct TrayState {
+struct TrayHandles {
     mute_item: CheckMenuItem<Wry>,
     afk_item: CheckMenuItem<Wry>,
+}
+
+/// Managed Tauri state holding references to tray check items and synced UI state.
+/// Registered before windows are created so early frontend IPC calls never race `init_tray`.
+pub struct TrayState {
+    handles: Mutex<Option<TrayHandles>>,
     data: Mutex<TraySyncData>,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self {
+            handles: Mutex::new(None),
+            data: Mutex::new(TraySyncData::default()),
+        }
+    }
 }
 
 /// Normalizes a volume value (`0.0..=1.0` fraction or `0..=100` percentage) to `0..=100`.
@@ -87,7 +101,7 @@ pub fn format_tray_tooltip(presence: PresenceStatus, volume: f64, muted: bool) -
     format!("Media Share Comms — {presence_label} | {audio_label}")
 }
 
-fn focus_main_window(app: &AppHandle) {
+pub(crate) fn focus_main_window(app: &AppHandle) {
     if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = main_window.unminimize();
         let _ = main_window.show();
@@ -128,6 +142,15 @@ fn load_tray_icon(app: &AppHandle) -> tauri::Result<Image<'static>> {
 
 /// Builds and registers the desktop system tray icon and Polish menu.
 pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
+    if app.try_state::<TrayState>().is_none() {
+        app.manage(TrayState::default());
+    }
+    let initial = {
+        let state = app.state::<TrayState>();
+        let guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        *guard
+    };
+
     let toggle_window_item = MenuItem::with_id(
         app,
         MENU_ID_TOGGLE_WINDOW,
@@ -140,7 +163,7 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         MENU_ID_TOGGLE_MUTE,
         "Wycisz / Odcisz (Mute)",
         true,
-        false,
+        initial.muted,
         None::<&str>,
     )?;
     let afk_item = CheckMenuItem::with_id(
@@ -148,7 +171,7 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         MENU_ID_TOGGLE_AFK,
         "Nie przeszkadzać (AFK)",
         true,
-        false,
+        initial.presence == PresenceStatus::Afk,
         None::<&str>,
     )?;
     let check_updates_item = MenuItem::with_id(
@@ -173,12 +196,14 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let initial = TraySyncData::default();
-    app.manage(TrayState {
-        mute_item: mute_item.clone(),
-        afk_item: afk_item.clone(),
-        data: Mutex::new(initial),
-    });
+    {
+        let state = app.state::<TrayState>();
+        let mut handles = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+        *handles = Some(TrayHandles {
+            mute_item: mute_item.clone(),
+            afk_item: afk_item.clone(),
+        });
+    }
 
     let icon = load_tray_icon(app)?;
     let initial_tooltip = format_tray_tooltip(initial.presence, initial.volume, initial.muted);
@@ -193,13 +218,21 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
                 toggle_main_window(app);
             }
             MENU_ID_TOGGLE_MUTE => {
-                let state = app.state::<TrayState>();
+                let Some(state) = app.try_state::<TrayState>() else {
+                    return;
+                };
                 let updated = {
                     let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
                     guard.muted = !guard.muted;
                     *guard
                 };
-                let _ = state.mute_item.set_checked(updated.muted);
+                let mute_item = {
+                    let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.as_ref().map(|h| h.mute_item.clone())
+                };
+                if let Some(item) = mute_item {
+                    let _ = item.set_checked(updated.muted);
+                }
                 refresh_tray_tooltip(app, updated);
                 let _ = app.emit_to(
                     MAIN_WINDOW_LABEL,
@@ -208,7 +241,9 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
                 );
             }
             MENU_ID_TOGGLE_AFK => {
-                let state = app.state::<TrayState>();
+                let Some(state) = app.try_state::<TrayState>() else {
+                    return;
+                };
                 let updated = {
                     let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
                     guard.presence = match guard.presence {
@@ -217,9 +252,13 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
                     };
                     *guard
                 };
-                let _ = state
-                    .afk_item
-                    .set_checked(updated.presence == PresenceStatus::Afk);
+                let afk_item = {
+                    let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.as_ref().map(|h| h.afk_item.clone())
+                };
+                if let Some(item) = afk_item {
+                    let _ = item.set_checked(updated.presence == PresenceStatus::Afk);
+                }
                 refresh_tray_tooltip(app, updated);
                 let _ = app.emit_to(
                     MAIN_WINDOW_LABEL,
@@ -263,33 +302,45 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
 
 /// Syncs presence status from the main UI into the system tray without emitting `tray:action`.
 pub fn set_presence_in_tray(app: &AppHandle, status: PresenceStatus) -> Result<(), String> {
-    let state = app.state::<TrayState>();
+    let Some(state) = app.try_state::<TrayState>() else {
+        return Ok(());
+    };
     let updated = {
         let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
         guard.presence = status;
         *guard
     };
-    state
-        .afk_item
-        .set_checked(updated.presence == PresenceStatus::Afk)
-        .map_err(|err| format!("Failed to update tray AFK item: {err}"))?;
+    let afk_item = {
+        let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|h| h.afk_item.clone())
+    };
+    if let Some(item) = afk_item {
+        item.set_checked(updated.presence == PresenceStatus::Afk)
+            .map_err(|err| format!("Failed to update tray AFK item: {err}"))?;
+    }
     refresh_tray_tooltip(app, updated);
     Ok(())
 }
 
 /// Syncs volume and mute state from the main UI into the system tray without emitting `tray:action`.
 pub fn set_volume_in_tray(app: &AppHandle, volume: f64, muted: bool) -> Result<(), String> {
-    let state = app.state::<TrayState>();
+    let Some(state) = app.try_state::<TrayState>() else {
+        return Ok(());
+    };
     let updated = {
         let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
         guard.volume = volume;
         guard.muted = muted;
         *guard
     };
-    state
-        .mute_item
-        .set_checked(updated.muted)
-        .map_err(|err| format!("Failed to update tray mute item: {err}"))?;
+    let mute_item = {
+        let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|h| h.mute_item.clone())
+    };
+    if let Some(item) = mute_item {
+        item.set_checked(updated.muted)
+            .map_err(|err| format!("Failed to update tray mute item: {err}"))?;
+    }
     refresh_tray_tooltip(app, updated);
     Ok(())
 }

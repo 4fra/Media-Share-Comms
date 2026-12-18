@@ -1966,7 +1966,7 @@ export class WsHub implements WsHubCoordinator {
               username: user.username,
               status: "offline",
               roomId: null,
-              notifyToast: false,
+              notifyToast: true,
             },
             user.id,
           );

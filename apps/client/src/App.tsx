@@ -34,7 +34,10 @@ import {
 import type { PendingUpdateInfo } from "./components/Modals";
 import { OverlayWindow } from "./components/OverlayWindow";
 import { PresenceToastStack } from "./components/PresenceToastStack";
-import type { PresenceToastItem } from "./components/PresenceToastStack";
+import type {
+  PresenceToastItem,
+  PresenceToastTone,
+} from "./components/PresenceToastStack";
 import { ChassisPlate } from "./components/hardware/ChassisPlate";
 import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
@@ -69,7 +72,6 @@ import {
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
-  saveTheme,
 } from "./services/storage";
 import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
@@ -81,7 +83,9 @@ import {
 } from "./utils/mediaLimits";
 import { computeTargetPositionMs } from "./utils/playbackSync";
 
-const BROWSER_CHAT_OVERLAY_TTL_MS = 7000;
+const CHAT_OVERLAY_TTL_MS = 7000;
+const CHAT_OVERLAY_EXIT_LEAD_MS = 320;
+const HOLOGRAM_OUT_LEAD_MS = 320;
 
 function detectWindowMode(): "main" | "overlay" | "chat-overlay" {
   const params = new URLSearchParams(window.location.search);
@@ -113,7 +117,7 @@ function MainApp() {
   const [volume, setVolume] = useState<number>(initialAudio.volume);
   const [muted, setMuted] = useState<boolean>(initialAudio.muted);
   const [sfxVolume, setSfxVolume] = useState<number>(() => loadSfxVolume());
-  const [theme, setTheme] = useState<AeroTheme>(() => loadTheme());
+  const [theme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
   const [contextMenuSupported, setContextMenuSupported] = useState<boolean>(false);
@@ -178,10 +182,14 @@ function MainApp() {
   const audioRef = useRef({ volume, muted });
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimerRef = useRef<number | null>(null);
+  const overlayHologramOutTimerRef = useRef<number | null>(null);
+  const hologramOutPlayedForEntryIdRef = useRef<string | null>(null);
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
   const startupUpdateCheckedForUserRef = useRef<string | null>(null);
   const browserChatOverlayTimersRef = useRef<Map<string, number>>(new Map());
+  const chatOverlayOutTimersRef = useRef<Map<string, number>>(new Map());
+  const chatOverlayIdsRef = useRef<string[]>([]);
   const activeOverlayEntryIdRef = useRef<string | null>(null);
   const overlayCommandChainRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -205,16 +213,71 @@ function MainApp() {
       window.clearTimeout(overlayHideTimerRef.current);
       overlayHideTimerRef.current = null;
     }
+    if (overlayHologramOutTimerRef.current !== null) {
+      window.clearTimeout(overlayHologramOutTimerRef.current);
+      overlayHologramOutTimerRef.current = null;
+    }
+  }, []);
+
+  const playHologramOutOnce = useCallback((entryId: string | null) => {
+    if (!entryId || hologramOutPlayedForEntryIdRef.current === entryId) {
+      return;
+    }
+    hologramOutPlayedForEntryIdRef.current = entryId;
+    retroSounds.playHologramOut();
+  }, []);
+
+  const clearChatOverlayOutTimers = useCallback(() => {
+    for (const timerId of chatOverlayOutTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    chatOverlayOutTimersRef.current.clear();
+    chatOverlayIdsRef.current = [];
+  }, []);
+
+  const scheduleChatOverlayExitSound = useCallback((messageId: string) => {
+    const prevIds = chatOverlayIdsRef.current;
+    const nextIds = prevIds.includes(messageId)
+      ? prevIds.slice(-4)
+      : [...prevIds, messageId].slice(-4);
+    chatOverlayIdsRef.current = nextIds;
+
+    const activeIdSet = new Set(nextIds);
+    for (const [id, timerId] of chatOverlayOutTimersRef.current.entries()) {
+      if (!activeIdSet.has(id)) {
+        window.clearTimeout(timerId);
+        chatOverlayOutTimersRef.current.delete(id);
+      }
+    }
+
+    const existingTimer = chatOverlayOutTimersRef.current.get(messageId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+
+    const delayMs = Math.max(0, CHAT_OVERLAY_TTL_MS - CHAT_OVERLAY_EXIT_LEAD_MS);
+    const timerId = window.setTimeout(() => {
+      chatOverlayOutTimersRef.current.delete(messageId);
+      chatOverlayIdsRef.current = chatOverlayIdsRef.current.filter(
+        (id) => id !== messageId,
+      );
+      if (presenceRef.current !== "afk") {
+        retroSounds.playMessageOut();
+      }
+    }, delayMs);
+
+    chatOverlayOutTimersRef.current.set(messageId, timerId);
   }, []);
 
   const clearAllChatOverlays = useCallback(() => {
+    clearChatOverlayOutTimers();
     for (const timerId of browserChatOverlayTimersRef.current.values()) {
       window.clearTimeout(timerId);
     }
     browserChatOverlayTimersRef.current.clear();
     setBrowserChatOverlayItems([]);
     void nativeBridge.hideChatOverlay();
-  }, []);
+  }, [clearChatOverlayOutTimers]);
 
   const pushBrowserChatOverlay = useCallback((message: ChatMessage) => {
     setBrowserChatOverlayItems((prev) => {
@@ -239,46 +302,66 @@ function MainApp() {
       setBrowserChatOverlayItems((prev) =>
         prev.filter((item) => item.id !== message.id),
       );
-    }, BROWSER_CHAT_OVERLAY_TTL_MS);
+    }, CHAT_OVERLAY_TTL_MS);
 
     browserChatOverlayTimersRef.current.set(message.id, timerId);
   }, []);
 
   const stopOverlayNow = useCallback(() => {
     clearOverlayHideTimer();
+    const activeEntryId = activeOverlayEntryIdRef.current;
     activeOverlayEntryIdRef.current = null;
+    playHologramOutOnce(activeEntryId);
     enqueueOverlayTask(async () => {
       await nativeBridge.sendOverlayCommand({ type: "stop" });
       await nativeBridge.hideOverlay();
     });
-  }, [clearOverlayHideTimer, enqueueOverlayTask]);
+  }, [clearOverlayHideTimer, enqueueOverlayTask, playHologramOutOnce]);
 
   const scheduleOverlayCompletionCleanup = useCallback(
-    (payload: PlaybackPayload) => {
+    (payload: PlaybackPayload, overlayVisible: boolean) => {
       clearOverlayHideTimer();
-      activeOverlayEntryIdRef.current = payload.queueEntryId;
+      if (overlayVisible) {
+        activeOverlayEntryIdRef.current = payload.queueEntryId;
+      }
       const elapsedMs = computeTargetPositionMs(
         payload.startAtMs,
         clockOffsetRef.current,
         Date.now(),
       );
       const remainingMs = Math.max(0, payload.durationMs - elapsedMs);
+
+      if (overlayVisible) {
+        const outDelayMs = Math.max(0, remainingMs - HOLOGRAM_OUT_LEAD_MS);
+        overlayHologramOutTimerRef.current = window.setTimeout(() => {
+          overlayHologramOutTimerRef.current = null;
+          if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
+            playHologramOutOnce(payload.queueEntryId);
+          }
+        }, outDelayMs);
+      }
+
       overlayHideTimerRef.current = window.setTimeout(() => {
-        if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
+        overlayHideTimerRef.current = null;
+        if (
+          overlayVisible &&
+          activeOverlayEntryIdRef.current === payload.queueEntryId
+        ) {
           activeOverlayEntryIdRef.current = null;
-          setNowPlaying((prev) =>
-            prev?.queueEntryId === payload.queueEntryId ? null : prev,
-          );
-          setVoteSkip((prev) =>
-            prev?.queueEntryId === payload.queueEntryId ? null : prev,
-          );
+          playHologramOutOnce(payload.queueEntryId);
           enqueueOverlayTask(async () => {
             await nativeBridge.hideOverlay(payload.queueEntryId);
           });
         }
-      }, remainingMs + 600);
+        setNowPlaying((prev) =>
+          prev?.queueEntryId === payload.queueEntryId ? null : prev,
+        );
+        setVoteSkip((prev) =>
+          prev?.queueEntryId === payload.queueEntryId ? null : prev,
+        );
+      }, remainingMs + 250);
     },
-    [clearOverlayHideTimer, enqueueOverlayTask],
+    [clearOverlayHideTimer, enqueueOverlayTask, playHologramOutOnce],
   );
 
   const buildAuthenticatedPayload = useCallback(
@@ -309,10 +392,25 @@ function MainApp() {
       }
       clearOverlayHideTimer();
       const authedPayload = buildAuthenticatedPayload(payload);
+      const isNewOverlayClip =
+        activeOverlayEntryIdRef.current !== payload.queueEntryId;
       activeOverlayEntryIdRef.current = payload.queueEntryId;
+      if (isNewOverlayClip) {
+        hologramOutPlayedForEntryIdRef.current = null;
+        retroSounds.playHologramIn();
+      }
+      const prepareFallbackMs = PREBUFFER_LEAD_MS + payload.durationMs + 2500;
+      overlayHologramOutTimerRef.current = window.setTimeout(() => {
+        overlayHologramOutTimerRef.current = null;
+        if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
+          playHologramOutOnce(payload.queueEntryId);
+        }
+      }, Math.max(0, PREBUFFER_LEAD_MS + payload.durationMs - HOLOGRAM_OUT_LEAD_MS));
       overlayHideTimerRef.current = window.setTimeout(() => {
+        overlayHideTimerRef.current = null;
         if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
           activeOverlayEntryIdRef.current = null;
+          playHologramOutOnce(payload.queueEntryId);
           setNowPlaying((prev) =>
             prev?.queueEntryId === payload.queueEntryId ? null : prev,
           );
@@ -323,7 +421,7 @@ function MainApp() {
             await nativeBridge.hideOverlay(payload.queueEntryId);
           });
         }
-      }, PREBUFFER_LEAD_MS + payload.durationMs + 2500);
+      }, prepareFallbackMs);
       enqueueOverlayTask(async () => {
         await nativeBridge.showOverlay(authedPayload);
         await nativeBridge.sendOverlayCommand({
@@ -333,21 +431,29 @@ function MainApp() {
         });
       });
     },
-    [buildAuthenticatedPayload, clearOverlayHideTimer, enqueueOverlayTask],
+    [
+      buildAuthenticatedPayload,
+      clearOverlayHideTimer,
+      enqueueOverlayTask,
+      playHologramOutOnce,
+    ],
   );
 
   const dispatchOverlayStart = useCallback(
     (payload: PlaybackPayload) => {
+      const canPlayOverlay = shouldPlayOverlayForEvent(
+        presenceRef.current,
+        activeRoomIdRef.current,
+        payload.roomId,
+      );
       const alreadyPrepared = activeOverlayEntryIdRef.current === payload.queueEntryId;
-      scheduleOverlayCompletionCleanup(payload);
-      if (
-        !shouldPlayOverlayForEvent(
-          presenceRef.current,
-          activeRoomIdRef.current,
-          payload.roomId,
-        )
-      ) {
+      scheduleOverlayCompletionCleanup(payload, canPlayOverlay);
+      if (!canPlayOverlay) {
         return;
+      }
+      if (!alreadyPrepared) {
+        hologramOutPlayedForEntryIdRef.current = null;
+        retroSounds.playHologramIn();
       }
       const authedPayload = buildAuthenticatedPayload(payload);
       const offsetMs = clockOffsetRef.current;
@@ -370,13 +476,16 @@ function MainApp() {
     [buildAuthenticatedPayload, enqueueOverlayTask, scheduleOverlayCompletionCleanup],
   );
 
-  const pushPresenceToast = useCallback((username: string, subtitle: string) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, username, subtitle }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 5200);
-  }, []);
+  const pushPresenceToast = useCallback(
+    (username: string, subtitle: string, tone: PresenceToastTone = "online") => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, username, subtitle, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 5200);
+    },
+    [],
+  );
 
   const triggerNudgeShake = useCallback(() => {
     if (nudgeShakeTimerRef.current !== null) {
@@ -412,17 +521,6 @@ function MainApp() {
     setSfxVolume(clamped);
     saveSfxVolume(clamped);
     retroSounds.setSfxVolume(clamped);
-  }, []);
-
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const nextTheme: AeroTheme = prev === "vista" ? "dark" : "vista";
-      saveTheme(nextTheme);
-      applyDocumentTheme(nextTheme);
-      void nativeBridge.broadcastTheme(nextTheme);
-      retroSounds.playClick();
-      return nextTheme;
-    });
   }, []);
 
   const applyPresence = useCallback(
@@ -519,6 +617,11 @@ function MainApp() {
         window.clearTimeout(timerId);
       }
       browserChatOverlayTimersRef.current.clear();
+      for (const timerId of chatOverlayOutTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      chatOverlayOutTimersRef.current.clear();
+      chatOverlayIdsRef.current = [];
     };
   }, []);
 
@@ -539,11 +642,11 @@ function MainApp() {
         .then((result) => {
           if (!cancelled && result.available && result.version) {
             setPendingUpdate((prev) =>
-              prev ?? {
-                version: result.version!,
-                notes: result.notes,
-                mandatory: false,
-              },
+                prev ?? {
+                  version: result.version!,
+                  notes: result.notes,
+                  mandatory: false,
+                },
             );
           }
         })
@@ -736,6 +839,7 @@ function MainApp() {
         });
         stopOverlayNow();
         clearAllChatOverlays();
+        retroSounds.playRoomSwitch();
       }
 
       setActiveRoom(joined.room);
@@ -854,8 +958,17 @@ function MainApp() {
             userRef.current &&
             msg.userId !== userRef.current.id
           ) {
-            retroSounds.playBuddyOnline();
-            pushPresenceToast(msg.username, "właśnie dołączył(a) online!");
+            if (msg.status === "offline") {
+              retroSounds.playBuddyOffline();
+              pushPresenceToast(msg.username, "wyszedł(a) offline.", "offline");
+            } else {
+              retroSounds.playBuddyOnline();
+              pushPresenceToast(
+                msg.username,
+                "właśnie dołączył(a) online!",
+                "online",
+              );
+            }
           }
           void refreshRoomsList().catch(() => {
             // Silent background room count refresh.
@@ -867,9 +980,6 @@ function MainApp() {
           if (msg.roomId === activeRoomIdRef.current) {
             setNowPlaying(msg);
             setVoteSkip(null);
-            if (presenceRef.current === "online") {
-              retroSounds.playNewClipPop();
-            }
             dispatchOverlayPrepare(msg);
           }
           break;
@@ -928,8 +1038,8 @@ function MainApp() {
             presenceRef.current !== "afk"
           ) {
             triggerNudgeShake();
-            retroSounds.playNudge();
-            pushPresenceToast(msg.from.username, "szturchnął(a) pokój!");
+            retroSounds.playPtt();
+            pushPresenceToast(msg.from.username, "szturchnął(a) pokój!", "nudge");
           }
           break;
         }
@@ -943,7 +1053,8 @@ function MainApp() {
               return [...prev, msg.message].slice(-CHAT_ROOM_HISTORY_LIMIT);
             });
             if (presenceRef.current !== "afk") {
-              retroSounds.playWalkieTalkieBlip();
+              retroSounds.playMessageIn();
+              scheduleChatOverlayExitSound(msg.message.id);
               if (isTauri) {
                 void nativeBridge.pushChatOverlayMessage(msg.message);
               } else {
@@ -1051,6 +1162,7 @@ function MainApp() {
     pushBrowserChatOverlay,
     pushPresenceToast,
     refreshRoomsList,
+    scheduleChatOverlayExitSound,
     stopOverlayNow,
     triggerNudgeShake,
   ]);
@@ -1143,7 +1255,6 @@ function MainApp() {
     setJoinPasswordError(null);
     try {
       await performJoinRoom(joinPasswordRoom.id, password);
-      retroSounds.playSuccess();
       setJoinPasswordRoom(null);
     } catch (err) {
       retroSounds.playErrorBonk();
@@ -1261,7 +1372,7 @@ function MainApp() {
           displaySec: clampImageDisplaySec(entry.media.durationMs / 1000),
         });
       }
-      retroSounds.playNewClipPop();
+      retroSounds.playMessageOut();
     } catch (err) {
       retroSounds.playErrorBonk();
       setBannerError(
@@ -1388,7 +1499,7 @@ function MainApp() {
         token,
         activeRoom.id,
       );
-      retroSounds.playClick();
+      retroSounds.playPtt();
       setNudgeCooldownSec(Math.max(1, result.cooldownSec));
     } catch (err) {
       retroSounds.playErrorBonk();
@@ -1472,7 +1583,7 @@ function MainApp() {
         endSec,
         ...(payload.title ? { title: payload.title } : {}),
       });
-      retroSounds.playNewClipPop();
+      retroSounds.playMessageOut();
       showTransientNotice("Dodano link do kolejki.", 3000);
       return true;
     } catch (err) {
@@ -1516,7 +1627,7 @@ function MainApp() {
           ? { displaySec: clampImageDisplaySec(payload.displaySec ?? 6) }
           : { startSec, endSec }),
       });
-      retroSounds.playNewClipPop();
+      retroSounds.playMessageOut();
       showTransientNotice(`Dodano plik: ${displayTitle}`, 3000);
       return true;
     } catch (err) {
@@ -1872,7 +1983,10 @@ function MainApp() {
           members={members}
           canModerate={canModerate}
           onSelectRoom={handleSelectRoom}
-          onOpenCreateRoom={() => setCreateRoomOpen(true)}
+          onOpenCreateRoom={() => {
+            retroSounds.playClick();
+            setCreateRoomOpen(true);
+          }}
           onKickMember={(member) => void handleKickMember(member)}
           onBanMember={(member) => void handleBanMember(member)}
           onLogout={() => void handleLogout()}
@@ -1880,7 +1994,12 @@ function MainApp() {
 
         <MediaDeck
           activeTab={activeTab}
-          onChangeTab={setActiveTab}
+          onChangeTab={(nextTab) => {
+            if (nextTab !== activeTab) {
+              retroSounds.playClick();
+              setActiveTab(nextTab);
+            }
+          }}
           currentUser={user}
           wsStatus={wsStatus}
           canModerate={canModerate}
@@ -1910,15 +2029,28 @@ function MainApp() {
             setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
           }
           onRefreshHistory={() => {
+            retroSounds.playClick();
             if (activeRoom) {
               void fetchRoomHistory(activeRoom.id);
             }
           }}
           onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
-          onCancelQueueEntry={(entryId) => void handleCancelQueueEntry(entryId)}
-          onVoteSkip={() => void handleVoteSkip()}
-          onModSkip={(entryId) => void handleModSkip(entryId)}
-          onModClearQueue={() => void handleModClearQueue()}
+          onCancelQueueEntry={(entryId) => {
+            retroSounds.playClick();
+            void handleCancelQueueEntry(entryId);
+          }}
+          onVoteSkip={() => {
+            retroSounds.playClick();
+            void handleVoteSkip();
+          }}
+          onModSkip={(entryId) => {
+            retroSounds.playClick();
+            void handleModSkip(entryId);
+          }}
+          onModClearQueue={() => {
+            retroSounds.playClick();
+            void handleModClearQueue();
+          }}
           onSendChatMessage={handleSendChatMessage}
         />
       </WalkieTalkieShell>

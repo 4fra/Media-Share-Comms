@@ -177,7 +177,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     expect(bannedMsgs.map((m) => m.type)).toEqual(["auth:ok"]);
   });
 
-  it("tracks online/afk/offline presence with MSN/GG notifyToast ONLY on offline->online transition to other users", async () => {
+  it("tracks online/afk/offline presence with MSN/GG notifyToast on offline<->online transitions to other users", async () => {
     const { defaultRoom, hub, createUserWithToken } = await setupWsEnv();
     const alice = await createUserWithToken("alice", "admin");
     const bob = await createUserWithToken("bob", "user");
@@ -253,7 +253,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     expect(hub.getUserPresence(bob.id)).toBe("online");
     expect(aliceSock.messages()).toHaveLength(0);
 
-    // Closing bobSock2 marks Bob offline with notifyToast=false
+    // Closing bobSock2 marks Bob offline with notifyToast=true
     bobSock2.disconnect();
     expect(hub.getUserPresence(bob.id)).toBe("offline");
     expect(aliceSock.messages()[0]).toMatchObject({
@@ -261,7 +261,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       userId: bob.id,
       status: "offline",
       roomId: null,
-      notifyToast: false,
+      notifyToast: true,
     });
   });
 
@@ -1028,7 +1028,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     ).toHaveLength(1);
     expect(
       charlieState?.type === "room:state" &&
-        charlieState.chatMessages?.[0]?.text,
+      charlieState.chatMessages?.[0]?.text,
     ).toBe("Odbiór, zaczynamy!");
 
     // 3. NOT_IN_ROOM rejection

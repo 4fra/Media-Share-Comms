@@ -1,9 +1,13 @@
 import { LedPip } from "./hardware/LedPip";
+import type { LedState } from "./hardware/LedPip";
+
+export type PresenceToastTone = "online" | "offline" | "nudge";
 
 export interface PresenceToastItem {
   id: string;
   username: string;
   subtitle: string;
+  tone?: PresenceToastTone;
 }
 
 interface PresenceToastStackProps {
@@ -11,10 +15,22 @@ interface PresenceToastStackProps {
   onDismiss: (id: string) => void;
 }
 
+function ledStateForTone(tone: PresenceToastTone | undefined): LedState {
+  switch (tone) {
+    case "offline":
+      return "red";
+    case "nudge":
+      return "amber";
+    case "online":
+    default:
+      return "green";
+  }
+}
+
 export function PresenceToastStack({
-  toasts,
-  onDismiss,
-}: PresenceToastStackProps) {
+                                     toasts,
+                                     onDismiss,
+                                   }: PresenceToastStackProps) {
   if (toasts.length === 0) {
     return null;
   }
@@ -30,7 +46,7 @@ export function PresenceToastStack({
           <div className="hw-presence-toast-cavity">
             <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <LedPip state="green" />
+                <LedPip state={ledStateForTone(toast.tone)} />
                 <strong
                   style={{
                     fontSize: 11.5,

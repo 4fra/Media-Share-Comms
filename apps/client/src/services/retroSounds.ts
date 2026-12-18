@@ -1,24 +1,42 @@
-import buddyOnlineUrl from "../assets/sounds/buddy-online.wav";
-import clickUrl from "../assets/sounds/click.wav";
+import buttonUrl from "../assets/sounds/button.mp3";
 import errorUrl from "../assets/sounds/error.wav";
-import newClipPopUrl from "../assets/sounds/new-clip-pop.wav";
-import nudgeUrl from "../assets/sounds/nudge.wav";
-import successUrl from "../assets/sounds/success.wav";
+import hologramInUrl from "../assets/sounds/hologram-in.mp3";
+import hologramOutUrl from "../assets/sounds/hologram-out.mp3";
+import joinUrl from "../assets/sounds/join.mp3";
+import leaveUrl from "../assets/sounds/leave.wav";
+import messageInUrl from "../assets/sounds/message-in.mp3";
+import messageOutUrl from "../assets/sounds/message-out.wav";
+import radioUrl from "../assets/sounds/radio.mp3";
+import volumeClickUrl from "../assets/sounds/volume-click.mp3";
+
+// TODO: gdy dodasz plik ptt.mp3 do apps/client/src/assets/sounds/, odkomentuj poniższą linię i usuń fallback:
+// import pttUrl from "../assets/sounds/ptt.mp3";
+const pttUrl = radioUrl;
 
 export type RetroSoundId =
   | "buddyOnline"
-  | "newClipPop"
-  | "nudge"
+  | "buddyOffline"
+  | "messageIn"
+  | "messageOut"
+  | "hologramIn"
+  | "hologramOut"
+  | "roomSwitch"
+  | "ptt"
+  | "volumeClick"
   | "click"
-  | "success"
   | "errorBonk";
 
 export const RETRO_SOUND_ASSETS: Readonly<Record<RetroSoundId, string>> = {
-  buddyOnline: buddyOnlineUrl,
-  newClipPop: newClipPopUrl,
-  nudge: nudgeUrl,
-  click: clickUrl,
-  success: successUrl,
+  buddyOnline: joinUrl,
+  buddyOffline: leaveUrl,
+  messageIn: messageInUrl,
+  messageOut: messageOutUrl,
+  hologramIn: hologramInUrl,
+  hologramOut: hologramOutUrl,
+  roomSwitch: radioUrl,
+  ptt: pttUrl,
+  volumeClick: volumeClickUrl,
+  click: buttonUrl,
   errorBonk: errorUrl,
 };
 
@@ -30,9 +48,9 @@ function clamp01(value: number): number {
 }
 
 /**
- * Frutiger Aero desktop UI sound engine backed by bundled KDE Oxygen & Ocean
- * PCM WAV assets. Uses Web Audio `AudioBufferSourceNode` + `GainNode` for
- * crisp overlapping playback, with automatic `HTMLAudioElement` fallback.
+ * Desktop UI sound engine backed exclusively by bundled WAV/MP3 audio files.
+ * Uses Web Audio `AudioBufferSourceNode` + `GainNode` for crisp overlapping
+ * playback, with automatic `HTMLAudioElement` fallback.
  */
 export class RetroSoundEngine {
   private ctx: AudioContext | null = null;
@@ -221,12 +239,40 @@ export class RetroSoundEngine {
     this.playSound("buddyOnline", 1);
   }
 
+  playBuddyOffline(): void {
+    this.playSound("buddyOffline", 1);
+  }
+
+  playMessageIn(): void {
+    this.playSound("messageIn", 1);
+  }
+
+  playMessageOut(): void {
+    this.playSound("messageOut", 1);
+  }
+
+  playHologramIn(): void {
+    this.playSound("hologramIn", 1);
+  }
+
+  playHologramOut(): void {
+    this.playSound("hologramOut", 1);
+  }
+
+  playRoomSwitch(): void {
+    this.playSound("roomSwitch", 1);
+  }
+
+  playPtt(): void {
+    this.playSound("ptt", 1);
+  }
+
   playNewClipPop(): void {
-    this.playSound("newClipPop", 1);
+    this.playMessageOut();
   }
 
   playNudge(): void {
-    this.playSound("nudge", 1);
+    this.playPtt();
   }
 
   playClick(): void {
@@ -248,116 +294,35 @@ export class RetroSoundEngine {
 
     const ctx = this.getContext(true);
     if (!ctx) {
-      this.playHtmlAudio("click", 1, effectiveGain);
+      this.playHtmlAudio("volumeClick", 1, effectiveGain);
       return;
     }
 
-    const cached = this.bufferCache.get("click");
+    const cached = this.bufferCache.get("volumeClick");
     if (cached) {
       this.playBuffer(ctx, cached, 1, effectiveGain);
       return;
     }
 
-    void this.loadBuffer(ctx, "click").then((decoded) => {
+    void this.loadBuffer(ctx, "volumeClick").then((decoded) => {
       if (decoded) {
         this.playBuffer(ctx, decoded, 1, effectiveGain);
       } else {
-        this.playHtmlAudio("click", 1, effectiveGain);
+        this.playHtmlAudio("volumeClick", 1, effectiveGain);
       }
     });
   }
 
   playSuccess(): void {
-    this.playSound("success", 1);
+    this.playClick();
   }
 
   playErrorBonk(): void {
     this.playSound("errorBonk", 1);
   }
 
-  /**
-   * Short ~110ms walkie-talkie squelch burst + 2-tone roger beep via Web Audio API.
-   * Respects `sfxVolume` and degrades to a safe no-op without AudioContext.
-   */
   playWalkieTalkieBlip(): void {
-    if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
-      return;
-    }
-
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-
-    try {
-      const now = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
-      const vol = clamp01(this.sfxVolume);
-
-      // 1. Brief bandpass-filtered white noise squelch tail (~45ms)
-      if (
-        typeof ctx.createBuffer === "function" &&
-        typeof ctx.createBufferSource === "function" &&
-        typeof ctx.createGain === "function"
-      ) {
-        const sampleRate = Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
-        const frameCount = Math.max(1, Math.floor(sampleRate * 0.045));
-        const noiseBuffer = ctx.createBuffer(1, frameCount, sampleRate);
-        const channel = noiseBuffer.getChannelData(0);
-        for (let i = 0; i < frameCount; i += 1) {
-          channel[i] = (Math.random() * 2 - 1) * (1 - i / frameCount);
-        }
-
-        const noiseSource = ctx.createBufferSource();
-        noiseSource.buffer = noiseBuffer;
-
-        const noiseGain = ctx.createGain();
-        noiseGain.gain.setValueAtTime(clamp01(vol * 0.16), now);
-        noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-
-        if (typeof ctx.createBiquadFilter === "function") {
-          const filter = ctx.createBiquadFilter();
-          filter.type = "bandpass";
-          filter.frequency.value = 1850;
-          filter.Q.value = 2.4;
-          noiseSource.connect(filter);
-          filter.connect(noiseGain);
-        } else {
-          noiseSource.connect(noiseGain);
-        }
-
-        noiseGain.connect(ctx.destination);
-        noiseSource.start(now);
-      }
-
-      // 2. Crisp 2-tone roger beep (~65ms total, ending ~110ms)
-      if (
-        typeof ctx.createOscillator === "function" &&
-        typeof ctx.createGain === "function"
-      ) {
-        const tones: Array<{ freq: number; start: number; dur: number; scale: number }> = [
-          { freq: 1320, start: now + 0.042, dur: 0.032, scale: 0.12 },
-          { freq: 1760, start: now + 0.074, dur: 0.036, scale: 0.14 },
-        ];
-
-        for (const tone of tones) {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = "triangle";
-          osc.frequency.setValueAtTime(tone.freq, tone.start);
-
-          gain.gain.setValueAtTime(0.001, tone.start);
-          gain.gain.linearRampToValueAtTime(clamp01(vol * tone.scale), tone.start + 0.005);
-          gain.gain.exponentialRampToValueAtTime(0.001, tone.start + tone.dur);
-
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(tone.start);
-          osc.stop(tone.start + tone.dur + 0.002);
-        }
-      }
-    } catch {
-      // Safe no-op in mocked or restricted audio environments.
-    }
+    this.playMessageIn();
   }
 }
 
