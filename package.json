@@ -1,6 +1,6 @@
 {
   "name": "media-share-comms",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Synchronized retro desktop media share application for friends",
   "packageManager": "pnpm@12.21.0",

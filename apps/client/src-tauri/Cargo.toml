@@ -1,6 +1,6 @@
 [package]
 name = "media-share-comms-client"
-version = "0.1.0"
+version = "0.1.1"
 description = "Desktop client for Media-Share-Comms"
 authors = ["Danrejk"]
 edition = "2021"
