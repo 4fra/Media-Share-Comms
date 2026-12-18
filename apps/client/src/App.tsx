@@ -39,7 +39,7 @@ import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { LowerControlDeck } from "./components/transceiver/LowerControlDeck";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
-import type { HandheldLcdTab } from "./components/transceiver/MediaDeck";
+import type { HandheldLcdTab, LcdNotice } from "./components/transceiver/MediaDeck";
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
@@ -150,6 +150,9 @@ function MainApp() {
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<HandheldLcdTab>("queue");
+  const [mediaSubmitting, setMediaSubmitting] = useState(false);
+  const [transientNotice, setTransientNotice] = useState<string | null>(null);
+  const transientNoticeTimerRef = useRef<number | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
@@ -499,6 +502,9 @@ function MainApp() {
       }
       if (updateFeedbackTimerRef.current !== null) {
         window.clearTimeout(updateFeedbackTimerRef.current);
+      }
+      if (transientNoticeTimerRef.current !== null) {
+        window.clearTimeout(transientNoticeTimerRef.current);
       }
       for (const timerId of browserChatOverlayTimersRef.current.values()) {
         window.clearTimeout(timerId);
@@ -1404,6 +1410,94 @@ function MainApp() {
     }
   }
 
+  const showTransientNotice = useCallback((text: string, durationMs = 3500) => {
+    if (transientNoticeTimerRef.current !== null) {
+      window.clearTimeout(transientNoticeTimerRef.current);
+    }
+    setTransientNotice(text);
+    transientNoticeTimerRef.current = window.setTimeout(() => {
+      setTransientNotice(null);
+      transientNoticeTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  async function handleSubmitLink(rawUrl: string): Promise<boolean> {
+    if (!activeRoom || !token || mediaSubmitting) {
+      return false;
+    }
+    const url = rawUrl.trim();
+    if (!url) {
+      return false;
+    }
+    setMediaSubmitting(true);
+    setBannerError(null);
+    showTransientNotice("Dodawanie linku do kolejki...", 6000);
+    try {
+      const endSec = Math.max(
+        MIN_VIDEO_DURATION_SEC,
+        Math.min(MAX_VIDEO_DURATION_SEC, activeRoom.maxClipSec),
+      );
+      await apiClient.enqueueLink(serverBaseUrl, token, {
+        roomId: activeRoom.id,
+        source: "link",
+        url,
+        startSec: 0,
+        endSec,
+      });
+      retroSounds.playNewClipPop();
+      showTransientNotice("Dodano link do kolejki.", 3000);
+      return true;
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setTransientNotice(null);
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się dodać linku do kolejki.",
+      );
+      return false;
+    } finally {
+      setMediaSubmitting(false);
+    }
+  }
+
+  async function handleUploadFile(file: File): Promise<boolean> {
+    if (!activeRoom || !token || mediaSubmitting) {
+      return false;
+    }
+    setMediaSubmitting(true);
+    setBannerError(null);
+    showTransientNotice(`Wysyłanie: ${file.name}`, 12000);
+    try {
+      const isImage = file.type.startsWith("image/");
+      const endSec = Math.max(
+        MIN_VIDEO_DURATION_SEC,
+        Math.min(MAX_VIDEO_DURATION_SEC, activeRoom.maxClipSec),
+      );
+      await apiClient.uploadMedia(serverBaseUrl, token, {
+        file,
+        roomId: activeRoom.id,
+        ...(isImage
+          ? { displaySec: clampImageDisplaySec(6) }
+          : { startSec: 0, endSec }),
+      });
+      retroSounds.playNewClipPop();
+      showTransientNotice(`Dodano plik: ${file.name}`, 3000);
+      return true;
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setTransientNotice(null);
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się przesłać pliku.",
+      );
+      return false;
+    } finally {
+      setMediaSubmitting(false);
+    }
+  }
+
   // --- Auth screen ---
   if (!user || !token) {
     return (
@@ -1420,7 +1514,11 @@ function MainApp() {
   const isRoomOwner = activeRoom !== null && activeRoom.ownerId === user.id;
   const canModerate = isAdmin || isRoomOwner;
   const userQueueSlots = countUserActiveSlots(queue, user.id);
-  const activeNonAfkCount = members.filter((m) => m.status === "online").length;
+  const lcdNotice: LcdNotice | null = bannerError
+    ? { kind: "error", text: bannerError }
+    : transientNotice
+      ? { kind: "info", text: transientNotice }
+      : null;
 
   return (
     <main
@@ -1453,7 +1551,7 @@ function MainApp() {
         setIsDraggingFile(false);
         const file = e.dataTransfer.files?.[0];
         if (file && activeRoom) {
-          setBannerError(`Wybrano plik: ${file.name}`);
+          void handleUploadFile(file);
         }
       }}
       style={{
@@ -1477,51 +1575,26 @@ function MainApp() {
         }}
       >
         <TopFaceplate
+          currentUser={user}
+          presence={presence}
           rooms={rooms}
           activeRoom={activeRoom}
-          memberCount={members.length}
+          members={members}
+          canModerate={canModerate}
           onSelectRoom={handleSelectRoom}
           onOpenCreateRoom={() => setCreateRoomOpen(true)}
-          onFocusRoomsTab={() => setActiveTab("rooms")}
+          onKickMember={(member) => void handleKickMember(member)}
+          onBanMember={(member) => void handleBanMember(member)}
+          onLogout={() => void handleLogout()}
         />
-
-        {bannerError && (
-          <div
-            className="hw-recessed"
-            role="alert"
-            style={{
-              padding: "5px 8px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 6,
-              color: "#f5a623",
-              fontSize: 11,
-              borderColor: "#d43f35",
-              flexShrink: 0,
-            }}
-          >
-            <span style={{ minWidth: 0, wordBreak: "break-word" }}>{bannerError}</span>
-            <TactileKey
-              type="button"
-              onClick={() => setBannerError(null)}
-              style={{ minHeight: 22, padding: "1px 7px", fontSize: 9, flexShrink: 0 }}
-            >
-              Zamknij
-            </TactileKey>
-          </div>
-        )}
 
         <MediaDeck
           activeTab={activeTab}
           onChangeTab={setActiveTab}
           currentUser={user}
-          presence={presence}
           wsStatus={wsStatus}
           canModerate={canModerate}
-          rooms={rooms}
           activeRoom={activeRoom}
-          members={members}
           queue={queue}
           nowPlaying={nowPlaying}
           voteSkip={voteSkip}
@@ -1534,16 +1607,14 @@ function MainApp() {
           replayingId={replayingId}
           activeJobs={activeJobs}
           chatMessages={chatMessages}
-          onSubmitLink={(url) => {
-            if (activeRoom) {
-              setBannerError(`Link gotowy do wysłania: ${url}`);
-            }
+          mediaSubmitting={mediaSubmitting}
+          notice={lcdNotice}
+          onDismissNotice={() => {
+            setBannerError(null);
+            setTransientNotice(null);
           }}
-          onSelectFile={(file) => {
-            if (activeRoom) {
-              setBannerError(`Wybrano plik: ${file.name}`);
-            }
-          }}
+          onSubmitLink={handleSubmitLink}
+          onSelectFile={handleUploadFile}
           onDismissJob={(jobId) =>
             setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
           }
@@ -1558,11 +1629,6 @@ function MainApp() {
           onModSkip={(entryId) => void handleModSkip(entryId)}
           onModClearQueue={() => void handleModClearQueue()}
           onSendChatMessage={handleSendChatMessage}
-          onSelectRoom={handleSelectRoom}
-          onOpenCreateRoom={() => setCreateRoomOpen(true)}
-          onKickMember={(member) => void handleKickMember(member)}
-          onBanMember={(member) => void handleBanMember(member)}
-          onLogout={() => void handleLogout()}
         />
 
         <LowerControlDeck

@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type {
-  ActivePresenceStatus,
   ChatMessage,
   PlaybackPayload,
   QueueEntry,
-  RoomMember,
   RoomSummary,
   UserPublic,
   VoteSkipState,
@@ -15,21 +13,22 @@ import { ChassisPlate } from "../hardware/ChassisPlate";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
-import { ChannelSidebar } from "./ChannelSidebar";
 import { CommsTerminal } from "./CommsTerminal";
 
-export type HandheldLcdTab = "queue" | "history" | "chat" | "rooms";
+export type HandheldLcdTab = "queue" | "history" | "chat";
+
+export interface LcdNotice {
+  kind: "error" | "info";
+  text: string;
+}
 
 export interface MediaDeckProps {
   activeTab: HandheldLcdTab;
   onChangeTab: (tab: HandheldLcdTab) => void;
   currentUser: UserPublic;
-  presence: ActivePresenceStatus;
   wsStatus: WsConnectionStatus;
   canModerate: boolean;
-  rooms: RoomSummary[];
   activeRoom: RoomSummary | null;
-  members: RoomMember[];
   queue: QueueEntry[];
   nowPlaying: PlaybackPayload | null;
   voteSkip: VoteSkipState | null;
@@ -42,8 +41,11 @@ export interface MediaDeckProps {
   replayingId: string | null;
   activeJobs: ActiveMediaJob[];
   chatMessages: ChatMessage[];
-  onSubmitLink: (url: string) => void;
-  onSelectFile: (file: File) => void;
+  mediaSubmitting: boolean;
+  notice: LcdNotice | null;
+  onDismissNotice: () => void;
+  onSubmitLink: (url: string) => Promise<boolean>;
+  onSelectFile: (file: File) => Promise<boolean>;
   onDismissJob: (jobId: string) => void;
   onRefreshHistory: () => void;
   onReplayHistoryItem: (entry: QueueEntry) => void;
@@ -52,11 +54,6 @@ export interface MediaDeckProps {
   onModSkip: (entryId?: string) => void;
   onModClearQueue: () => void;
   onSendChatMessage: (text: string) => boolean;
-  onSelectRoom: (room: RoomSummary) => void;
-  onOpenCreateRoom: () => void;
-  onKickMember: (member: RoomMember) => void;
-  onBanMember: (member: RoomMember) => void;
-  onLogout: () => void;
 }
 
 function formatDuration(durationMs: number): string {
@@ -66,16 +63,24 @@ function formatDuration(durationMs: number): string {
   return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  return target.isContentEditable;
+}
+
 export function MediaDeck({
   activeTab,
   onChangeTab,
   currentUser,
-  presence,
   wsStatus,
   canModerate,
-  rooms,
   activeRoom,
-  members,
   queue,
   nowPlaying,
   voteSkip,
@@ -88,6 +93,9 @@ export function MediaDeck({
   replayingId,
   activeJobs,
   chatMessages,
+  mediaSubmitting,
+  notice,
+  onDismissNotice,
   onSubmitLink,
   onSelectFile,
   onDismissJob,
@@ -98,14 +106,10 @@ export function MediaDeck({
   onModSkip,
   onModClearQueue,
   onSendChatMessage,
-  onSelectRoom,
-  onOpenCreateRoom,
-  onKickMember,
-  onBanMember,
-  onLogout,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
   const [hasUnreadChat, setHasUnreadChat] = useState(false);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
@@ -144,14 +148,61 @@ export function MediaDeck({
     prevMessageCountRef.current = chatMessages.length;
   }, [activeRoom?.id, activeTab, chatMessages]);
 
-  const handleLinkSubmit = (e: React.FormEvent) => {
+  // Global Ctrl+V paste handler when not typing in an input/textarea (e.g. chat)
+  useEffect(() => {
+    const handleGlobalPaste = (event: ClipboardEvent) => {
+      if (!activeRoom) {
+        return;
+      }
+      if (
+        isEditableElement(event.target) ||
+        isEditableElement(document.activeElement)
+      ) {
+        return;
+      }
+
+      const clipboard = event.clipboardData;
+      if (!clipboard) {
+        return;
+      }
+
+      const files = Array.from(clipboard.files ?? []);
+      const mediaFile = files.find(
+        (file) =>
+          file.type.startsWith("video/") ||
+          file.type.startsWith("image/") ||
+          file.type.startsWith("audio/"),
+      );
+      if (mediaFile) {
+        event.preventDefault();
+        void onSelectFile(mediaFile);
+        return;
+      }
+
+      const text = clipboard.getData("text")?.trim() ?? "";
+      if (/^https?:\/\/\S+/i.test(text)) {
+        event.preventDefault();
+        setLinkInput(text);
+        linkInputRef.current?.focus();
+      }
+    };
+
+    window.addEventListener("paste", handleGlobalPaste);
+    return () => {
+      window.removeEventListener("paste", handleGlobalPaste);
+    };
+  }, [activeRoom, onSelectFile]);
+
+  const handleLinkSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = linkInput.trim();
-    if (!trimmed) {
+    if (!trimmed || !activeRoom || mediaSubmitting) {
       return;
     }
-    onSubmitLink(trimmed);
-    setLinkInput("");
+    const ok = await onSubmitLink(trimmed);
+    if (ok) {
+      setLinkInput("");
+    }
   };
 
   const hasVotedSkip = voteSkip
@@ -163,9 +214,7 @@ export function MediaDeck({
       ? "Kolejka"
       : activeTab === "history"
         ? "Historia"
-        : activeTab === "chat"
-          ? `Czat · ${activeRoom?.name ?? "Brak"}`
-          : "Pokoje i uczestnicy";
+        : `Czat · ${activeRoom?.name ?? "Brak"}`;
 
   const lcdStatusText = nowPlaying
     ? `Teraz: ${nowPlaying.title}`
@@ -176,12 +225,12 @@ export function MediaDeck({
   const tabButtonStyle = {
     flex: 1,
     minWidth: 0,
-    minHeight: 26,
-    padding: "2px 5px",
-    fontSize: 9,
-    letterSpacing: "0.06em",
+    minHeight: 28,
+    padding: "3px 8px",
+    fontSize: 10,
+    letterSpacing: "0.08em",
     whiteSpace: "nowrap" as const,
-    gap: 4,
+    gap: 5,
   };
 
   return (
@@ -191,22 +240,17 @@ export function MediaDeck({
         flex: 1,
         minWidth: 0,
         minHeight: 0,
-        padding: 7,
+        padding: 8,
         display: "flex",
         flexDirection: "column",
-        gap: 6,
+        gap: 7,
       }}
     >
-      {/* Physical Mode Tabs directly above LCD bezel */}
+      {/* 3 Spacious Hardware Softkeys in Recessed Housing */}
       <div
+        className="hw-softkey-group"
         role="tablist"
         aria-label="Tryb wyświetlacza"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
-          flexShrink: 0,
-        }}
       >
         <TactileKey
           type="button"
@@ -247,30 +291,15 @@ export function MediaDeck({
         >
           Czat
         </TactileKey>
-
-        <TactileKey
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "rooms"}
-          variant={activeTab === "rooms" ? "primary" : "default"}
-          active={activeTab === "rooms"}
-          led={activeTab === "rooms" ? "amber" : "off"}
-          onClick={() => onChangeTab("rooms")}
-          style={tabButtonStyle}
-        >
-          Pokoje
-        </TactileKey>
       </div>
 
-      {/* Main Recessed Amber LCD */}
+      {/* Main Recessed Amber LCD (fills 100% center height) */}
       <LcdBay
         label={lcdLabel}
         statusText={lcdStatusText}
         style={{
           flex: 1,
           minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
         }}
       >
         {activeTab === "chat" ? (
@@ -280,28 +309,15 @@ export function MediaDeck({
             wsStatus={wsStatus}
             onSendMessage={onSendChatMessage}
           />
-        ) : activeTab === "rooms" ? (
-          <ChannelSidebar
-            currentUser={currentUser}
-            presence={presence}
-            rooms={rooms}
-            activeRoom={activeRoom}
-            members={members}
-            canModerate={canModerate}
-            onSelectRoom={onSelectRoom}
-            onOpenCreateRoom={onOpenCreateRoom}
-            onKickMember={onKickMember}
-            onBanMember={onBanMember}
-            onLogout={onLogout}
-          />
         ) : (
           <div
             style={{
+              flex: 1,
+              minHeight: 0,
               display: "flex",
               flexDirection: "column",
+              overflow: "hidden",
               gap: 5,
-              height: "100%",
-              minHeight: 0,
             }}
           >
             {/* Single-line Table Header */}
@@ -309,7 +325,7 @@ export function MediaDeck({
               className="hw-lcd-dim"
               style={{
                 display: "grid",
-                gridTemplateColumns: "22px 1fr 40px 58px",
+                gridTemplateColumns: "24px 1fr 42px 62px",
                 gap: 6,
                 fontSize: 10,
                 borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
@@ -349,10 +365,10 @@ export function MediaDeck({
                         key={entry.id}
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "22px 1fr 40px 58px",
+                          gridTemplateColumns: "24px 1fr 42px 62px",
                           gap: 6,
                           alignItems: "center",
-                          padding: "3px 4px",
+                          padding: "4px 4px",
                           backgroundColor: isPlaying
                             ? "rgba(245, 166, 35, 0.14)"
                             : "transparent",
@@ -441,10 +457,10 @@ export function MediaDeck({
                     key={entry.id}
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "22px 1fr 40px 58px",
+                      gridTemplateColumns: "24px 1fr 42px 62px",
                       gap: 6,
                       alignItems: "center",
-                      padding: "3px 4px",
+                      padding: "4px 4px",
                       borderLeft: "2px solid rgba(122, 83, 20, 0.3)",
                       fontSize: 11,
                     }}
@@ -489,6 +505,45 @@ export function MediaDeck({
                 ))
               )}
             </div>
+          </div>
+        )}
+
+        {/* Floating 1-line status/error toast inside LCD (zero layout shift) */}
+        {notice && (
+          <div
+            role={notice.kind === "error" ? "alert" : "status"}
+            className={`hw-lcd-toast${notice.kind === "error" ? " hw-lcd-toast--error" : ""}`}
+            style={activeTab === "chat" ? { bottom: 42 } : undefined}
+          >
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                minWidth: 0,
+              }}
+              title={notice.text}
+            >
+              {notice.text}
+            </span>
+            <button
+              type="button"
+              onClick={onDismissNotice}
+              aria-label="Zamknij komunikat"
+              style={{
+                background: "none",
+                border: "none",
+                color: "inherit",
+                fontFamily: "var(--hw-font-mono)",
+                fontSize: 11,
+                lineHeight: 1,
+                cursor: "pointer",
+                padding: "0 2px",
+                flexShrink: 0,
+              }}
+            >
+              ×
+            </button>
           </div>
         )}
       </LcdBay>
@@ -632,7 +687,7 @@ export function MediaDeck({
 
       {/* Always-Visible Media Uplink Bar (pinned below LCD regardless of tab) */}
       <form
-        onSubmit={handleLinkSubmit}
+        onSubmit={(e) => void handleLinkSubmit(e)}
         style={{
           display: "flex",
           alignItems: "center",
@@ -641,11 +696,12 @@ export function MediaDeck({
         }}
       >
         <input
+          ref={linkInputRef}
           type="text"
           value={linkInput}
           onChange={(e) => setLinkInput(e.target.value)}
           placeholder="Wklej link lub Ctrl+V..."
-          disabled={!activeRoom}
+          disabled={!activeRoom || mediaSubmitting}
           className="hw-recessed"
           style={{
             flex: 1,
@@ -667,7 +723,7 @@ export function MediaDeck({
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) {
-              onSelectFile(file);
+              void onSelectFile(file);
               e.target.value = "";
             }
           }}
@@ -675,7 +731,7 @@ export function MediaDeck({
 
         <TactileKey
           type="button"
-          disabled={!activeRoom}
+          disabled={!activeRoom || mediaSubmitting}
           onClick={() => fileInputRef.current?.click()}
           style={{
             minHeight: 30,
@@ -691,7 +747,7 @@ export function MediaDeck({
         <TactileKey
           type="submit"
           variant="primary"
-          disabled={!activeRoom || linkInput.trim().length === 0}
+          disabled={!activeRoom || mediaSubmitting || linkInput.trim().length === 0}
           style={{
             minHeight: 30,
             padding: "2px 9px",
@@ -700,7 +756,7 @@ export function MediaDeck({
             flexShrink: 0,
           }}
         >
-          Wyślij
+          {mediaSubmitting ? "..." : "Wyślij"}
         </TactileKey>
       </form>
     </ChassisPlate>

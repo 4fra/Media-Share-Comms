@@ -37,14 +37,14 @@ export function ChannelSidebar({
   return (
     <div
       style={{
-        height: "100%",
-        minHeight: 0,
         display: "flex",
         flexDirection: "column",
         gap: 8,
+        minHeight: 0,
+        maxHeight: 300,
       }}
     >
-      {/* Scrollable Rooms + Members list (no nested mini-scrollbars) */}
+      {/* Scrollable Rooms + Members list */}
       <div
         className="hw-lcd-scroll"
         style={{
@@ -65,11 +65,11 @@ export function ChannelSidebar({
               alignItems: "center",
               justifyContent: "space-between",
               gap: 6,
-              borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
-              paddingBottom: 3,
+              borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+              paddingBottom: 4,
             }}
           >
-            <span className="hw-lcd-dim" style={{ fontSize: 10, textTransform: "uppercase" }}>
+            <span className="hw-silkscreen" style={{ fontSize: 9 }}>
               Pokoje ({rooms.length})
             </span>
             <button
@@ -79,11 +79,11 @@ export function ChannelSidebar({
                 background: "none",
                 border: "none",
                 color: "#f5a623",
-                fontFamily: "var(--hw-font-mono)",
+                fontFamily: "var(--hw-font-sans)",
                 fontSize: 10,
+                fontWeight: 600,
                 cursor: "pointer",
                 padding: 0,
-                textDecoration: "underline",
               }}
             >
               + Nowy pokój
@@ -91,7 +91,7 @@ export function ChannelSidebar({
           </div>
 
           {rooms.length === 0 ? (
-            <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
+            <span style={{ fontSize: 11, color: "#8b939c" }}>
               Brak dostępnych pokoi.
             </span>
           ) : (
@@ -103,23 +103,19 @@ export function ChannelSidebar({
                     key={room.id}
                     type="button"
                     onClick={() => onSelectRoom(room)}
+                    className="hw-recessed"
                     style={{
                       width: "100%",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
                       gap: 6,
-                      padding: "4px 6px",
-                      background: isActive
-                        ? "rgba(245, 166, 35, 0.16)"
-                        : "rgba(245, 166, 35, 0.03)",
-                      border: "none",
-                      borderLeft: isActive
-                        ? "2px solid #f5a623"
-                        : "2px solid rgba(122, 83, 20, 0.35)",
-                      color: isActive ? "#ffd27d" : "#f5a623",
-                      fontFamily: "var(--hw-font-mono)",
-                      fontSize: 11,
+                      padding: "5px 8px",
+                      backgroundColor: isActive ? "#1e2329" : "#111417",
+                      borderColor: isActive ? "rgba(245, 166, 35, 0.55)" : undefined,
+                      color: isActive ? "#ffd27d" : "#d6dce2",
+                      fontFamily: "var(--hw-font-sans)",
+                      fontSize: 12,
                       textAlign: "left",
                       cursor: "pointer",
                     }}
@@ -138,14 +134,21 @@ export function ChannelSidebar({
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
-                          fontWeight: isActive ? 700 : 400,
+                          fontWeight: isActive ? 700 : 500,
                         }}
                       >
                         {room.hasPassword ? "* " : ""}
                         {room.name}
                       </span>
                     </span>
-                    <span className="hw-lcd-dim" style={{ fontSize: 10, flexShrink: 0 }}>
+                    <span
+                      style={{
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 10,
+                        color: "#8b939c",
+                        flexShrink: 0,
+                      }}
+                    >
                       {room.maxClipSec}s
                     </span>
                   </button>
@@ -158,23 +161,22 @@ export function ChannelSidebar({
         {/* Uczestnicy */}
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <div
-            className="hw-lcd-dim"
+            className="hw-silkscreen"
             style={{
-              fontSize: 10,
-              textTransform: "uppercase",
-              borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
-              paddingBottom: 3,
+              fontSize: 9,
+              borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+              paddingBottom: 4,
             }}
           >
             Uczestnicy ({members.length})
           </div>
 
           {members.length === 0 ? (
-            <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
+            <span style={{ fontSize: 11, color: "#8b939c" }}>
               Brak uczestników w pokoju.
             </span>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {members.map((member) => {
                 const isSelf = member.userId === currentUser.id;
                 return (
@@ -186,8 +188,8 @@ export function ChannelSidebar({
                       justifyContent: "space-between",
                       gap: 6,
                       padding: "2px 4px",
-                      fontSize: 11,
-                      color: member.status === "online" ? "#f5a623" : "var(--hw-amber-dim)",
+                      fontSize: 12,
+                      color: member.status === "online" ? "#d6dce2" : "#7e8690",
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
@@ -216,11 +218,9 @@ export function ChannelSidebar({
                             background: "none",
                             border: "none",
                             color: "#f5a623",
-                            fontFamily: "var(--hw-font-mono)",
                             fontSize: 10,
                             cursor: "pointer",
                             padding: 0,
-                            textDecoration: "underline",
                           }}
                           title="Wyrzuć z pokoju"
                         >
@@ -233,11 +233,9 @@ export function ChannelSidebar({
                             background: "none",
                             border: "none",
                             color: "#e55248",
-                            fontFamily: "var(--hw-font-mono)",
                             fontSize: 10,
                             cursor: "pointer",
                             padding: 0,
-                            textDecoration: "underline",
                           }}
                           title="Zbanuj w pokoju"
                         >
@@ -253,11 +251,11 @@ export function ChannelSidebar({
         </div>
       </div>
 
+      <hr className="hw-seam" />
+
       {/* Current User + Wyloguj Footer */}
       <div
         style={{
-          borderTop: "1px solid rgba(245, 166, 35, 0.2)",
-          paddingTop: 6,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -272,8 +270,9 @@ export function ChannelSidebar({
           />
           <span
             style={{
-              fontSize: 11,
-              fontWeight: 700,
+              fontSize: 12,
+              fontWeight: 600,
+              color: "#d6dce2",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",

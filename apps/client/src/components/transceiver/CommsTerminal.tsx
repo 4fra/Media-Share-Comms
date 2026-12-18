@@ -46,10 +46,11 @@ export function CommsTerminal({
   return (
     <div
       style={{
-        height: "100%",
+        flex: 1,
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
+        overflow: "hidden",
         gap: 6,
       }}
     >
@@ -82,7 +83,7 @@ export function CommsTerminal({
         )}
       </div>
 
-      {/* Bottom Chat Input + Wyślij */}
+      {/* Bottom Chat Input + Wyślij (strictly pinned, never clipped) */}
       <form
         onSubmit={handleSubmit}
         style={{
@@ -121,6 +122,7 @@ export function CommsTerminal({
             padding: "2px 9px",
             fontSize: 9,
             whiteSpace: "nowrap",
+            flexShrink: 0,
           }}
         >
           Wyślij

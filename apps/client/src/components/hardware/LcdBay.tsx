@@ -3,19 +3,26 @@ import type { HTMLAttributes, ReactNode } from "react";
 export interface LcdBayProps extends HTMLAttributes<HTMLDivElement> {
   label?: string;
   statusText?: string;
+  compact?: boolean;
   children?: ReactNode;
 }
 
 export function LcdBay({
   label,
   statusText,
+  compact = false,
   className = "",
   children,
   ...rest
 }: LcdBayProps) {
   return (
     <div className={`hw-lcd-bezel ${className}`.trim()} {...rest}>
-      <div className="hw-lcd-glass" style={{ padding: "8px 10px" }}>
+      <div
+        className="hw-lcd-glass"
+        style={{
+          padding: compact ? "3px 7px" : "8px 10px",
+        }}
+      >
         <div className="hw-lcd-content">
           {(label || statusText) && (
             <div
@@ -30,10 +37,23 @@ export function LcdBay({
                 fontSize: "10px",
                 letterSpacing: "0.08em",
                 textTransform: "uppercase",
+                flexShrink: 0,
               }}
             >
-              <span>{label ?? ""}</span>
-              {statusText && <span className="hw-lcd-dim">{statusText}</span>}
+              <span style={{ whiteSpace: "nowrap" }}>{label ?? ""}</span>
+              {statusText && (
+                <span
+                  className="hw-lcd-dim"
+                  style={{
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    minWidth: 0,
+                  }}
+                >
+                  {statusText}
+                </span>
+              )}
             </div>
           )}
           {children}

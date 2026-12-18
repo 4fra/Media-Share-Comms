@@ -53,16 +53,18 @@ function TorxScrew({
 }) {
   return (
     <span
-      className="hw-wt-screw"
+      className="hw-wt-screw-bezel"
       aria-hidden="true"
       style={{ top, right, bottom, left }}
     >
-      <svg width="7" height="7" viewBox="0 0 10 10" fill="none">
-        <path
-          d="M5 1.1L6.1 2.5L7.9 2.3L7.5 4.1L9 5L7.5 5.9L7.9 7.7L6.1 7.5L5 8.9L3.9 7.5L2.1 7.7L2.5 5.9L1 5L2.5 4.1L2.1 2.3L3.9 2.5L5 1.1Z"
-          fill="#0a0c0e"
-        />
-      </svg>
+      <span className="hw-wt-screw">
+        <svg width="7" height="7" viewBox="0 0 10 10" fill="none">
+          <path
+            d="M5 1.1L6.1 2.5L7.9 2.3L7.5 4.1L9 5L7.5 5.9L7.9 7.7L6.1 7.5L5 8.9L3.9 7.5L2.1 7.7L2.5 5.9L1 5L2.5 4.1L2.1 2.3L3.9 2.5L5 1.1Z"
+            fill="#0a0c0e"
+          />
+        </svg>
+      </span>
     </span>
   );
 }
@@ -84,7 +86,7 @@ export function WalkieTalkieShell({
 
   return (
     <div className="hw-wt-shell">
-      {/* Top 58px transparent zone with protruding antenna & stub rotary knob */}
+      {/* Top 200px transparent zone with tall flexible whip antenna & rotary knob */}
       <div className="hw-wt-top-zone">
         <div
           className="hw-wt-antenna"
@@ -104,7 +106,8 @@ export function WalkieTalkieShell({
               label="Status anteny"
             />
           </div>
-          <div className="hw-wt-antenna-shaft" data-tauri-drag-region />
+          <div className="hw-wt-antenna-mast" data-tauri-drag-region />
+          <div className="hw-wt-antenna-strain" data-tauri-drag-region />
           <div className="hw-wt-antenna-collar" data-tauri-drag-region />
         </div>
 
@@ -121,19 +124,19 @@ export function WalkieTalkieShell({
         <div className="hw-wt-bumper hw-wt-bumper--left" aria-hidden="true" />
 
         <div className="hw-wt-chassis">
-          {/* Corner Torx screws */}
-          <TorxScrew top={6} left={6} />
-          <TorxScrew top={6} right={6} />
-          <TorxScrew bottom={6} left={6} />
-          <TorxScrew bottom={6} right={6} />
+          {/* Recessed Corner Torx Screws */}
+          <TorxScrew top={5} left={5} />
+          <TorxScrew top={5} right={5} />
+          <TorxScrew bottom={5} left={5} />
+          <TorxScrew bottom={5} right={5} />
 
-          {/* Top Bezel Bar (Window Drag Region) */}
+          {/* Top Bezel Bar (Window Drag Region — full title, zero ellipsis) */}
           <header
             data-tauri-drag-region
             className="hw-brushed"
             style={{
-              padding: "5px 8px",
-              margin: "0 10px",
+              padding: "5px 9px",
+              margin: "0 14px",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
@@ -142,37 +145,18 @@ export function WalkieTalkieShell({
               cursor: "grab",
             }}
           >
-            <div
+            <span
               data-tauri-drag-region
+              className="hw-silkscreen"
               style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                minWidth: 0,
-                flex: 1,
+                color: "#dce2e8",
+                fontSize: 10,
+                letterSpacing: "0.1em",
+                whiteSpace: "nowrap",
               }}
             >
-              <div
-                data-tauri-drag-region
-                style={{ width: 42, flexShrink: 0, pointerEvents: "none" }}
-              >
-                <SpeakerGrille height={18} />
-              </div>
-              <span
-                data-tauri-drag-region
-                className="hw-silkscreen"
-                style={{
-                  color: "#d6dce2",
-                  fontSize: 10,
-                  letterSpacing: "0.09em",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                Media Share Comms
-              </span>
-            </div>
+              Media Share Comms
+            </span>
 
             <div
               style={{
@@ -188,7 +172,7 @@ export function WalkieTalkieShell({
                 onClick={onOpenSettings}
                 style={{
                   minHeight: 24,
-                  padding: "2px 7px",
+                  padding: "2px 8px",
                   fontSize: 9,
                   letterSpacing: "0.08em",
                   whiteSpace: "nowrap",
@@ -234,6 +218,28 @@ export function WalkieTalkieShell({
             </div>
           </header>
 
+          {/* Wide Authentic Perforated Acoustic Speaker Grille Band */}
+          <div className="hw-wt-speaker-band" data-tauri-drag-region>
+            <div data-tauri-drag-region style={{ pointerEvents: "none" }}>
+              <SpeakerGrille height={20} />
+            </div>
+            <span
+              data-tauri-drag-region
+              className="hw-silkscreen"
+              style={{
+                fontSize: 8,
+                letterSpacing: "0.16em",
+                color: "#7f8893",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Głośnik
+            </span>
+            <div data-tauri-drag-region style={{ pointerEvents: "none" }}>
+              <SpeakerGrille height={20} />
+            </div>
+          </div>
+
           {/* Main Handheld Vertical Content */}
           <div
             style={{
@@ -241,7 +247,8 @@ export function WalkieTalkieShell({
               minHeight: 0,
               display: "flex",
               flexDirection: "column",
-              gap: 6,
+              gap: 7,
+              position: "relative",
             }}
           >
             {children}

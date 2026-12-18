@@ -94,6 +94,9 @@
 
 /* === LCD Bay & Glass === */
 .hw-lcd-bezel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   padding: 5px;
   background-color: var(--hw-lcd-bezel);
   border: 1px solid var(--hw-seam-dark);
@@ -106,6 +109,10 @@
 
 .hw-lcd-glass {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
   background-color: var(--hw-lcd-cavity);
   background-image: linear-gradient(
@@ -139,6 +146,11 @@
 .hw-lcd-content {
   position: relative;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .hw-lcd-dim {
@@ -498,7 +510,7 @@ body:not(.overlay-mode) #root {
 .hw-wt-shell {
   width: 100vw;
   height: 100vh;
-  padding: 0 5px 7px;
+  padding: 0 6px 8px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -509,34 +521,34 @@ body:not(.overlay-mode) #root {
 
 .hw-wt-top-zone {
   position: relative;
-  height: 58px;
+  height: 200px;
   flex-shrink: 0;
   background: transparent;
 }
 
-/* Protruding Ribbed Rubber Antenna (30px wide base) */
+/* Tall Tapered Flexible Whip Antenna (~196px tall) */
 .hw-wt-antenna {
   position: absolute;
-  left: 22px;
+  left: 28px;
   bottom: -2px;
-  width: 30px;
-  height: 58px;
+  width: 34px;
+  height: 196px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.6));
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.62));
 }
 
 .hw-wt-antenna-tip {
   position: relative;
-  width: 17px;
-  height: 11px;
-  border-radius: 9px 9px 2px 2px;
+  width: 14px;
+  height: 15px;
+  border-radius: 7px 7px 2px 2px;
   background:
-    radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.2) 0%, transparent 50%),
-    linear-gradient(90deg, #101215 0%, #272c33 34%, #1a1e23 70%, #0b0d0f 100%);
-  border: 1px solid #07080a;
+    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.22) 0%, transparent 50%),
+    linear-gradient(90deg, #0d0f12 0%, #2a3038 34%, #181c21 70%, #090b0d 100%);
+  border: 1px solid #060709;
   border-bottom: none;
   display: flex;
   align-items: center;
@@ -544,127 +556,156 @@ body:not(.overlay-mode) #root {
   box-sizing: border-box;
 }
 
-.hw-wt-antenna-shaft {
-  width: 21px;
-  height: 33px;
-  border-left: 1px solid #080a0c;
-  border-right: 1px solid #080a0c;
-  border-radius: 2px 2px 1px 1px;
+.hw-wt-antenna-mast {
+  width: 13px;
+  height: 133px;
+  clip-path: polygon(18% 0%, 82% 0%, 100% 100%, 0% 100%);
   background:
     linear-gradient(
       90deg,
-      rgba(0, 0, 0, 0.58) 0%,
-      rgba(255, 255, 255, 0.11) 30%,
-      rgba(255, 255, 255, 0.03) 55%,
-      rgba(0, 0, 0, 0.65) 100%
+      #0a0c0e 0%,
+      #2a3038 30%,
+      #1b1f25 58%,
+      #090b0d 100%
+    );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  position: relative;
+}
+
+.hw-wt-antenna-mast::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 2px,
+    rgba(0, 0, 0, 0.16) 2px,
+    rgba(0, 0, 0, 0.16) 4px
+  );
+}
+
+.hw-wt-antenna-strain {
+  width: 24px;
+  height: 26px;
+  border-left: 1px solid #080a0c;
+  border-right: 1px solid #080a0c;
+  border-radius: 4px 4px 1px 1px;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.56) 0%,
+      rgba(255, 255, 255, 0.12) 30%,
+      rgba(255, 255, 255, 0.03) 56%,
+      rgba(0, 0, 0, 0.64) 100%
     ),
     repeating-linear-gradient(
       180deg,
       #252a30 0px,
-      #2c3239 2px,
-      #14171b 2.5px,
-      #0c0e11 4.5px,
-      #1f242a 5px
+      #2e343c 2.5px,
+      #121519 3px,
+      #0b0d10 5px,
+      #1f242a 5.5px
     );
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.08);
   box-sizing: border-box;
 }
 
 .hw-wt-antenna-collar {
-  width: 30px;
-  height: 14px;
+  width: 34px;
+  height: 22px;
   border-radius: 3px 3px 1px 1px;
   border: 1px solid #090b0d;
   background:
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.18) 0%,
-      rgba(255, 255, 255, 0) 28%,
+      rgba(255, 255, 255, 0.22) 0%,
+      rgba(255, 255, 255, 0) 26%,
       rgba(0, 0, 0, 0.45) 100%
     ),
     linear-gradient(
       90deg,
-      #181c20 0%,
-      #4b535e 28%,
-      #343a42 62%,
-      #14171b 100%
+      #171b1f 0%,
+      #555f6b 26%,
+      #363d46 62%,
+      #13161a 100%
     );
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
     0 -1px 2px rgba(0, 0, 0, 0.6);
 }
 
 .hw-wt-antenna-collar::after {
   content: "";
   position: absolute;
-  inset: 3px 1px 2px;
+  inset: 4px 1px 5px;
   background: repeating-linear-gradient(
     90deg,
-    rgba(0, 0, 0, 0.52) 0px,
-    rgba(0, 0, 0, 0.52) 1.5px,
-    rgba(255, 255, 255, 0.14) 1.5px,
-    rgba(255, 255, 255, 0.14) 3px
+    rgba(0, 0, 0, 0.54) 0px,
+    rgba(0, 0, 0, 0.54) 1.5px,
+    rgba(255, 255, 255, 0.16) 1.5px,
+    rgba(255, 255, 255, 0.16) 3px
   );
   border-top: 1px solid rgba(0, 0, 0, 0.65);
   border-bottom: 1px solid rgba(0, 0, 0, 0.75);
 }
 
-/* Metallic Stub Rotary Knob on Right */
+/* Metallic Knurled Rotary Volume/Channel Knob on Top-Right Shoulder */
 .hw-wt-knob {
   position: absolute;
-  right: 26px;
+  right: 30px;
   bottom: -2px;
-  width: 36px;
-  height: 26px;
+  width: 44px;
+  height: 36px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.55));
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.58));
 }
 
 .hw-wt-knob-cap {
   position: relative;
-  width: 30px;
-  height: 19px;
-  border-radius: 4px 4px 1px 1px;
+  width: 34px;
+  height: 26px;
+  border-radius: 5px 5px 1px 1px;
   border: 1px solid #090b0d;
   border-bottom: none;
   background:
     repeating-linear-gradient(
       90deg,
-      rgba(0, 0, 0, 0.44) 0px,
-      rgba(0, 0, 0, 0.44) 2px,
-      rgba(255, 255, 255, 0.12) 2px,
-      rgba(255, 255, 255, 0.12) 4px
+      rgba(0, 0, 0, 0.46) 0px,
+      rgba(0, 0, 0, 0.46) 2px,
+      rgba(255, 255, 255, 0.13) 2px,
+      rgba(255, 255, 255, 0.13) 4px
     ),
-    linear-gradient(90deg, #1b1f24 0%, #48505b 32%, #31373f 68%, #16191d 100%);
-  box-shadow: inset 0 2px 1px rgba(255, 255, 255, 0.22);
+    linear-gradient(90deg, #1a1e23 0%, #505965 30%, #323841 68%, #15181c 100%);
+  box-shadow: inset 0 2px 1px rgba(255, 255, 255, 0.24);
   box-sizing: border-box;
 }
 
 .hw-wt-knob-marker {
   position: absolute;
-  top: 2px;
+  top: 3px;
   left: 50%;
   transform: translateX(-50%);
-  width: 2px;
-  height: 7px;
+  width: 2.5px;
+  height: 9px;
   border-radius: 1px;
   background-color: var(--hw-amber);
-  box-shadow: 0 0 3px rgba(245, 166, 35, 0.5);
+  box-shadow: 0 0 4px rgba(245, 166, 35, 0.6);
 }
 
 .hw-wt-knob-base {
-  width: 36px;
-  height: 7px;
-  border-radius: 2px 2px 0 0;
+  width: 44px;
+  height: 10px;
+  border-radius: 3px 3px 0 0;
   border: 1px solid #07090b;
-  background: linear-gradient(90deg, #13161a 0%, #373e47 34%, #252a31 70%, #101316 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  background: linear-gradient(90deg, #13161a 0%, #3d4550 32%, #262b32 70%, #101316 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
   box-sizing: border-box;
 }
 
@@ -675,24 +716,24 @@ body:not(.overlay-mode) #root {
   min-height: 0;
   display: flex;
   align-items: stretch;
-  filter: drop-shadow(0 5px 10px rgba(0, 0, 0, 0.65));
+  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.68));
 }
 
 /* Beveled Rubberized Side Bumpers / Grip Ribs */
 .hw-wt-bumper {
-  width: 6px;
-  margin: 18px 0 22px;
+  width: 7px;
+  margin: 20px 0 24px;
   flex-shrink: 0;
   background:
     repeating-linear-gradient(
       180deg,
       #1e2227 0px,
-      #252a30 5px,
+      #262c33 5px,
       #0c0e11 5.5px,
       #0c0e11 8.5px,
       #1a1e23 9px
     );
-  border-top: 1px solid #2b3138;
+  border-top: 1px solid #2d333b;
   border-bottom: 1px solid #07090b;
 }
 
@@ -717,22 +758,22 @@ body:not(.overlay-mode) #root {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 9px 9px;
+  gap: 7px;
+  padding: 9px 11px 10px;
   box-sizing: border-box;
   border-radius: 14px 14px 18px 18px;
   background-color: #171a1e;
   background-image: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.04) 0%,
-    rgba(0, 0, 0, 0.16) 100%
+    rgba(255, 255, 255, 0.045) 0%,
+    rgba(0, 0, 0, 0.18) 100%
   );
   border: 2px solid #090b0d;
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.16),
+    inset 0 1px 1px rgba(255, 255, 255, 0.17),
     inset 2px 0 3px rgba(255, 255, 255, 0.05),
     inset -2px 0 3px rgba(0, 0, 0, 0.65),
-    inset 0 -3px 4px rgba(0, 0, 0, 0.8);
+    inset 0 -3px 4px rgba(0, 0, 0, 0.82);
 }
 
 .hw-wt-chassis::before {
@@ -754,22 +795,126 @@ body:not(.overlay-mode) #root {
   z-index: 1;
 }
 
-/* Corner Torx Screws */
-.hw-wt-screw {
+/* Recessed Corner Torx Screw Bezels */
+.hw-wt-screw-bezel {
   position: absolute;
-  width: 11px;
-  height: 11px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #444c56 0%, #22272d 65%, #111417 100%);
-  border: 1px solid #080a0c;
+  background: #0d0f12;
+  border: 1px solid #060709;
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.2),
-    0 1px 0 rgba(255, 255, 255, 0.07);
+    inset 0 1px 2px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
   z-index: 3;
+}
+
+.hw-wt-screw {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #4b545f 0%, #242a31 65%, #111417 100%);
+  border: 1px solid #080a0c;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Authentic Perforated Acoustic Speaker Grille Band */
+.hw-wt-speaker-band {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--hw-radius-well);
+  background-color: #121518;
+  border: 1px solid var(--hw-seam-dark);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+  cursor: grab;
+}
+
+/* Grouped Recessed Softkey Housing */
+.hw-softkey-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  background-color: #111417;
+  border: 1px solid #080a0c;
+  border-radius: 5px;
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+/* Molded PTT Guard Housing around Szturchnij */
+.hw-ptt-housing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  background-color: #121519;
+  border: 1px solid #07090b;
+  border-radius: 6px;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.88),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* Channel Dropdown Popover (floats over LCD without pushing layout) */
+.hw-channel-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 45;
+  max-height: 320px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  background-color: #16191d;
+  border: 1px solid #07090b;
+  border-radius: 6px;
+  box-shadow:
+    0 12px 24px rgba(0, 0, 0, 0.82),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+/* Inline 1-line LCD Status / Error Toast (no layout shift) */
+.hw-lcd-toast {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 3px;
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  background-color: rgba(14, 18, 15, 0.96);
+  border: 1px solid rgba(245, 166, 35, 0.5);
+  color: #ffd27d;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.75);
+}
+
+.hw-lcd-toast--error {
+  border-color: rgba(212, 63, 53, 0.85);
+  color: #ff9c95;
 }
 
 /* Unread Chat Tab Amber LED Pulse */
@@ -797,4 +942,5 @@ body:not(.overlay-mode) #root {
   background: rgba(245, 166, 35, 0.35);
   border-radius: 2px;
 }
+
 
