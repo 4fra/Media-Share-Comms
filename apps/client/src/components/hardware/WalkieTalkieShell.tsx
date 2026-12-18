@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { LedPip } from "./LedPip";
-import { SpeakerGrille } from "./SpeakerGrille";
 import { TactileKey } from "./TactileKey";
 
 export interface WalkieTalkieShellProps {
@@ -218,28 +217,6 @@ export function WalkieTalkieShell({
             </div>
           </header>
 
-          {/* Wide Authentic Perforated Acoustic Speaker Grille Band */}
-          <div className="hw-wt-speaker-band" data-tauri-drag-region>
-            <div data-tauri-drag-region style={{ pointerEvents: "none" }}>
-              <SpeakerGrille height={20} />
-            </div>
-            <span
-              data-tauri-drag-region
-              className="hw-silkscreen"
-              style={{
-                fontSize: 8,
-                letterSpacing: "0.16em",
-                color: "#7f8893",
-                whiteSpace: "nowrap",
-              }}
-            >
-              Głośnik
-            </span>
-            <div data-tauri-drag-region style={{ pointerEvents: "none" }}>
-              <SpeakerGrille height={20} />
-            </div>
-          </div>
-
           {/* Main Handheld Vertical Content */}
           <div
             style={{
@@ -247,7 +224,7 @@ export function WalkieTalkieShell({
               minHeight: 0,
               display: "flex",
               flexDirection: "column",
-              gap: 7,
+              gap: 6,
               position: "relative",
             }}
           >

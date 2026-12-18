@@ -17,7 +17,6 @@ export interface LowerControlDeckProps {
   clockRttMs: number;
   onSendNudge: () => void;
   onVolumeChange: (volume: number) => void;
-  onToggleMute: () => void;
   onSfxVolumeChange: (sfxVolume: number) => void;
   onTogglePresence: () => void;
 }
@@ -34,7 +33,6 @@ export function LowerControlDeck({
   clockRttMs,
   onSendNudge,
   onVolumeChange,
-  onToggleMute,
   onSfxVolumeChange,
   onTogglePresence,
 }: LowerControlDeckProps) {
@@ -52,60 +50,38 @@ export function LowerControlDeck({
     <ChassisPlate
       variant="brushed"
       style={{
-        padding: "8px 10px 8px",
+        padding: "7px 9px 6px",
         display: "flex",
         flexDirection: "column",
-        gap: 8,
+        gap: 6,
         flexShrink: 0,
       }}
     >
-      {/* Tactile PTT Guard Housing around Szturchnij + Mute */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <span className="hw-silkscreen" style={{ fontSize: 8, opacity: 0.78 }}>
-          Sterowanie
-        </span>
-        <div className="hw-ptt-housing">
-          <TactileKey
-            type="button"
-            variant="alert"
-            disabled={!hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy}
-            onClick={onSendNudge}
-            style={{
-              flex: 1,
-              minHeight: 36,
-              fontSize: 11,
-              letterSpacing: "0.11em",
-              whiteSpace: "nowrap",
-            }}
-            title={
-              nudgeCooldownSec > 0
-                ? `Odczekaj ${nudgeCooldownSec}s przed kolejnym szturchnięciem`
-                : "Szturchnij wszystkich w pokoju"
-            }
-          >
-            {nudgeCooldownSec > 0 ? `Szturchnij (${nudgeCooldownSec}s)` : "Szturchnij"}
-          </TactileKey>
-
-          <TactileKey
-            type="button"
-            active={muted}
-            led={muted ? "red" : "off"}
-            onClick={onToggleMute}
-            style={{
-              minHeight: 36,
-              padding: "4px 10px",
-              fontSize: 9,
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-            title={muted ? "Wyłącz wyciszenie" : "Wycisz dźwięk"}
-          >
-            {muted ? "Wyciszony" : "Wycisz"}
-          </TactileKey>
-        </div>
+      {/* Full-width Chunky Yellow Szturchnij Call Key */}
+      <div className="hw-ptt-housing">
+        <TactileKey
+          type="button"
+          variant="alert"
+          disabled={!hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy}
+          onClick={onSendNudge}
+          style={{
+            width: "100%",
+            minHeight: 34,
+            fontSize: 11,
+            letterSpacing: "0.11em",
+            whiteSpace: "nowrap",
+          }}
+          title={
+            nudgeCooldownSec > 0
+              ? `Odczekaj ${nudgeCooldownSec}s przed kolejnym szturchnięciem`
+              : "Szturchnij wszystkich w pokoju"
+          }
+        >
+          {nudgeCooldownSec > 0 ? `Szturchnij (${nudgeCooldownSec}s)` : "Szturchnij"}
+        </TactileKey>
       </div>
 
-      {/* Two Clean Hardware Faders (No Split Labels) */}
+      {/* Tightly Packed Głośność + Efekty (SFX) Faders */}
       <div
         style={{
           display: "grid",
@@ -135,7 +111,7 @@ export function LowerControlDeck({
 
       <hr className="hw-seam" />
 
-      {/* Bottom Row: Presence Toggle + Telemetry */}
+      {/* Bottom 1-line Presence Toggle + Telemetry */}
       <div
         style={{
           display: "flex",

@@ -5,7 +5,7 @@ import type {
   RoomSummary,
   UserPublic,
 } from "@media-share/shared";
-import { LcdBay } from "../hardware/LcdBay";
+import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
 import { ChannelSidebar } from "./ChannelSidebar";
 
@@ -96,11 +96,14 @@ export function TopFaceplate({
         flexShrink: 0,
       }}
     >
+      {/* Compact bezel channel selector strip (no second stacked LCD box) */}
       <div
+        className="hw-recessed"
         style={{
+          padding: "3px 4px",
           display: "flex",
           alignItems: "center",
-          gap: 5,
+          gap: 4,
         }}
       >
         <TactileKey
@@ -108,10 +111,10 @@ export function TopFaceplate({
           disabled={!canCycle}
           onClick={() => handleCycle(-1)}
           style={{
-            minHeight: 28,
-            minWidth: 26,
-            padding: "2px 6px",
-            fontSize: 10,
+            minHeight: 24,
+            minWidth: 24,
+            padding: "1px 5px",
+            fontSize: 9,
             flexShrink: 0,
           }}
           aria-label="Poprzedni pokój"
@@ -120,67 +123,65 @@ export function TopFaceplate({
           ◀
         </TactileKey>
 
-        <div
-          role="button"
-          tabIndex={0}
+        <button
+          type="button"
           aria-expanded={popoverOpen}
           aria-haspopup="dialog"
           onClick={() => setPopoverOpen((prev) => !prev)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setPopoverOpen((prev) => !prev);
-            }
-          }}
           style={{
             flex: 1,
             minWidth: 0,
+            height: 24,
+            padding: "0 8px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            background: popoverOpen
+              ? "rgba(245, 166, 35, 0.14)"
+              : "rgba(255, 255, 255, 0.03)",
+            border: popoverOpen
+              ? "1px solid rgba(245, 166, 35, 0.45)"
+              : "1px solid rgba(255, 255, 255, 0.06)",
+            borderRadius: 3,
+            color: "#f5a623",
+            fontFamily: "var(--hw-font-mono)",
+            fontSize: 11,
             cursor: "pointer",
           }}
           title="Kliknij, aby rozwinąć pokoje i uczestników"
         >
-          <LcdBay compact style={{ width: "100%", padding: 3 }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 5,
-                fontSize: 11,
-                lineHeight: 1.2,
-                padding: "1px 4px",
-                minWidth: 0,
-              }}
-            >
-              <span
-                style={{
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {roomLabel}
-              </span>
-              <span
-                className="hw-lcd-dim"
-                style={{ fontSize: 10, flexShrink: 0 }}
-                aria-hidden="true"
-              >
-                {popoverOpen ? "▴" : "▾"}
-              </span>
-            </div>
-          </LcdBay>
-        </div>
+          <LedPip state={activeRoom ? "amber" : "off"} />
+          <span
+            style={{
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {roomLabel}
+          </span>
+          <span
+            style={{
+              fontSize: 10,
+              color: "#a47a2f",
+              flexShrink: 0,
+            }}
+            aria-hidden="true"
+          >
+            {popoverOpen ? "▴" : "▾"}
+          </span>
+        </button>
 
         <TactileKey
           type="button"
           disabled={!canCycle}
           onClick={() => handleCycle(1)}
           style={{
-            minHeight: 28,
-            minWidth: 26,
-            padding: "2px 6px",
-            fontSize: 10,
+            minHeight: 24,
+            minWidth: 24,
+            padding: "1px 5px",
+            fontSize: 9,
             flexShrink: 0,
           }}
           aria-label="Następny pokój"
@@ -197,15 +198,17 @@ export function TopFaceplate({
             onOpenCreateRoom();
           }}
           style={{
-            minHeight: 28,
-            padding: "2px 9px",
-            fontSize: 9,
-            letterSpacing: "0.08em",
-            whiteSpace: "nowrap",
+            minHeight: 24,
+            minWidth: 26,
+            padding: "1px 7px",
+            fontSize: 12,
+            lineHeight: 1,
             flexShrink: 0,
           }}
+          aria-label="Nowy pokój"
+          title="Nowy pokój"
         >
-          + Nowy
+          +
         </TactileKey>
       </div>
 

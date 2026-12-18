@@ -9,6 +9,7 @@ import type {
   ActivePresenceStatus,
   AuthResponse,
   ChatMessage,
+  LinkPreviewResponse,
   PlaybackPayload,
   QueueEntry,
   RoomMember,
@@ -39,7 +40,13 @@ import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { LowerControlDeck } from "./components/transceiver/LowerControlDeck";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
-import type { HandheldLcdTab, LcdNotice } from "./components/transceiver/MediaDeck";
+import type {
+  HandheldLcdTab,
+  IncomingDropFile,
+  LcdNotice,
+  SubmitFilePayload,
+  SubmitLinkPayload,
+} from "./components/transceiver/MediaDeck";
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
@@ -70,7 +77,6 @@ import { RealtimeWsClient } from "./services/wsClient";
 import type { WsConnectionStatus } from "./services/wsClient";
 import {
   clampImageDisplaySec,
-  countUserActiveSlots,
   resolveAuthenticatedMediaUrl,
   shouldPlayOverlayForEvent,
 } from "./utils/mediaLimits";
@@ -153,6 +159,10 @@ function MainApp() {
   const [mediaSubmitting, setMediaSubmitting] = useState(false);
   const [transientNotice, setTransientNotice] = useState<string | null>(null);
   const transientNoticeTimerRef = useRef<number | null>(null);
+  const [incomingDropFile, setIncomingDropFile] = useState<IncomingDropFile | null>(
+    null,
+  );
+  const dropFileSeqRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
@@ -1421,11 +1431,24 @@ function MainApp() {
     }, durationMs);
   }, []);
 
-  async function handleSubmitLink(rawUrl: string): Promise<boolean> {
+  const handlePreviewLink = useCallback(
+    async (rawUrl: string): Promise<LinkPreviewResponse> => {
+      const currentToken = tokenRef.current;
+      if (!currentToken) {
+        throw new Error("Brak aktywnej sesji.");
+      }
+      return apiClient.previewLink(serverBaseUrlRef.current, currentToken, {
+        url: rawUrl.trim(),
+      });
+    },
+    [],
+  );
+
+  async function handleSubmitLink(payload: SubmitLinkPayload): Promise<boolean> {
     if (!activeRoom || !token || mediaSubmitting) {
       return false;
     }
-    const url = rawUrl.trim();
+    const url = payload.url.trim();
     if (!url) {
       return false;
     }
@@ -1433,16 +1456,22 @@ function MainApp() {
     setBannerError(null);
     showTransientNotice("Dodawanie linku do kolejki...", 6000);
     try {
-      const endSec = Math.max(
+      const roomMax = Math.max(
         MIN_VIDEO_DURATION_SEC,
         Math.min(MAX_VIDEO_DURATION_SEC, activeRoom.maxClipSec),
+      );
+      const startSec = Math.max(0, payload.startSec);
+      const endSec = Math.max(
+        startSec + MIN_VIDEO_DURATION_SEC,
+        Math.min(startSec + roomMax, payload.endSec),
       );
       await apiClient.enqueueLink(serverBaseUrl, token, {
         roomId: activeRoom.id,
         source: "link",
         url,
-        startSec: 0,
+        startSec,
         endSec,
+        ...(payload.title ? { title: payload.title } : {}),
       });
       retroSounds.playNewClipPop();
       showTransientNotice("Dodano link do kolejki.", 3000);
@@ -1461,28 +1490,35 @@ function MainApp() {
     }
   }
 
-  async function handleUploadFile(file: File): Promise<boolean> {
+  async function handleUploadFile(payload: SubmitFilePayload): Promise<boolean> {
     if (!activeRoom || !token || mediaSubmitting) {
       return false;
     }
     setMediaSubmitting(true);
     setBannerError(null);
-    showTransientNotice(`Wysyłanie: ${file.name}`, 12000);
+    const displayTitle = payload.title?.trim() || payload.file.name;
+    showTransientNotice(`Wysyłanie: ${displayTitle}`, 12000);
     try {
-      const isImage = file.type.startsWith("image/");
-      const endSec = Math.max(
+      const isImage = payload.file.type.startsWith("image/");
+      const roomMax = Math.max(
         MIN_VIDEO_DURATION_SEC,
         Math.min(MAX_VIDEO_DURATION_SEC, activeRoom.maxClipSec),
       );
+      const startSec = Math.max(0, payload.startSec ?? 0);
+      const endSec = Math.max(
+        startSec + MIN_VIDEO_DURATION_SEC,
+        Math.min(startSec + roomMax, payload.endSec ?? roomMax),
+      );
       await apiClient.uploadMedia(serverBaseUrl, token, {
-        file,
+        file: payload.file,
         roomId: activeRoom.id,
+        ...(payload.title ? { title: payload.title } : {}),
         ...(isImage
-          ? { displaySec: clampImageDisplaySec(6) }
-          : { startSec: 0, endSec }),
+          ? { displaySec: clampImageDisplaySec(payload.displaySec ?? 6) }
+          : { startSec, endSec }),
       });
       retroSounds.playNewClipPop();
-      showTransientNotice(`Dodano plik: ${file.name}`, 3000);
+      showTransientNotice(`Dodano plik: ${displayTitle}`, 3000);
       return true;
     } catch (err) {
       retroSounds.playErrorBonk();
@@ -1513,7 +1549,6 @@ function MainApp() {
   const isAdmin = user.role === "admin";
   const isRoomOwner = activeRoom !== null && activeRoom.ownerId === user.id;
   const canModerate = isAdmin || isRoomOwner;
-  const userQueueSlots = countUserActiveSlots(queue, user.id);
   const lcdNotice: LcdNotice | null = bannerError
     ? { kind: "error", text: bannerError }
     : transientNotice
@@ -1551,7 +1586,8 @@ function MainApp() {
         setIsDraggingFile(false);
         const file = e.dataTransfer.files?.[0];
         if (file && activeRoom) {
-          void handleUploadFile(file);
+          dropFileSeqRef.current += 1;
+          setIncomingDropFile({ id: dropFileSeqRef.current, file });
         }
       }}
       style={{
@@ -1603,16 +1639,17 @@ function MainApp() {
           history={history}
           historyLoading={historyLoading}
           historyError={historyError}
-          userQueueSlots={userQueueSlots}
           replayingId={replayingId}
           activeJobs={activeJobs}
           chatMessages={chatMessages}
           mediaSubmitting={mediaSubmitting}
           notice={lcdNotice}
+          incomingDropFile={incomingDropFile}
           onDismissNotice={() => {
             setBannerError(null);
             setTransientNotice(null);
           }}
+          onPreviewLink={handlePreviewLink}
           onSubmitLink={handleSubmitLink}
           onSelectFile={handleUploadFile}
           onDismissJob={(jobId) =>
@@ -1643,10 +1680,6 @@ function MainApp() {
           clockRttMs={clockRttMs}
           onSendNudge={() => void handleSendNudge()}
           onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
-          onToggleMute={() => {
-            retroSounds.playClick();
-            applyAudio(volume, !muted);
-          }}
           onSfxVolumeChange={applySfxVolume}
           onTogglePresence={() => {
             retroSounds.playClick();
