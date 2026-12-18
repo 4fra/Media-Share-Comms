@@ -1,4 +1,4 @@
-import { useRef,  } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { retroSounds } from "../../services/retroSounds";
@@ -66,20 +66,35 @@ interface RotaryKnobProps {
   onDoubleClick: () => void;
 }
 
+const SNAP_OFF_THRESHOLD = 0.07;
+const UNMUTE_LAND_VALUE = 0.09;
+const BREAKAWAY_PX = 26;
+
 function RotaryKnob({
-  label,
-  value,
-  muted = false,
-  tooltip,
-  onChange,
-  onDoubleClick,
-}: RotaryKnobProps) {
-  const dragRef = useRef<{ startX: number; startVal: number; lastVal: number } | null>(
-    null,
-  );
+                      label,
+                      value,
+                      muted = false,
+                      tooltip,
+                      onChange,
+                      onDoubleClick,
+                    }: RotaryKnobProps) {
+  const dragRef = useRef<{
+    anchorX: number;
+    anchorVal: number;
+    inDetent: boolean;
+    lastVal: number;
+  } | null>(null);
+
+  const [tensionPct, setTensionPct] = useState(0);
+
   const effectiveValue = muted ? 0 : Math.max(0, Math.min(1, value));
   const isOff = muted || effectiveValue <= 0.001;
-  const indicatorLeftPct = 10 + effectiveValue * 80;
+
+  const indicatorLeftPct = isOff
+    ? 10 + tensionPct
+    : 22 +
+    Math.max(0, (effectiveValue - SNAP_OFF_THRESHOLD) / (1 - SNAP_OFF_THRESHOLD)) *
+    68;
 
   return (
     <button
@@ -89,18 +104,28 @@ function RotaryKnob({
       title={tooltip}
       onWheel={(e) => {
         e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.05 : -0.05;
-        const next = Math.max(
-          0,
-          Math.min(1, Math.round((effectiveValue + delta) * 20) / 20),
-        );
-        if (next === effectiveValue) {
-          return;
+        if (e.deltaY < 0) {
+          const next = isOff
+            ? UNMUTE_LAND_VALUE
+            : Math.min(1, Math.round((effectiveValue + 0.05) * 20) / 20);
+          if (next === effectiveValue && !isOff) {
+            return;
+          }
+          if (isOff) {
+            retroSounds.playDetentClick();
+          }
+          onChange(next);
+        } else {
+          if (isOff) {
+            return;
+          }
+          const rawNext = Math.round((effectiveValue - 0.05) * 20) / 20;
+          const next = rawNext <= SNAP_OFF_THRESHOLD ? 0 : rawNext;
+          if (next === 0) {
+            retroSounds.playDetentClick();
+          }
+          onChange(next);
         }
-        if ((effectiveValue <= 0.001) !== (next <= 0.001)) {
-          retroSounds.playDetentClick();
-        }
-        onChange(next);
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) {
@@ -109,34 +134,72 @@ function RotaryKnob({
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         dragRef.current = {
-          startX: e.clientX,
-          startVal: effectiveValue,
+          anchorX: e.clientX,
+          anchorVal: effectiveValue,
+          inDetent: isOff,
           lastVal: effectiveValue,
         };
+        setTensionPct(0);
       }}
       onPointerMove={(e) => {
-        if (!dragRef.current) {
+        const drag = dragRef.current;
+        if (!drag) {
           return;
         }
-        const dx = e.clientX - dragRef.current.startX;
-        const next = Math.max(
-          0,
-          Math.min(1, Math.round((dragRef.current.startVal + dx / 100) * 100) / 100),
-        );
-        if (next === dragRef.current.lastVal) {
-          return;
-        }
-        const wasOff = dragRef.current.lastVal <= 0.001;
-        const willBeOff = next <= 0.001;
-        dragRef.current.lastVal = next;
-        if (wasOff !== willBeOff) {
+
+        if (drag.inDetent) {
+          const pullPx = e.clientX - drag.anchorX;
+
+          if (pullPx <= 0) {
+            drag.anchorX = e.clientX;
+            setTensionPct(0);
+            return;
+          }
+
+          if (pullPx < BREAKAWAY_PX) {
+            const progress = pullPx / BREAKAWAY_PX;
+            setTensionPct(Math.pow(progress, 0.7) * 4.5);
+            return;
+          }
+
+          drag.inDetent = false;
+          drag.anchorX = e.clientX;
+          drag.anchorVal = UNMUTE_LAND_VALUE;
+          drag.lastVal = UNMUTE_LAND_VALUE;
+          setTensionPct(0);
           retroSounds.playDetentClick();
+          onChange(UNMUTE_LAND_VALUE);
+          return;
         }
+
+        const dx = e.clientX - drag.anchorX;
+        const raw = drag.anchorVal + dx / 100;
+
+        if (raw <= SNAP_OFF_THRESHOLD) {
+          drag.inDetent = true;
+          drag.anchorX = e.clientX;
+          drag.anchorVal = 0;
+          drag.lastVal = 0;
+          setTensionPct(0);
+          retroSounds.playDetentClick();
+          onChange(0);
+          return;
+        }
+
+        const next = Math.max(
+          SNAP_OFF_THRESHOLD + 0.01,
+          Math.min(1, Math.round(raw * 100) / 100),
+        );
+        if (next === drag.lastVal) {
+          return;
+        }
+        drag.lastVal = next;
         onChange(next);
       }}
       onPointerUp={(e) => {
         if (dragRef.current) {
           dragRef.current = null;
+          setTensionPct(0);
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
@@ -144,9 +207,11 @@ function RotaryKnob({
       }}
       onPointerCancel={() => {
         dragRef.current = null;
+        setTensionPct(0);
       }}
       onDoubleClick={(e) => {
         e.preventDefault();
+        setTensionPct(0);
         retroSounds.playDetentClick();
         onDoubleClick();
       }}
@@ -154,10 +219,11 @@ function RotaryKnob({
       <div className="hw-wt-knob-barrel">
         <div className="hw-wt-knob-knurl" aria-hidden="true" />
         <div className="hw-wt-knob-track" aria-hidden="true">
+          <span className="hw-wt-knob-detent" />
           <span
             className={`hw-wt-knob-indicator${
               isOff ? " hw-wt-knob-indicator--off" : ""
-            }`}
+            }${tensionPct > 0 ? " hw-wt-knob-indicator--straining" : ""}`}
             style={{ left: `${indicatorLeftPct}%` }}
           />
         </div>
