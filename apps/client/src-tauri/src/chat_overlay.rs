@@ -59,16 +59,22 @@ fn pick_target_monitor_and_scale(window: &WebviewWindow) -> Option<(MonitorBound
     Some((target, scale))
 }
 
-fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow) {
+fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow, ui_scale: f64) {
     let Some((monitor, raw_scale)) = pick_target_monitor_and_scale(chat_window) else {
         return;
     };
 
-    let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+    let display_scale = if raw_scale.is_finite() && raw_scale > 0.25 {
         raw_scale
     } else {
         1.0
     };
+    let ui_scale = if ui_scale.is_finite() && ui_scale > 0.25 {
+        ui_scale
+    } else {
+        1.0
+    };
+    let scale = display_scale * ui_scale;
 
     let width = ((f64::from(CHAT_OVERLAY_WIDTH_LOGICAL) * scale).round() as u32).max(1);
     let height = ((f64::from(CHAT_OVERLAY_HEIGHT_LOGICAL) * scale).round() as u32).max(1);
@@ -94,9 +100,17 @@ pub fn init_chat_overlay(app: &AppHandle) -> tauri::Result<()> {
         let _ = chat_window.set_skip_taskbar(true);
         // Click-through cannot be applied on Linux before the hidden window has been
         // realized; it is set in `push_chat_overlay_message` after showing it.
-        place_chat_overlay_bottom_right(&chat_window);
+        let ui_scale = crate::ui_scale::current_scale(app);
+        place_chat_overlay_bottom_right(&chat_window, ui_scale);
     }
     Ok(())
+}
+
+/// Repositions/resizes the chat overlay after a global UI scale change.
+pub(crate) fn apply_ui_scale_to_window(app: &AppHandle, ui_scale: f64) {
+    if let Some(chat_window) = app.get_webview_window(CHAT_OVERLAY_WINDOW_LABEL) {
+        place_chat_overlay_bottom_right(&chat_window, ui_scale);
+    }
 }
 
 /// Places and shows the transparent click-through Walkie-Talkie chat overlay without
@@ -109,7 +123,8 @@ pub fn push_chat_overlay_message(
         .get_webview_window(CHAT_OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "Chat overlay window is not available".to_string())?;
 
-    place_chat_overlay_bottom_right(&chat_window);
+    let ui_scale = crate::ui_scale::current_scale(app);
+    place_chat_overlay_bottom_right(&chat_window, ui_scale);
     let _ = chat_window.set_always_on_top(true);
     let _ = chat_window.set_skip_taskbar(true);
     show_overlay_without_focus(&chat_window)?;
