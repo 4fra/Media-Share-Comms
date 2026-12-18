@@ -4,7 +4,6 @@ import path from "node:path";
 import {
   MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
-  MAX_QUEUE_PER_USER,
   enqueueJobResponseSchema,
   enqueueMediaResponseSchema,
   linkPreviewResponseSchema,
@@ -204,20 +203,8 @@ export class MediaPipelineService {
     roomId: string,
     userId: string,
   ): Promise<() => void> {
-    const dbActiveCount = await this.repository.countActiveQueueEntriesForUser(
-      roomId,
-      userId,
-    );
     const key = `${roomId}:${userId}`;
     const inFlight = this.inFlightByRoomUser.get(key) ?? 0;
-
-    if (dbActiveCount + inFlight >= MAX_QUEUE_PER_USER) {
-      throw new MediaHttpError(
-        429,
-        "QUEUE_LIMIT_REACHED",
-        `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
-      );
-    }
 
     this.inFlightByRoomUser.set(key, inFlight + 1);
     let released = false;

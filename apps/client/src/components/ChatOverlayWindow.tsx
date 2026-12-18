@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
-import { WalkieTalkieIcon } from "./RetroIcons";
+import "../styles/hud-overlays.css";
 
 const OVERLAY_MESSAGE_TTL_MS = 7000;
 
@@ -34,68 +34,171 @@ function formatBurstTime(iso: string): string {
   });
 }
 
+const TYPEWRITER_START_DELAY_MS = 220;
+const TYPEWRITER_CHAR_MS = 22;
+const TYPEWRITER_MAX_TOTAL_MS = 1300;
+const TYPEWRITER_CURSOR_LINGER_MS = 500;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function TypewriterPacketText({ text }: { text: string }) {
+  const chars = Array.from(text);
+  const reduced = prefersReducedMotion();
+  const [visibleCount, setVisibleCount] = useState<number>(() =>
+    reduced ? chars.length : 0,
+  );
+  const [showCursor, setShowCursor] = useState<boolean>(
+    () => !reduced && chars.length > 0,
+  );
+
+  useEffect(() => {
+    const glyphs = Array.from(text);
+    if (prefersReducedMotion() || glyphs.length === 0) {
+      setVisibleCount(glyphs.length);
+      setShowCursor(false);
+      return;
+    }
+
+    setVisibleCount(0);
+    setShowCursor(true);
+
+    let intervalId: number | null = null;
+    let cursorTimerId: number | null = null;
+
+    const totalMs = Math.min(
+      TYPEWRITER_MAX_TOTAL_MS,
+      glyphs.length * TYPEWRITER_CHAR_MS,
+    );
+
+    const startTimerId = window.setTimeout(() => {
+      const startedAt = performance.now();
+      setVisibleCount(1);
+      if (glyphs.length <= 1) {
+        cursorTimerId = window.setTimeout(() => {
+          setShowCursor(false);
+        }, TYPEWRITER_CURSOR_LINGER_MS);
+        return;
+      }
+
+      intervalId = window.setInterval(() => {
+        const elapsed = performance.now() - startedAt;
+        const nextCount = Math.min(
+          glyphs.length,
+          Math.max(1, Math.floor((elapsed / totalMs) * glyphs.length)),
+        );
+        setVisibleCount(nextCount);
+
+        if (nextCount >= glyphs.length) {
+          if (intervalId !== null) {
+            window.clearInterval(intervalId);
+            intervalId = null;
+          }
+          cursorTimerId = window.setTimeout(() => {
+            setShowCursor(false);
+          }, TYPEWRITER_CURSOR_LINGER_MS);
+        }
+      }, TYPEWRITER_CHAR_MS);
+    }, TYPEWRITER_START_DELAY_MS);
+
+    return () => {
+      window.clearTimeout(startTimerId);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+      if (cursorTimerId !== null) {
+        window.clearTimeout(cursorTimerId);
+      }
+    };
+  }, [text]);
+
+  return (
+    <span className="hud-chat-text">
+      <span className="hud-chat-text-spacer" aria-hidden="true">
+        {text}
+      </span>
+      <span className="hud-chat-text-live">
+        {chars.slice(0, visibleCount).join("")}
+        {showCursor && (
+          <span className="hud-type-cursor" aria-hidden="true">
+            _
+          </span>
+        )}
+      </span>
+    </span>
+  );
+}
+
 interface WalkieTalkieOverlayStackProps {
   messages: readonly ChatMessage[];
   standalone?: boolean;
 }
 
 /**
- * Bottom-right Walkie-Talkie screen overlay stack.
- * Renders a handheld walkie-talkie with sharp `CH // LIVE` badge and jagged
- * zigzag radio-transmission bursts (no rounded speech bubbles).
+ * Bottom-right Tactical Comms Packet stack for Walkie-Talkie messages.
+ * Supports both standalone Tauri click-through window and browser fallback.
  */
 export function WalkieTalkieOverlayStack({
   messages,
   standalone = false,
 }: WalkieTalkieOverlayStackProps) {
-  const transmitting = messages.length > 0;
+  if (messages.length === 0) {
+    return null;
+  }
+
+  const ttlStyle = {
+    "--hud-ttl-ms": `${OVERLAY_MESSAGE_TTL_MS}ms`,
+  } as CSSProperties;
 
   return (
     <aside
-      className={`wt-overlay-root${standalone ? " standalone" : ""}`}
+      className={`hud-chat-root${standalone ? " standalone" : ""}`}
       aria-live="polite"
       aria-label="Nakładka Walkie-Talkie"
     >
-      {transmitting && (
-        <div className="wt-burst-stack">
-          {messages.map((msg) => (
-            <div key={msg.id} className="wt-burst-wrap">
-              <div className="wt-burst">
-                <div className="wt-burst-inner">
-                  <div className="wt-burst-head">
-                    <span className="wt-burst-sender">[{msg.sender.username}]</span>
-                    <span className="wt-burst-time">
-                      {formatBurstTime(msg.createdAt)}
-                    </span>
+      <div className="hud-chat-stack">
+        {messages.map((msg) => {
+          const timeStr = formatBurstTime(msg.createdAt);
+          return (
+            <div
+              key={msg.id}
+              className="hud-chat-exit-wrap"
+              style={ttlStyle}
+            >
+              <span className="hud-packet-signal-bar" aria-hidden="true" />
+              <div className="hud-chat-card-enter">
+                <article className="hud-packet-shell">
+                  <div className="hud-packet-inner">
+                    <div className="hud-packet-header-wrap">
+                      <header className="hud-packet-header">
+                        <span className="hud-rx-tag">RX</span>
+                        {timeStr && (
+                          <span className="hud-packet-time">// {timeStr}</span>
+                        )}
+                        <span className="hud-packet-sender">
+                          {msg.sender.username}
+                        </span>
+                      </header>
+                    </div>
+                    <div className="hud-packet-body-wrap">
+                      <TypewriterPacketText key={msg.id} text={msg.text} />
+                    </div>
+                    <div className="hud-packet-ttl-slot" aria-hidden="true">
+                      <div className="hud-packet-ttl-track">
+                        <div className="hud-packet-ttl-bar" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="wt-burst-text">{msg.text}</div>
-                </div>
+                </article>
               </div>
             </div>
-          ))}
-
-          <svg
-            className="wt-lightning-tail"
-            width="46"
-            height="28"
-            viewBox="0 0 46 28"
-            fill="none"
-            aria-hidden="true"
-          >
-            <polygon
-              points="18,0 28,0 20,12 31,12 10,28 16,15 6,15"
-              fill="#38bdf8"
-              stroke="#071f36"
-              strokeWidth="1.6"
-              strokeLinejoin="miter"
-            />
-          </svg>
-        </div>
-      )}
-
-      <div className="wt-radio-dock">
-        <span className="wt-live-tag">CH // LIVE</span>
-        <WalkieTalkieIcon size={58} transmitting={transmitting} />
+          );
+        })}
       </div>
     </aside>
   );

@@ -14,6 +14,8 @@ import { ApiClientError, apiClient } from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
 import type { WsConnectionStatus } from "../services/wsClient";
 import { CLIENT_VERSION, formatBytes } from "../utils/mediaLimits";
+import { LedPip } from "./hardware/LedPip";
+import { TactileKey } from "./hardware/TactileKey";
 
 interface AdminDiagnosticsPanelProps {
   serverBaseUrl: string;
@@ -322,69 +324,87 @@ export function AdminDiagnosticsPanel({
     usagePercent >= 85 ? "danger" : usagePercent >= 65 ? "warn" : "ok";
 
   return (
-    <div className="admin-panel">
+    <div className="hw-admin-panel">
       {/* Connection Diagnostics (available in panel + control bar) */}
-      <section className="admin-card">
-        <div className="admin-card-header">
-          <strong>Diagnostyka połączenia klienta</strong>
-          <span className="aero-pill">Klient v{CLIENT_VERSION}</span>
+      <section className="hw-admin-section">
+        <div className="hw-admin-section-header">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <LedPip
+              state={
+                wsStatus === "connected"
+                  ? "green"
+                  : wsStatus === "connecting"
+                    ? "amber"
+                    : "red"
+              }
+            />
+            <span className="hw-silkscreen" style={{ color: "#d6dce2" }}>
+              Diagnostyka połączenia klienta
+            </span>
+          </span>
+          <span className="hw-badge">Klient v{CLIENT_VERSION}</span>
         </div>
-        <div className="admin-stats-grid">
-          <div className="admin-stat-box">
-            <span className="queue-sub">Stan WebSocket</span>
-            <strong>{wsStatus}</strong>
+        <div className="hw-admin-stats-grid">
+          <div className="hw-admin-stat-box">
+            <span className="hw-field-hint">Stan WebSocket</span>
+            <span className="hw-admin-stat-val">{wsStatus}</span>
           </div>
-          <div className="admin-stat-box">
-            <span className="queue-sub">RTT / Ping</span>
-            <strong>{clockRttMs} ms</strong>
+          <div className="hw-admin-stat-box">
+            <span className="hw-field-hint">RTT / Ping</span>
+            <span className="hw-admin-stat-val">{clockRttMs} ms</span>
           </div>
-          <div className="admin-stat-box">
-            <span className="queue-sub">Offset zegara (Δt)</span>
-            <strong>{clockOffsetMs >= 0 ? `+${clockOffsetMs}` : clockOffsetMs} ms</strong>
+          <div className="hw-admin-stat-box">
+            <span className="hw-field-hint">Offset zegara (Δt)</span>
+            <span className="hw-admin-stat-val">
+              {clockOffsetMs >= 0 ? `+${clockOffsetMs}` : clockOffsetMs} ms
+            </span>
           </div>
-          <div className="admin-stat-box">
-            <span className="queue-sub">Środowisko</span>
-            <strong>{isTauri ? "Tauri Desktop" : "Przeglądarka"}</strong>
+          <div className="hw-admin-stat-box">
+            <span className="hw-field-hint">Środowisko</span>
+            <span className="hw-admin-stat-val">
+              {isTauri ? "Tauri Desktop" : "Przeglądarka"}
+            </span>
           </div>
         </div>
       </section>
 
       {isAdmin && (
-        <section className="admin-card">
-          <div className="admin-card-header">
-            <strong>Serwer i dysk mediów (Admin)</strong>
+        <section className="hw-admin-section">
+          <div className="hw-admin-section-header">
+            <span className="hw-silkscreen" style={{ color: "#d6dce2" }}>
+              Serwer i dysk mediów (Admin)
+            </span>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <button
+              <TactileKey
                 type="button"
-                className="aero-btn aero-btn-xs"
                 disabled={statsLoading}
                 onClick={() => {
                   retroSounds.playClick();
                   void fetchStats();
                 }}
+                style={{ minHeight: 24, padding: "2px 8px", fontSize: 9 }}
               >
                 {statsLoading ? "Odświeżanie..." : "Odśwież"}
-              </button>
-              <button
+              </TactileKey>
+              <TactileKey
                 type="button"
-                className="aero-btn aero-btn-xs aero-btn-amber"
+                variant="primary"
                 disabled={cleaning}
                 onClick={() => {
                   retroSounds.playClick();
                   void handleRunCleanup();
                 }}
+                style={{ minHeight: 24, padding: "2px 8px", fontSize: 9 }}
               >
                 {cleaning ? "Czyszczenie..." : "Wyczyść (24h / 2 GB)"}
-              </button>
+              </TactileKey>
             </div>
           </div>
 
-          {statsError && <div className="aero-alert aero-alert-error">{statsError}</div>}
-          {cleanupError && (
-            <div className="aero-alert aero-alert-error">{cleanupError}</div>
-          )}
+          {statsError && <div className="hw-error-box">{statsError}</div>}
+          {cleanupError && <div className="hw-error-box">{cleanupError}</div>}
           {cleanupResult && (
-            <div className="aero-alert aero-alert-success">
+            <div className="hw-success-box">
               Zakończono retencję: usunięto {cleanupResult.deletedFilesCount} wpisów (
               {cleanupResult.unlinkedFiles} plików z dysku, .tmp:{" "}
               {cleanupResult.staleTempRemoved}), zwolniono{" "}
@@ -394,46 +414,63 @@ export function AdminDiagnosticsPanel({
 
           {stats && (
             <>
-              <div className="disk-usage-box">
-                <div className="trim-header">
+              <div
+                className="hw-recessed"
+                style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 5 }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    fontSize: 11,
+                    color: "#d6dce2",
+                  }}
+                >
                   <span>Zajętość dysku mediów</span>
-                  <span>
+                  <span style={{ color: "#f5a623" }}>
                     {formatBytes(usedBytes)} / {formatBytes(limitBytes)} ({usagePercent}%)
                   </span>
                 </div>
-                <div className="disk-bar-track" role="progressbar" aria-valuenow={usagePercent} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className="hw-progress-track"
+                  role="progressbar"
+                  aria-valuenow={usagePercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
                   <div
-                    className={`disk-bar-fill ${diskTone}`}
+                    className={`hw-progress-fill hw-progress-fill--${diskTone}`}
                     style={{ width: `${usagePercent}%` }}
                   />
                 </div>
-                <span className="queue-sub">
+                <span className="hw-field-hint">
                   Aktywne pliki w bazie: {stats.storage.activeMediaCount} (katalog:{" "}
                   {formatBytes(stats.storage.usedBytes)}, baza:{" "}
                   {formatBytes(stats.storage.dbTrackedBytes)})
                 </span>
               </div>
 
-              <div className="admin-stats-grid">
-                <div className="admin-stat-box">
-                  <span className="queue-sub">Użytkownicy</span>
-                  <strong>{stats.usersCount}</strong>
+              <div className="hw-admin-stats-grid">
+                <div className="hw-admin-stat-box">
+                  <span className="hw-field-hint">Użytkownicy</span>
+                  <span className="hw-admin-stat-val">{stats.usersCount}</span>
                 </div>
-                <div className="admin-stat-box">
-                  <span className="queue-sub">Online teraz</span>
-                  <strong>{stats.onlineUsersCount}</strong>
+                <div className="hw-admin-stat-box">
+                  <span className="hw-field-hint">Online teraz</span>
+                  <span className="hw-admin-stat-val">{stats.onlineUsersCount}</span>
                 </div>
-                <div className="admin-stat-box">
-                  <span className="queue-sub">Pokoje (aktywne / wszystkie)</span>
-                  <strong>
+                <div className="hw-admin-stat-box">
+                  <span className="hw-field-hint">Pokoje (aktywne / wszystkie)</span>
+                  <span className="hw-admin-stat-val">
                     {stats.activeRoomsCount} / {stats.roomsCount}
-                  </strong>
+                  </span>
                 </div>
-                <div className="admin-stat-box">
-                  <span className="queue-sub">yt-dlp · Serwer</span>
-                  <strong>
+                <div className="hw-admin-stat-box">
+                  <span className="hw-field-hint">yt-dlp · Serwer</span>
+                  <span className="hw-admin-stat-val">
                     {stats.ytdlpVersion ?? "n/d"} · v{stats.serverVersion}
-                  </strong>
+                  </span>
                 </div>
               </div>
             </>
@@ -443,62 +480,64 @@ export function AdminDiagnosticsPanel({
             onSubmit={(e) => void handleRotateServerPassword(e)}
             style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}
           >
-            <span className="aero-label">Zmiana hasła rejestracji serwera</span>
-            <div className="link-input-row">
+            <span className="hw-field-label">Zmiana hasła rejestracji serwera</span>
+            <div style={{ display: "flex", gap: 6, alignItems: "stretch" }}>
               <input
                 type="password"
-                className="aero-input"
+                className="hw-input"
                 value={newServerPassword}
                 onChange={(e) => setNewServerPassword(e.target.value)}
                 placeholder="Nowe hasło serwera (min. 4 znaki)"
                 minLength={4}
                 maxLength={128}
                 required
+                style={{ flex: 1, minWidth: 0 }}
               />
-              <button
+              <TactileKey
                 type="submit"
-                className="aero-btn aero-btn-sm aero-btn-amber"
+                variant="primary"
                 disabled={pwSaving}
+                style={{ minHeight: 28, padding: "2px 10px", whiteSpace: "nowrap" }}
               >
                 {pwSaving ? "Zapisywanie..." : "Zmień hasło"}
-              </button>
+              </TactileKey>
             </div>
-            {pwError && <div className="aero-alert aero-alert-error">{pwError}</div>}
-            {pwMessage && (
-              <div className="aero-alert aero-alert-success">{pwMessage}</div>
-            )}
+            {pwError && <div className="hw-error-box">{pwError}</div>}
+            {pwMessage && <div className="hw-success-box">{pwMessage}</div>}
           </form>
         </section>
       )}
 
       {isAdmin && (
-        <section className="admin-card">
-          <div className="admin-card-header">
-            <strong>Aktualizacje klienta (Push do znajomych)</strong>
-            <button
+        <section className="hw-admin-section">
+          <div className="hw-admin-section-header">
+            <span className="hw-silkscreen" style={{ color: "#d6dce2" }}>
+              Aktualizacje klienta (Push do znajomych)
+            </span>
+            <TactileKey
               type="button"
-              className="aero-btn aero-btn-xs"
               disabled={fetchingRelease || pushingUpdate}
               onClick={() => {
                 retroSounds.playClick();
                 void handleFetchLatestRelease();
               }}
+              style={{ minHeight: 24, padding: "2px 8px", fontSize: 9 }}
             >
               {fetchingRelease
                 ? "Pobieranie..."
                 : "Pobierz najnowszą wersję z GitHuba"}
-            </button>
+            </TactileKey>
           </div>
 
           <form
             onSubmit={(e) => void handleBroadcastUpdate(e)}
             style={{ display: "flex", flexDirection: "column", gap: 8 }}
           >
-            <label className="aero-label">
+            <label className="hw-field-label">
               Wersja klienta (semver, np. 0.2.0)
               <input
                 type="text"
-                className="aero-input"
+                className="hw-input"
                 value={updateVersion}
                 onChange={(e) => setUpdateVersion(e.target.value)}
                 placeholder="np. 0.2.0"
@@ -506,10 +545,10 @@ export function AdminDiagnosticsPanel({
               />
             </label>
 
-            <label className="aero-label">
+            <label className="hw-field-label">
               Opis zmian (opcjonalnie)
               <textarea
-                className="aero-input"
+                className="hw-input"
                 value={updateNotes}
                 onChange={(e) => setUpdateNotes(e.target.value)}
                 placeholder="Co nowego w tej wersji..."
@@ -519,7 +558,7 @@ export function AdminDiagnosticsPanel({
               />
             </label>
 
-            <label className="autostart-check">
+            <label className="hw-check-row">
               <input
                 type="checkbox"
                 checked={updateMandatory}
@@ -528,58 +567,68 @@ export function AdminDiagnosticsPanel({
               <span>Wymagana aktualizacja (ukrywa przycisk „Później”)</span>
             </label>
 
-            {pushError && (
-              <div className="aero-alert aero-alert-error">{pushError}</div>
-            )}
-            {pushMessage && (
-              <div className="aero-alert aero-alert-success">{pushMessage}</div>
-            )}
+            {pushError && <div className="hw-error-box">{pushError}</div>}
+            {pushMessage && <div className="hw-success-box">{pushMessage}</div>}
 
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button
+              <TactileKey
                 type="submit"
-                className="aero-btn aero-btn-sm aero-btn-green"
+                variant="primary"
                 disabled={pushingUpdate || fetchingRelease}
+                style={{ minHeight: 28, padding: "2px 10px" }}
               >
                 {pushingUpdate
                   ? "Wysyłanie..."
                   : "Wyślij powiadomienie do znajomych"}
-              </button>
+              </TactileKey>
             </div>
           </form>
         </section>
       )}
 
       {canModerate && activeRoom && (
-        <section className="admin-card">
-          <div className="admin-card-header">
-            <strong>Zbanowani w pokoju: {activeRoom.name}</strong>
-            <button
+        <section className="hw-admin-section">
+          <div className="hw-admin-section-header">
+            <span className="hw-silkscreen" style={{ color: "#d6dce2" }}>
+              Zbanowani w pokoju: {activeRoom.name}
+            </span>
+            <TactileKey
               type="button"
-              className="aero-btn aero-btn-xs"
               disabled={bansLoading}
               onClick={() => {
                 retroSounds.playClick();
                 void fetchBans();
               }}
+              style={{ minHeight: 24, padding: "2px 8px", fontSize: 9 }}
             >
               {bansLoading ? "Ładowanie..." : "Odśwież bany"}
-            </button>
+            </TactileKey>
           </div>
 
-          {bansError && <div className="aero-alert aero-alert-error">{bansError}</div>}
+          {bansError && <div className="hw-error-box">{bansError}</div>}
 
           {bansLoading && bans.length === 0 ? (
-            <span className="queue-sub">Ładowanie listy banów...</span>
+            <span className="hw-field-hint">Ładowanie listy banów...</span>
           ) : bans.length === 0 ? (
-            <span className="queue-sub">Brak zbanowanych użytkowników w tym pokoju.</span>
+            <span className="hw-field-hint">Brak zbanowanych użytkowników w tym pokoju.</span>
           ) : (
-            <ul className="queue-list">
+            <ul className="hw-admin-list">
               {bans.map((ban) => (
-                <li key={ban.userId} className="queue-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="queue-title">{ban.username}</div>
-                    <div className="queue-sub">
+                <li key={ban.userId} className="hw-admin-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        color: "#f5a623",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {ban.username}
+                    </div>
+                    <div className="hw-field-hint" style={{ overflowWrap: "anywhere" }}>
                       {ban.reason ? `Powód: ${ban.reason} · ` : ""}
                       {ban.bannedByUsername
                         ? `Zbanował: ${ban.bannedByUsername} · `
@@ -587,17 +636,18 @@ export function AdminDiagnosticsPanel({
                       {formatDateTime(ban.createdAt)}
                     </div>
                   </div>
-                  <button
+                  <TactileKey
                     type="button"
-                    className="aero-btn aero-btn-xs aero-btn-green"
+                    variant="primary"
                     disabled={unbanningUserId === ban.userId}
                     onClick={() => {
                       retroSounds.playClick();
                       void handleUnban(ban.userId);
                     }}
+                    style={{ minHeight: 24, padding: "2px 8px", fontSize: 9, flexShrink: 0 }}
                   >
                     {unbanningUserId === ban.userId ? "Odbanowywanie..." : "Odbanuj"}
-                  </button>
+                  </TactileKey>
                 </li>
               ))}
             </ul>

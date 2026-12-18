@@ -9,6 +9,7 @@ import type {
   ActivePresenceStatus,
   AuthResponse,
   ChatMessage,
+  LinkPreviewResponse,
   PlaybackPayload,
   QueueEntry,
   RoomMember,
@@ -23,7 +24,6 @@ import {
   WalkieTalkieOverlayStack,
   pushWalkieTalkieOverlayItem,
 } from "./components/ChatOverlayWindow";
-import { MediaComposer } from "./components/MediaComposer";
 import type { ActiveMediaJob } from "./components/MediaComposer";
 import {
   CreateRoomModal,
@@ -35,16 +35,20 @@ import type { PendingUpdateInfo } from "./components/Modals";
 import { OverlayWindow } from "./components/OverlayWindow";
 import { PresenceToastStack } from "./components/PresenceToastStack";
 import type { PresenceToastItem } from "./components/PresenceToastStack";
-import { QueueAndHistoryPanel } from "./components/QueueAndHistoryPanel";
-import { ReceiverControlBar } from "./components/ReceiverControlBar";
-import {
-  BellIcon,
-  BuddyFishMascot,
-  GearIcon,
-  LockIcon,
-} from "./components/RetroIcons";
-import { RoomSidebar } from "./components/RoomSidebar";
-import { WalkieTalkieChatPanel } from "./components/WalkieTalkieChatPanel";
+import { ChassisPlate } from "./components/hardware/ChassisPlate";
+import { TactileKey } from "./components/hardware/TactileKey";
+import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
+import { MediaDeck } from "./components/transceiver/MediaDeck";
+import type {
+  HandheldLcdTab,
+  IncomingDropFile,
+  LcdNotice,
+  SubmitFilePayload,
+  SubmitLinkPayload,
+} from "./components/transceiver/MediaDeck";
+import { TopFaceplate } from "./components/transceiver/TopFaceplate";
+import "./styles/hardware-tokens.css";
+import "./styles/hardware-surfaces.css";
 import { ApiClientError, apiClient } from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
@@ -72,7 +76,6 @@ import { RealtimeWsClient } from "./services/wsClient";
 import type { WsConnectionStatus } from "./services/wsClient";
 import {
   clampImageDisplaySec,
-  countUserActiveSlots,
   resolveAuthenticatedMediaUrl,
   shouldPlayOverlayForEvent,
 } from "./utils/mediaLimits";
@@ -150,6 +153,17 @@ function MainApp() {
   const [joinPasswordError, setJoinPasswordError] = useState<string | null>(null);
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
+  const [mediaSubmitting, setMediaSubmitting] = useState(false);
+  const [transientNotice, setTransientNotice] = useState<string | null>(null);
+  const transientNoticeTimerRef = useRef<number | null>(null);
+  const [incomingDropFile, setIncomingDropFile] = useState<IncomingDropFile | null>(
+    null,
+  );
+  const dropFileSeqRef = useRef(0);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
@@ -497,6 +511,9 @@ function MainApp() {
       }
       if (updateFeedbackTimerRef.current !== null) {
         window.clearTimeout(updateFeedbackTimerRef.current);
+      }
+      if (transientNoticeTimerRef.current !== null) {
+        window.clearTimeout(transientNoticeTimerRef.current);
       }
       for (const timerId of browserChatOverlayTimersRef.current.values()) {
         window.clearTimeout(timerId);
@@ -1402,6 +1419,120 @@ function MainApp() {
     }
   }
 
+  const showTransientNotice = useCallback((text: string, durationMs = 3500) => {
+    if (transientNoticeTimerRef.current !== null) {
+      window.clearTimeout(transientNoticeTimerRef.current);
+    }
+    setTransientNotice(text);
+    transientNoticeTimerRef.current = window.setTimeout(() => {
+      setTransientNotice(null);
+      transientNoticeTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const handlePreviewLink = useCallback(
+    async (rawUrl: string): Promise<LinkPreviewResponse> => {
+      const currentToken = tokenRef.current;
+      if (!currentToken) {
+        throw new Error("Brak aktywnej sesji.");
+      }
+      return apiClient.previewLink(serverBaseUrlRef.current, currentToken, {
+        url: rawUrl.trim(),
+      });
+    },
+    [],
+  );
+
+  async function handleSubmitLink(payload: SubmitLinkPayload): Promise<boolean> {
+    if (!activeRoom || !token || mediaSubmitting) {
+      return false;
+    }
+    const url = payload.url.trim();
+    if (!url) {
+      return false;
+    }
+    setMediaSubmitting(true);
+    setBannerError(null);
+    showTransientNotice("Dodawanie linku do kolejki...", 6000);
+    try {
+      const roomMax = Math.max(
+        MIN_VIDEO_DURATION_SEC,
+        Math.min(MAX_VIDEO_DURATION_SEC, activeRoom.maxClipSec),
+      );
+      const startSec = Math.max(0, payload.startSec);
+      const endSec = Math.max(
+        startSec + MIN_VIDEO_DURATION_SEC,
+        Math.min(startSec + roomMax, payload.endSec),
+      );
+      await apiClient.enqueueLink(serverBaseUrl, token, {
+        roomId: activeRoom.id,
+        source: "link",
+        url,
+        startSec,
+        endSec,
+        ...(payload.title ? { title: payload.title } : {}),
+      });
+      retroSounds.playNewClipPop();
+      showTransientNotice("Dodano link do kolejki.", 3000);
+      return true;
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setTransientNotice(null);
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się dodać linku do kolejki.",
+      );
+      return false;
+    } finally {
+      setMediaSubmitting(false);
+    }
+  }
+
+  async function handleUploadFile(payload: SubmitFilePayload): Promise<boolean> {
+    if (!activeRoom || !token || mediaSubmitting) {
+      return false;
+    }
+    setMediaSubmitting(true);
+    setBannerError(null);
+    const displayTitle = payload.title?.trim() || payload.file.name;
+    showTransientNotice(`Wysyłanie: ${displayTitle}`, 12000);
+    try {
+      const isImage = payload.file.type.startsWith("image/");
+      const roomMax = Math.max(
+        MIN_VIDEO_DURATION_SEC,
+        Math.min(MAX_VIDEO_DURATION_SEC, activeRoom.maxClipSec),
+      );
+      const startSec = Math.max(0, payload.startSec ?? 0);
+      const endSec = Math.max(
+        startSec + MIN_VIDEO_DURATION_SEC,
+        Math.min(startSec + roomMax, payload.endSec ?? roomMax),
+      );
+      await apiClient.uploadMedia(serverBaseUrl, token, {
+        file: payload.file,
+        roomId: activeRoom.id,
+        ...(payload.title ? { title: payload.title } : {}),
+        ...(isImage
+          ? { displaySec: clampImageDisplaySec(payload.displaySec ?? 6) }
+          : { startSec, endSec }),
+      });
+      retroSounds.playNewClipPop();
+      showTransientNotice(`Dodano plik: ${displayTitle}`, 3000);
+      return true;
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setTransientNotice(null);
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się przesłać pliku.",
+      );
+      return false;
+    } finally {
+      setMediaSubmitting(false);
+    }
+  }
+
   // --- Auth screen ---
   if (!user || !token) {
     return (
@@ -1417,73 +1548,323 @@ function MainApp() {
   const isAdmin = user.role === "admin";
   const isRoomOwner = activeRoom !== null && activeRoom.ownerId === user.id;
   const canModerate = isAdmin || isRoomOwner;
-  const userQueueSlots = countUserActiveSlots(queue, user.id);
-  const activeNonAfkCount = members.filter((m) => m.status === "online").length;
+  const lcdNotice: LcdNotice | null = bannerError
+    ? { kind: "error", text: bannerError }
+    : transientNotice
+      ? { kind: "info", text: transientNotice }
+      : null;
 
   return (
     <main
-      className={`lobby-shell${isNudgeShaking ? " nudge-shake" : ""}`}
+      className={isNudgeShaking ? "nudge-shake" : undefined}
       data-window="main"
+      onDragEnter={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) {
+            setIsDraggingFile(false);
+          }
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDraggingFile(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file && activeRoom) {
+          dropFileSeqRef.current += 1;
+          setIncomingDropFile({ id: dropFileSeqRef.current, file });
+        }
+      }}
+      style={{
+        height: "100vh",
+        width: "100vw",
+        background: "transparent",
+        padding: 0,
+        margin: 0,
+        boxSizing: "border-box",
+        overflow: "hidden",
+        position: "relative",
+      }}
     >
-      <header className="lobby-header">
-        <div className="lobby-header-left">
-          <BuddyFishMascot size={32} />
-          <div className="lobby-header-title">
-            <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span>Media Share Comms</span>
-              {activeRoom && (
-                <>
-                  <span>·</span>
-                  {activeRoom.hasPassword && <LockIcon size={14} />}
-                  <span>{activeRoom.name}</span>
-                </>
-              )}
-            </strong>
-            <span>
-              Serwer: {serverBaseUrl}
-              {activeRoom ? ` · Limit klipu: ${activeRoom.maxClipSec}s` : ""}
-            </span>
-          </div>
-        </div>
+      <WalkieTalkieShell
+        wsStatus={wsStatus}
+        clockRttMs={clockRttMs}
+        isPlaying={nowPlaying !== null}
+        isAdmin={isAdmin}
+        hasActiveRoom={activeRoom !== null}
+        nudgeCooldownSec={nudgeCooldownSec}
+        nudgeBusy={nudgeBusy}
+        volume={volume}
+        muted={muted}
+        sfxVolume={sfxVolume}
+        presence={presence}
+        onSendNudge={() => void handleSendNudge()}
+        onOpenSettings={() => {
+          retroSounds.playClick();
+          setSettingsOpen(true);
+        }}
+        onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
+        onToggleMute={() => {
+          retroSounds.playClick();
+          applyAudio(volume, !muted);
+        }}
+        onSfxVolumeChange={applySfxVolume}
+        onTogglePresence={() => {
+          retroSounds.playClick();
+          applyPresence(presence === "online" ? "afk" : "online");
+        }}
+        onKnobOsd={(text) => showTransientNotice(text, 1200)}
+        modalOverlay={
+          <>
+            {settingsOpen && (
+              <div
+                className="hw-modal-backdrop"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Ustawienia / Admin"
+              >
+                <ChassisPlate
+                  variant="matte"
+                  screws
+                  style={{
+                    width: "100%",
+                    maxHeight: "100%",
+                    overflowY: "auto",
+                    padding: "16px 18px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 12,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                    }}
+                  >
+                    <span className="hw-silkscreen" style={{ fontSize: 11, color: "#d6dce2" }}>
+                      {isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
+                    </span>
+                    <TactileKey
+                      onClick={() => setSettingsOpen(false)}
+                      style={{ minHeight: 26, padding: "2px 10px" }}
+                    >
+                      Zamknij
+                    </TactileKey>
+                  </div>
 
-        <div className="lobby-header-actions">
-          <button
-            type="button"
-            className="aero-btn aero-btn-sm aero-btn-amber"
-            disabled={!activeRoom || nudgeCooldownSec > 0 || nudgeBusy}
-            title={
-              nudgeCooldownSec > 0
-                ? `Cooldown szturchnięcia: ${nudgeCooldownSec}s`
-                : "Szturchnij wszystkich w pokoju (cooldown 30s, wyciszone u AFK)"
-            }
-            onClick={() => void handleSendNudge()}
-          >
-            <BellIcon size={14} />
-            <span>
-              {nudgeCooldownSec > 0
-                ? `Szturchnij (${nudgeCooldownSec}s)`
-                : "Szturchnij"}
-            </span>
-          </button>
+                  <hr className="hw-seam" />
 
-          {canModerate && activeRoom && (
-            <button
-              type="button"
-              className="aero-btn aero-btn-sm"
-              onClick={() => {
-                retroSounds.playClick();
-                setRoomSettingsOpen(true);
-              }}
-            >
-              <GearIcon size={14} />
-              <span>{isAdmin ? "Ustawienia / Admin" : "Ustawienia pokoju"}</span>
-            </button>
-          )}
-        </div>
-      </header>
+                  {/* Autostart & Menu kontekstowe */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Autostart i system</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <span style={{ fontSize: 12, color: "#d6dce2" }}>
+                          Uruchamiaj z systemem (Autostart)
+                        </span>
+                        <TactileKey
+                          active={autostartEnabled}
+                          led={autostartEnabled ? "green" : "off"}
+                          disabled={!isTauri}
+                          onClick={() => void handleToggleAutostart(!autostartEnabled)}
+                          style={{ minHeight: 26, padding: "2px 10px" }}
+                        >
+                          {autostartEnabled ? "Włączony" : "Wyłączony"}
+                        </TactileKey>
+                      </div>
 
-      <div className="lobby-grid">
-        <RoomSidebar
+                      {isTauri && contextMenuSupported && (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                          }}
+                        >
+                          <span
+                            style={{ fontSize: 12, color: "#d6dce2" }}
+                            title={contextMenuTargets.join(", ")}
+                          >
+                            Menu kontekstowe PPM
+                          </span>
+                          <TactileKey
+                            active={contextMenuEnabled}
+                            led={contextMenuEnabled ? "green" : "off"}
+                            onClick={() => void handleToggleContextMenu(!contextMenuEnabled)}
+                            style={{ minHeight: 26, padding: "2px 10px" }}
+                          >
+                            {contextMenuEnabled ? "Włączone" : "Wyłączone"}
+                          </TactileKey>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Aktualizacje */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Aktualizacje</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                      }}
+                    >
+                      <span style={{ fontSize: 12, color: "#8b939c" }}>
+                        {updateFeedback ?? "Wersja aplikacji: v0.1.0"}
+                      </span>
+                      <TactileKey
+                        disabled={checkingUpdate}
+                        onClick={() => {
+                          retroSounds.playClick();
+                          void handleCheckForUpdates();
+                        }}
+                        style={{ minHeight: 26, padding: "2px 10px", whiteSpace: "nowrap" }}
+                      >
+                        {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
+                      </TactileKey>
+                    </div>
+                  </div>
+
+                  {/* Diagnostyka */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Diagnostyka</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr",
+                        gap: 6,
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 11,
+                        color: "#f5a623",
+                      }}
+                    >
+                      <span>Status: {wsStatus}</span>
+                      <span>Ping: {clockRttMs}ms</span>
+                      <span>Offset: {clockOffsetMs}ms</span>
+                      <span>Tryb: {isTauri ? "Desktop" : "Web"}</span>
+                      <span style={{ gridColumn: "1 / -1", color: "#8b939c" }}>
+                        Serwer: {serverBaseUrl}
+                      </span>
+                    </div>
+                  </div>
+
+                  {canModerate && activeRoom && (
+                    <>
+                      <hr className="hw-seam" />
+                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <TactileKey
+                          variant="primary"
+                          onClick={() => {
+                            setSettingsOpen(false);
+                            setRoomSettingsOpen(true);
+                          }}
+                        >
+                          Ustawienia pokoju
+                        </TactileKey>
+                      </div>
+                    </>
+                  )}
+                </ChassisPlate>
+              </div>
+            )}
+
+            {createRoomOpen && (
+              <CreateRoomModal
+                serverBaseUrl={serverBaseUrl}
+                token={token}
+                onClose={() => setCreateRoomOpen(false)}
+                onCreated={(room, roomPassword) => {
+                  setCreateRoomOpen(false);
+                  setRooms((prev) => [...prev, room]);
+                  void performJoinRoom(room.id, roomPassword).catch((err: unknown) => {
+                    setBannerError(
+                      err instanceof ApiClientError
+                        ? err.message
+                        : "Utworzono pokój, ale nie udało się do niego dołączyć.",
+                    );
+                  });
+                }}
+              />
+            )}
+
+            {joinPasswordRoom && (
+              <JoinPasswordModal
+                room={joinPasswordRoom}
+                error={joinPasswordError}
+                submitting={joinPasswordSubmitting}
+                onClose={() => {
+                  setJoinPasswordRoom(null);
+                  setJoinPasswordError(null);
+                }}
+                onSubmit={(pw) => void handleSubmitRoomPassword(pw)}
+              />
+            )}
+
+            {roomSettingsOpen && activeRoom && (
+              <RoomSettingsModal
+                serverBaseUrl={serverBaseUrl}
+                token={token}
+                room={activeRoom}
+                isAdmin={isAdmin}
+                onClose={() => setRoomSettingsOpen(false)}
+                onRoomUpdated={(updated) => {
+                  setActiveRoom(updated);
+                  setRooms((prev) =>
+                    prev.map((room) => (room.id === updated.id ? updated : room)),
+                  );
+                }}
+              />
+            )}
+
+            {pendingUpdate && (
+              <UpdateAvailableModal
+                update={pendingUpdate}
+                onClose={() => setPendingUpdate(null)}
+              />
+            )}
+          </>
+        }
+      >
+        <TopFaceplate
           currentUser={user}
           presence={presence}
           rooms={rooms}
@@ -1497,129 +1878,81 @@ function MainApp() {
           onLogout={() => void handleLogout()}
         />
 
-        <div className="workspace-column">
-          {bannerError && (
-            <div
-              className="aero-alert aero-alert-error"
-              role="alert"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-            >
-              <span>{bannerError}</span>
-              <button
-                type="button"
-                className="aero-btn aero-btn-xs"
-                onClick={() => setBannerError(null)}
-              >
-                Zamknij
-              </button>
-            </div>
-          )}
-
-          <MediaComposer
-            serverBaseUrl={serverBaseUrl}
-            token={token}
-            activeRoom={activeRoom}
-            userQueueSlots={userQueueSlots}
-            activeJobs={activeJobs}
-            onTrackJob={(job) =>
-              setActiveJobs((prev) => [
-                job,
-                ...prev.filter((existing) => existing.jobId !== job.jobId),
-              ].slice(0, 5))
-            }
-            onDismissJob={(jobId) =>
-              setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
-            }
-            onMediaSubmitted={() => {
-              if (activeRoom) {
-                void fetchRoomHistory(activeRoom.id);
-              }
-            }}
-          />
-
-          <QueueAndHistoryPanel
-            currentUserId={user.id}
-            isAdmin={isAdmin}
-            canModerate={canModerate}
-            activeRoom={activeRoom}
-            activeNonAfkCount={activeNonAfkCount}
-            serverBaseUrl={serverBaseUrl}
-            token={token}
-            queue={queue}
-            nowPlaying={nowPlaying}
-            voteSkip={voteSkip}
-            voteSkipSubmitting={voteSkipSubmitting}
-            cancellingEntryId={cancellingEntryId}
-            history={history}
-            historyLoading={historyLoading}
-            historyError={historyError}
-            userQueueSlots={userQueueSlots}
-            replayingId={replayingId}
-            wsStatus={wsStatus}
-            clockRttMs={clockRttMs}
-            clockOffsetMs={clockOffsetMs}
-            isTauri={isTauri}
-            onRefreshHistory={() => {
-              if (activeRoom) {
-                void fetchRoomHistory(activeRoom.id);
-              }
-            }}
-            onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
-            onCancelQueueEntry={(entryId) => void handleCancelQueueEntry(entryId)}
-            onVoteSkip={() => void handleVoteSkip()}
-            onModSkip={(entryId) => void handleModSkip(entryId)}
-            onModClearQueue={() => void handleModClearQueue()}
-          />
-        </div>
-
-        <WalkieTalkieChatPanel
-          currentUserId={user.id}
-          activeRoom={activeRoom}
-          messages={chatMessages}
+        <MediaDeck
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          currentUser={user}
           wsStatus={wsStatus}
-          onSendMessage={handleSendChatMessage}
+          canModerate={canModerate}
+          activeRoom={activeRoom}
+          queue={queue}
+          nowPlaying={nowPlaying}
+          voteSkip={voteSkip}
+          voteSkipSubmitting={voteSkipSubmitting}
+          cancellingEntryId={cancellingEntryId}
+          history={history}
+          historyLoading={historyLoading}
+          historyError={historyError}
+          replayingId={replayingId}
+          activeJobs={activeJobs}
+          chatMessages={chatMessages}
+          mediaSubmitting={mediaSubmitting}
+          notice={lcdNotice}
+          incomingDropFile={incomingDropFile}
+          onDismissNotice={() => {
+            setBannerError(null);
+            setTransientNotice(null);
+          }}
+          onPreviewLink={handlePreviewLink}
+          onSubmitLink={handleSubmitLink}
+          onSelectFile={handleUploadFile}
+          onDismissJob={(jobId) =>
+            setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
+          }
+          onRefreshHistory={() => {
+            if (activeRoom) {
+              void fetchRoomHistory(activeRoom.id);
+            }
+          }}
+          onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
+          onCancelQueueEntry={(entryId) => void handleCancelQueueEntry(entryId)}
+          onVoteSkip={() => void handleVoteSkip()}
+          onModSkip={(entryId) => void handleModSkip(entryId)}
+          onModClearQueue={() => void handleModClearQueue()}
+          onSendChatMessage={handleSendChatMessage}
         />
-      </div>
+      </WalkieTalkieShell>
 
-      <ReceiverControlBar
-        volume={volume}
-        muted={muted}
-        sfxVolume={sfxVolume}
-        theme={theme}
-        presence={presence}
-        autostartEnabled={autostartEnabled}
-        contextMenuSupported={contextMenuSupported}
-        contextMenuEnabled={contextMenuEnabled}
-        contextMenuTargets={contextMenuTargets}
-        isTauri={isTauri}
-        wsStatus={wsStatus}
-        clockRttMs={clockRttMs}
-        clockOffsetMs={clockOffsetMs}
-        checkingUpdate={checkingUpdate}
-        updateFeedback={updateFeedback}
-        onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001 ? true : false)}
-        onToggleMute={() => {
-          retroSounds.playClick();
-          applyAudio(volume, !muted);
-        }}
-        onSfxVolumeChange={applySfxVolume}
-        onToggleTheme={handleToggleTheme}
-        onTogglePresence={() => {
-          retroSounds.playClick();
-          applyPresence(presence === "online" ? "afk" : "online");
-        }}
-        onToggleAutostart={(enabled) => void handleToggleAutostart(enabled)}
-        onToggleContextMenu={(enabled) => void handleToggleContextMenu(enabled)}
-        onCheckUpdates={() => {
-          retroSounds.playClick();
-          void handleCheckForUpdates();
-        }}
-      />
+      {isDraggingFile && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(10, 12, 14, 0.82)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 60,
+            pointerEvents: "none",
+          }}
+        >
+          <ChassisPlate
+            variant="brushed"
+            screws
+            style={{
+              padding: "24px 36px",
+              borderColor: "#f5a623",
+            }}
+          >
+            <span
+              className="hw-silkscreen"
+              style={{ fontSize: 13, color: "#f5a623" }}
+            >
+              Upuść plik, aby dodać do kolejki
+            </span>
+          </ChassisPlate>
+        </div>
+      )}
 
       {!isTauri && browserChatOverlayItems.length > 0 && (
         <WalkieTalkieOverlayStack messages={browserChatOverlayItems} />
@@ -1631,61 +1964,6 @@ function MainApp() {
           setToasts((prev) => prev.filter((item) => item.id !== id))
         }
       />
-
-      {createRoomOpen && (
-        <CreateRoomModal
-          serverBaseUrl={serverBaseUrl}
-          token={token}
-          onClose={() => setCreateRoomOpen(false)}
-          onCreated={(room, roomPassword) => {
-            setCreateRoomOpen(false);
-            setRooms((prev) => [...prev, room]);
-            void performJoinRoom(room.id, roomPassword).catch((err: unknown) => {
-              setBannerError(
-                err instanceof ApiClientError
-                  ? err.message
-                  : "Utworzono pokój, ale nie udało się do niego dołączyć.",
-              );
-            });
-          }}
-        />
-      )}
-
-      {joinPasswordRoom && (
-        <JoinPasswordModal
-          room={joinPasswordRoom}
-          error={joinPasswordError}
-          submitting={joinPasswordSubmitting}
-          onClose={() => {
-            setJoinPasswordRoom(null);
-            setJoinPasswordError(null);
-          }}
-          onSubmit={(pw) => void handleSubmitRoomPassword(pw)}
-        />
-      )}
-
-      {roomSettingsOpen && activeRoom && (
-        <RoomSettingsModal
-          serverBaseUrl={serverBaseUrl}
-          token={token}
-          room={activeRoom}
-          isAdmin={isAdmin}
-          onClose={() => setRoomSettingsOpen(false)}
-          onRoomUpdated={(updated) => {
-            setActiveRoom(updated);
-            setRooms((prev) =>
-              prev.map((room) => (room.id === updated.id ? updated : room)),
-            );
-          }}
-        />
-      )}
-
-      {pendingUpdate && (
-        <UpdateAvailableModal
-          update={pendingUpdate}
-          onClose={() => setPendingUpdate(null)}
-        />
-      )}
     </main>
   );
 }

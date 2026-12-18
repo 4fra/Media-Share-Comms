@@ -1,0 +1,995 @@
+/* ============================================================================
+ * Amber Phosphor HUD v2 (Radio-Matched FUI HUD) — Standalone Overlays
+ * Scoped strictly to OverlayWindow (?window=overlay) and ChatOverlayWindow
+ * (?window=chat-overlay). Zero collision with .hw-* main-window classes.
+ * ========================================================================== */
+
+:root {
+  --hud-bg-solid: #0d110e;
+  --hud-bg-chrome: rgba(13, 17, 14, 0.95);
+  --hud-bg-packet: rgba(13, 17, 14, 0.92);
+  --hud-bg-header-strip: rgba(122, 83, 20, 0.24);
+  --hud-amber: #f5a623;
+  --hud-amber-bright: #ffd27d;
+  --hud-amber-dim: #7a5314;
+  --hud-border: rgba(245, 166, 35, 0.48);
+  --hud-border-strong: rgba(245, 166, 35, 0.88);
+  --hud-text-main: #fff4df;
+  --hud-text-meta: #ffd27d;
+  --hud-text-on-amber: #0d110e;
+  --hud-glow-soft: 0 0 8px rgba(245, 166, 35, 0.28);
+  --hud-glow-flash: 0 0 14px rgba(255, 210, 125, 0.65);
+  --hud-text-glow: 0 0 6px rgba(245, 166, 35, 0.42);
+  --hud-muted-fg: #6be4ff;
+  --hud-muted-bg: rgba(107, 228, 255, 0.14);
+  --hud-muted-border: rgba(107, 228, 255, 0.75);
+  --hud-ttl-track: #2b1e08;
+  --hud-font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+  --hud-font-content: "Chakra Petch", "Segoe UI", sans-serif;
+}
+
+/* Transparent root outside chamfered frame for standalone media overlay */
+html:has(body.overlay-mode),
+body.overlay-mode,
+body.overlay-mode #root {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* ============================================================================
+ * 1. Media Overlay (?window=overlay) — Choreography B
+ * Total vertical chrome: 1px top border + 32px dragbar + 1px bottom border = 34px
+ * Matches OVERLAY_CHROME_HEIGHT_LOGICAL = 34.0 in src-tauri/src/overlay.rs
+ * ========================================================================== */
+
+.hud-media-frame {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  box-sizing: border-box;
+  border-radius: 0;
+  will-change: clip-path, opacity;
+  animation: hud-visor-snap 240ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+}
+
+.hud-media-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 1px;
+  border-radius: 0;
+  background: var(--hud-border-strong);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 9px) 0,
+    100% 9px,
+    100% 100%,
+    9px 100%,
+    0 calc(100% - 9px)
+  );
+  animation: hud-visor-edge-flash 240ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+}
+
+.hud-media-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  background: var(--hud-bg-solid);
+  overflow: hidden;
+  clip-path: polygon(
+    0 0,
+    calc(100% - 8.5px) 0,
+    100% 8.5px,
+    100% 100%,
+    8.5px 100%,
+    0 calc(100% - 8.5px)
+  );
+}
+
+/* Top telemetry dragbar — strictly 32px tall, no close button */
+.hud-media-dragbar {
+  position: relative;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 0;
+  background-color: var(--hud-bg-chrome);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(245, 166, 35, 0.055) 0px,
+    rgba(245, 166, 35, 0.055) 1px,
+    transparent 1px,
+    transparent 6px
+  );
+  border-bottom: 1px solid var(--hud-border);
+  user-select: none;
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.hud-media-dragbar:active {
+  cursor: grabbing;
+}
+
+.hud-media-dragbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hud-dragbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--hud-amber-dim);
+  flex-shrink: 0;
+}
+
+.hud-sender-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 0;
+  background: var(--hud-amber);
+  color: var(--hud-text-on-amber);
+  box-shadow: var(--hud-glow-soft);
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  will-change: clip-path, transform, opacity;
+  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms
+    both;
+}
+
+.hud-media-title {
+  font-family: var(--hud-font-content);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--hud-text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  will-change: clip-path, transform, opacity;
+  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms
+    both;
+}
+
+.hud-media-dragbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hud-muted-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 0;
+  background: var(--hud-muted-bg);
+  border: 1px solid var(--hud-muted-border);
+  color: var(--hud-muted-fg);
+  font-family: var(--hud-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hud-timer {
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-text-meta);
+  text-shadow: var(--hud-text-glow);
+  white-space: nowrap;
+  will-change: clip-path, transform, opacity;
+  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms
+    both;
+}
+
+/* Media stage — 100% opaque #0d110e, zero filters or scanlines over media */
+.hud-media-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: var(--hud-bg-solid);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.hud-media-element {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: var(--hud-bg-solid);
+  border-radius: 0;
+}
+
+.hud-media-element.is-syncing {
+  filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
+    contrast(1.08);
+  animation: hud-crt-hsync 2.4s steps(1) 80ms infinite;
+}
+
+.hud-media-element.is-locking {
+  filter: none;
+  animation: hud-crt-filter-release 160ms ease-out both;
+}
+
+/* Conditional CRT sync-lock layer inside .hud-media-stage (under HUD stack z-index: 3) */
+.hud-crt-sync-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: hidden;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(245, 166, 35, 0.065) 0px,
+      rgba(245, 166, 35, 0.065) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    radial-gradient(
+      ellipse at center,
+      transparent 58%,
+      rgba(13, 17, 14, 0.58) 100%
+    );
+  animation: hud-crt-layer-in 120ms ease-out 80ms both;
+}
+
+.hud-crt-sync-layer.is-locking {
+  animation: hud-crt-layer-out 160ms ease-out forwards;
+}
+
+.hud-crt-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    rgba(245, 166, 35, 0.25),
+    rgba(255, 210, 125, 0.85),
+    rgba(245, 166, 35, 0.25)
+  );
+  box-shadow: 0 0 10px rgba(245, 166, 35, 0.55);
+  will-change: transform;
+  animation: hud-crt-beam-sweep 1.5s linear 80ms infinite;
+}
+
+.hud-media-shell.is-locking .hud-reticle {
+  animation: hud-reticle-flash 160ms ease-out both;
+}
+
+/* 4 reticle corner brackets — 12x12, 2px amber with dark drop-shadow */
+.hud-reticle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  z-index: 2;
+  border-radius: 0;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
+  will-change: transform, opacity;
+  animation: hud-reticle-lock 220ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+}
+
+.hud-reticle-tl {
+  top: 6px;
+  left: 6px;
+  --reticle-dx: 6px;
+  --reticle-dy: 6px;
+  border-top: 2px solid var(--hud-amber);
+  border-left: 2px solid var(--hud-amber);
+}
+
+.hud-reticle-tr {
+  top: 6px;
+  right: 6px;
+  --reticle-dx: -6px;
+  --reticle-dy: 6px;
+  border-top: 2px solid var(--hud-amber);
+  border-right: 2px solid var(--hud-amber);
+}
+
+.hud-reticle-bl {
+  bottom: 10px;
+  left: 10px;
+  --reticle-dx: 6px;
+  --reticle-dy: -6px;
+  border-bottom: 2px solid var(--hud-amber);
+  border-left: 2px solid var(--hud-amber);
+}
+
+.hud-reticle-br {
+  bottom: 6px;
+  right: 6px;
+  --reticle-dx: -6px;
+  --reticle-dy: -6px;
+  border-bottom: 2px solid var(--hud-amber);
+  border-right: 2px solid var(--hud-amber);
+}
+
+/* Idle state */
+.hud-media-idle {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  background-color: var(--hud-bg-solid);
+  background-image:
+    linear-gradient(rgba(245, 166, 35, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(245, 166, 35, 0.05) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.hud-media-idle-label {
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--hud-text-meta);
+  text-shadow: var(--hud-text-glow);
+  text-align: center;
+}
+
+/* Stage HUD overlays (sync, unlock audio, playback notice) */
+.hud-stage-hud-stack {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.hud-sync-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 0;
+  background: var(--hud-bg-chrome);
+  border: 1px solid var(--hud-border);
+  box-shadow: var(--hud-glow-soft);
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-text-meta);
+  text-shadow: var(--hud-text-glow);
+  will-change: clip-path, transform, opacity;
+  animation: hud-reveal-rtl 260ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both;
+}
+
+.hud-blink-cursor {
+  display: inline-block;
+  color: var(--hud-amber-bright);
+  font-weight: 700;
+  animation: hud-binary-blink 0.85s steps(1) infinite;
+}
+
+/* Semantic danger button: AUDIO ZABLOKOWANE // ODBLOKUJ */
+.hud-unlock-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: stretch;
+  padding: 0;
+  border: 1px solid #ff453a;
+  border-radius: 0;
+  background: #260a09;
+  color: var(--hud-text-main);
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: background-color 120ms linear, color 120ms linear;
+}
+
+.hud-unlock-btn:hover {
+  background: #ff453a;
+  color: var(--hud-bg-solid);
+}
+
+.hud-unlock-btn:active {
+  background: #d9352b;
+  color: var(--hud-bg-solid);
+}
+
+.hud-unlock-hazard {
+  width: 14px;
+  flex-shrink: 0;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #0d110e 0px,
+    #0d110e 4px,
+    #ff453a 4px,
+    #ff453a 8px
+  );
+  border-right: 1px solid #ff453a;
+}
+
+.hud-unlock-label {
+  padding: 6px 10px;
+  line-height: 1.2;
+}
+
+/* Semantic error bar: playbackNotice */
+.hud-alert-bar {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  border-radius: 0;
+  background: rgba(34, 7, 10, 0.96);
+  border: 1px solid rgba(255, 42, 60, 0.55);
+  border-left: 3px solid #ff2a3c;
+  color: #ffe5e8;
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  will-change: clip-path, transform, opacity;
+  animation: hud-reveal-rtl 260ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both;
+}
+
+.hud-alert-hazard {
+  width: 8px;
+  flex-shrink: 0;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #ff2a3c 0px,
+    #ff2a3c 3px,
+    rgba(34, 7, 10, 0.96) 3px,
+    rgba(34, 7, 10, 0.96) 6px
+  );
+}
+
+.hud-alert-text {
+  padding: 5px 10px;
+  line-height: 1.25;
+}
+
+/* ============================================================================
+ * 2. Chat Overlay (?window=chat-overlay) — Choreography A
+ * ========================================================================== */
+
+.hud-chat-root {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  width: min(360px, calc(100vw - 36px));
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-end;
+  pointer-events: none;
+  z-index: 9000;
+}
+
+.hud-chat-root.standalone {
+  inset: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100vh;
+  padding: 6px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.hud-chat-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  max-width: 368px;
+  pointer-events: none;
+}
+
+/* Exit wrapper: 320ms exit choreography at TTL - 320ms */
+.hud-chat-exit-wrap {
+  position: relative;
+  border-radius: 0;
+  will-change: clip-path, transform, opacity;
+  animation: hud-chat-exit 320ms linear
+    calc(var(--hud-ttl-ms, 7000ms) - 320ms) forwards;
+}
+
+/* Left 3px amber signal bar: 60ms-150ms 2-step binary flash */
+.hud-packet-signal-bar {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 1px;
+  width: 3px;
+  z-index: 2;
+  background: var(--hud-amber);
+  box-shadow: var(--hud-glow-soft);
+  animation: hud-signal-flash 90ms steps(1) 60ms both;
+}
+
+/* Entrance wrapper: 80ms-280ms R->L card unfold */
+.hud-chat-card-enter {
+  border-radius: 0;
+  will-change: clip-path, transform, opacity;
+  animation: hud-card-unfold-rtl 200ms cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
+/* Outer 1px chamfered amber shell with brief #ffd27d border flash */
+.hud-packet-shell {
+  padding: 1px;
+  border-radius: 0;
+  background: var(--hud-border);
+  box-shadow: var(--hud-glow-soft);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 9px) 0,
+    100% 9px,
+    100% calc(100% - 9px),
+    calc(100% - 9px) 100%,
+    0 100%
+  );
+  animation: hud-packet-border-flash 200ms cubic-bezier(0.16, 1, 0.3, 1) 80ms
+    both;
+}
+
+.hud-packet-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  background-color: var(--hud-bg-packet);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(245, 166, 35, 0.035) 0px,
+    rgba(245, 166, 35, 0.035) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  clip-path: polygon(
+    0 0,
+    calc(100% - 8.5px) 0,
+    100% 8.5px,
+    100% calc(100% - 8.5px),
+    calc(100% - 8.5px) 100%,
+    0 100%
+  );
+}
+
+.hud-packet-header-wrap {
+  padding: 5px 14px 5px 11px;
+  background: var(--hud-bg-header-strip);
+  border-bottom: 1px solid rgba(245, 166, 35, 0.22);
+}
+
+.hud-packet-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  will-change: clip-path, transform, opacity;
+  animation: hud-header-reveal-rtl 220ms cubic-bezier(0.22, 1, 0.36, 1) 160ms
+    both;
+}
+
+.hud-rx-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border-radius: 0;
+  background: var(--hud-amber);
+  color: var(--hud-text-on-amber);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.hud-packet-time {
+  color: var(--hud-text-meta);
+  text-shadow: var(--hud-text-glow);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hud-packet-sender {
+  color: var(--hud-amber);
+  text-shadow: var(--hud-text-glow);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.hud-packet-body-wrap {
+  padding: 6px 14px 5px 11px;
+}
+
+/* Message body: Unicode-safe typewriter with reserved height via CSS grid stacking */
+.hud-chat-text {
+  display: grid;
+  font-family: var(--hud-font-content);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--hud-text-main);
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+}
+
+.hud-chat-text-spacer {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.hud-chat-text-live {
+  grid-area: 1 / 1;
+}
+
+.hud-type-cursor {
+  display: inline-block;
+  margin-left: 1px;
+  color: var(--hud-amber-bright);
+  font-family: var(--hud-font-mono);
+  font-weight: 700;
+  text-shadow: var(--hud-text-glow);
+  animation: hud-binary-blink 0.85s steps(1) infinite;
+}
+
+/* Distinct bottom TTL slot with 4px spacing above bottom border */
+.hud-packet-ttl-slot {
+  padding: 2px 14px 4px 11px;
+}
+
+.hud-packet-ttl-track {
+  width: 100%;
+  height: 2px;
+  background: var(--hud-ttl-track);
+  overflow: hidden;
+}
+
+.hud-packet-ttl-bar {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: var(--hud-amber);
+  box-shadow: var(--hud-glow-soft);
+  animation: hud-ttl-drain calc(var(--hud-ttl-ms, 7000ms) - 280ms) linear 280ms
+    both;
+}
+
+/* ============================================================================
+ * 3. Tactical Keyframes & Reduced Motion
+ * ========================================================================== */
+
+/* Reusable Right-to-Left (R->L) reveal for status banners */
+@keyframes hud-reveal-rtl {
+  from {
+    clip-path: inset(0 0 0 100%);
+    transform: translateX(14px);
+    opacity: 0.2;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+/* CRT sync-lock & smooth 160ms lock-on keyframes */
+@keyframes hud-crt-hsync {
+  0%,
+  84%,
+  88%,
+  96%,
+  100% {
+    transform: translateX(0);
+  }
+  85% {
+    transform: translateX(-2px);
+  }
+  87% {
+    transform: translateX(3px);
+  }
+  97% {
+    transform: translateX(-1px);
+  }
+}
+
+@keyframes hud-crt-filter-release {
+  from {
+    filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
+      contrast(1.08);
+  }
+  to {
+    filter: none;
+  }
+}
+
+@keyframes hud-crt-layer-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes hud-crt-layer-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hud-crt-beam-sweep {
+  from {
+    transform: translateY(-4px);
+  }
+  to {
+    transform: translateY(100vh);
+  }
+}
+
+@keyframes hud-reticle-flash {
+  0% {
+    border-color: var(--hud-amber-bright);
+    filter: drop-shadow(0 0 4px rgba(255, 210, 125, 0.8));
+  }
+  100% {
+    border-color: var(--hud-amber);
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
+  }
+}
+
+/* Media Overlay Visor Snap-On (no scaleY so video never stretches) */
+@keyframes hud-visor-snap {
+  from {
+    clip-path: inset(46% 0 46% 0);
+    opacity: 0;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+  }
+}
+
+@keyframes hud-visor-edge-flash {
+  0% {
+    background-color: var(--hud-amber-bright);
+  }
+  45% {
+    background-color: var(--hud-amber-bright);
+  }
+  100% {
+    background-color: var(--hud-border-strong);
+  }
+}
+
+@keyframes hud-dragbar-reveal-rtl {
+  from {
+    clip-path: inset(0 0 0 100%);
+    transform: translateX(12px);
+    opacity: 0.2;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes hud-reticle-lock {
+  0% {
+    transform: translate(var(--reticle-dx, 0px), var(--reticle-dy, 0px));
+    opacity: 0;
+    border-color: var(--hud-amber-bright);
+  }
+  40% {
+    opacity: 1;
+    border-color: var(--hud-amber-bright);
+  }
+  100% {
+    transform: translate(0, 0);
+    opacity: 1;
+    border-color: var(--hud-amber);
+  }
+}
+
+@keyframes hud-binary-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Chat Overlay Choreography A */
+@keyframes hud-signal-flash {
+  0% {
+    opacity: 0;
+    background-color: var(--hud-amber-bright);
+    box-shadow: var(--hud-glow-flash);
+  }
+  33% {
+    opacity: 1;
+    background-color: var(--hud-amber-bright);
+    box-shadow: var(--hud-glow-flash);
+  }
+  66% {
+    opacity: 0.2;
+    background-color: var(--hud-amber);
+    box-shadow: var(--hud-glow-flash);
+  }
+  100% {
+    opacity: 1;
+    background-color: var(--hud-amber);
+    box-shadow: var(--hud-glow-soft);
+  }
+}
+
+@keyframes hud-card-unfold-rtl {
+  from {
+    clip-path: inset(0 0 0 100%);
+    transform: translateX(18px);
+    opacity: 0.2;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes hud-packet-border-flash {
+  0% {
+    background-color: var(--hud-amber-bright);
+  }
+  45% {
+    background-color: var(--hud-amber-bright);
+  }
+  100% {
+    background-color: var(--hud-border);
+  }
+}
+
+@keyframes hud-header-reveal-rtl {
+  from {
+    clip-path: inset(0 0 0 100%);
+    transform: translateX(10px);
+    opacity: 0.2;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes hud-ttl-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes hud-chat-exit {
+  0% {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: inset(0 0 0 0);
+  }
+  12% {
+    opacity: 0.35;
+    transform: translateX(0);
+    clip-path: inset(0 0 0 0);
+  }
+  25% {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: inset(0 0 0 0);
+    animation-timing-function: cubic-bezier(0.7, 0, 0.84, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(16px);
+    clip-path: inset(0 0 0 100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-media-frame,
+  .hud-media-shell,
+  .hud-sender-tag,
+  .hud-media-title,
+  .hud-timer,
+  .hud-reticle,
+  .hud-media-shell.is-locking .hud-reticle,
+  .hud-media-element.is-syncing,
+  .hud-media-element.is-locking,
+  .hud-crt-sync-layer,
+  .hud-crt-scan-beam,
+  .hud-sync-bar,
+  .hud-alert-bar,
+  .hud-blink-cursor,
+  .hud-type-cursor,
+  .hud-chat-exit-wrap,
+  .hud-packet-signal-bar,
+  .hud-chat-card-enter,
+  .hud-packet-shell,
+  .hud-packet-header {
+    animation: none !important;
+  }
+
+  .hud-media-element.is-syncing,
+  .hud-media-element.is-locking {
+    filter: none;
+  }
+
+  .hud-crt-sync-layer {
+    display: none;
+  }
+}

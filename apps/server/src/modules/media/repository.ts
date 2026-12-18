@@ -1,5 +1,4 @@
 import {
-  MAX_QUEUE_PER_USER,
   type MediaItemSummary,
   type MediaKind,
   type MediaSender,
@@ -210,25 +209,6 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
           throw new MediaHttpError(404, "ROOM_NOT_FOUND", "Room not found");
         }
 
-        const [activeRow] = await tx
-          .select({ activeCount: count() })
-          .from(queueEntries)
-          .where(
-            and(
-              eq(queueEntries.roomId, input.roomId),
-              eq(queueEntries.submittedByUserId, input.userId),
-              inArray(queueEntries.status, ["queued", "playing"]),
-            ),
-          );
-
-        if (Number(activeRow?.activeCount ?? 0) >= MAX_QUEUE_PER_USER) {
-          throw new MediaHttpError(
-            429,
-            "QUEUE_LIMIT_REACHED",
-            `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
-          );
-        }
-
         const [mediaItem] = await tx
           .insert(mediaItems)
           .values({
@@ -290,25 +270,6 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
 
         if (!roomRow) {
           throw new MediaHttpError(404, "ROOM_NOT_FOUND", "Room not found");
-        }
-
-        const [activeRow] = await tx
-          .select({ activeCount: count() })
-          .from(queueEntries)
-          .where(
-            and(
-              eq(queueEntries.roomId, input.roomId),
-              eq(queueEntries.submittedByUserId, input.submittedByUserId),
-              inArray(queueEntries.status, ["queued", "playing"]),
-            ),
-          );
-
-        if (Number(activeRow?.activeCount ?? 0) >= MAX_QUEUE_PER_USER) {
-          throw new MediaHttpError(
-            429,
-            "QUEUE_LIMIT_REACHED",
-            `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
-          );
         }
 
         const [posRow] = await tx
