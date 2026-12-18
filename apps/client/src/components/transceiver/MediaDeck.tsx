@@ -1,20 +1,35 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
+  ActivePresenceStatus,
+  ChatMessage,
   PlaybackPayload,
   QueueEntry,
+  RoomMember,
   RoomSummary,
+  UserPublic,
   VoteSkipState,
 } from "@media-share/shared";
+import type { WsConnectionStatus } from "../../services/wsClient";
 import type { ActiveMediaJob } from "../MediaComposer";
 import { ChassisPlate } from "../hardware/ChassisPlate";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
+import { ChannelSidebar } from "./ChannelSidebar";
+import { CommsTerminal } from "./CommsTerminal";
+
+export type HandheldLcdTab = "queue" | "history" | "chat" | "rooms";
 
 export interface MediaDeckProps {
-  currentUserId: string;
+  activeTab: HandheldLcdTab;
+  onChangeTab: (tab: HandheldLcdTab) => void;
+  currentUser: UserPublic;
+  presence: ActivePresenceStatus;
+  wsStatus: WsConnectionStatus;
   canModerate: boolean;
+  rooms: RoomSummary[];
   activeRoom: RoomSummary | null;
+  members: RoomMember[];
   queue: QueueEntry[];
   nowPlaying: PlaybackPayload | null;
   voteSkip: VoteSkipState | null;
@@ -26,6 +41,7 @@ export interface MediaDeckProps {
   userQueueSlots: number;
   replayingId: string | null;
   activeJobs: ActiveMediaJob[];
+  chatMessages: ChatMessage[];
   onSubmitLink: (url: string) => void;
   onSelectFile: (file: File) => void;
   onDismissJob: (jobId: string) => void;
@@ -35,6 +51,12 @@ export interface MediaDeckProps {
   onVoteSkip: () => void;
   onModSkip: (entryId?: string) => void;
   onModClearQueue: () => void;
+  onSendChatMessage: (text: string) => boolean;
+  onSelectRoom: (room: RoomSummary) => void;
+  onOpenCreateRoom: () => void;
+  onKickMember: (member: RoomMember) => void;
+  onBanMember: (member: RoomMember) => void;
+  onLogout: () => void;
 }
 
 function formatDuration(durationMs: number): string {
@@ -45,9 +67,15 @@ function formatDuration(durationMs: number): string {
 }
 
 export function MediaDeck({
-  currentUserId,
+  activeTab,
+  onChangeTab,
+  currentUser,
+  presence,
+  wsStatus,
   canModerate,
+  rooms,
   activeRoom,
+  members,
   queue,
   nowPlaying,
   voteSkip,
@@ -59,6 +87,7 @@ export function MediaDeck({
   userQueueSlots,
   replayingId,
   activeJobs,
+  chatMessages,
   onSubmitLink,
   onSelectFile,
   onDismissJob,
@@ -68,10 +97,52 @@ export function MediaDeck({
   onVoteSkip,
   onModSkip,
   onModClearQueue,
+  onSendChatMessage,
+  onSelectRoom,
+  onOpenCreateRoom,
+  onKickMember,
+  onBanMember,
+  onLogout,
 }: MediaDeckProps) {
-  const [tab, setTab] = useState<"queue" | "history">("queue");
   const [linkInput, setLinkInput] = useState("");
+  const [hasUnreadChat, setHasUnreadChat] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
+  const lastSeenChatIdRef = useRef<string | null>(
+    chatMessages.length > 0 ? chatMessages[chatMessages.length - 1]!.id : null,
+  );
+  const prevMessageCountRef = useRef<number>(chatMessages.length);
+
+  // Track unread chat messages arriving while on another tab
+  useEffect(() => {
+    const roomId = activeRoom?.id ?? null;
+    const latestId =
+      chatMessages.length > 0 ? chatMessages[chatMessages.length - 1]!.id : null;
+
+    if (roomId !== lastRoomIdRef.current) {
+      lastRoomIdRef.current = roomId;
+      lastSeenChatIdRef.current = latestId;
+      prevMessageCountRef.current = chatMessages.length;
+      setHasUnreadChat(false);
+      return;
+    }
+
+    if (activeTab === "chat") {
+      lastSeenChatIdRef.current = latestId;
+      prevMessageCountRef.current = chatMessages.length;
+      setHasUnreadChat(false);
+      return;
+    }
+
+    if (
+      latestId &&
+      latestId !== lastSeenChatIdRef.current &&
+      chatMessages.length > prevMessageCountRef.current
+    ) {
+      setHasUnreadChat(true);
+    }
+    prevMessageCountRef.current = chatMessages.length;
+  }, [activeRoom?.id, activeTab, chatMessages]);
 
   const handleLinkSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,7 +154,35 @@ export function MediaDeck({
     setLinkInput("");
   };
 
-  const hasVotedSkip = voteSkip ? voteSkip.voterUserIds.includes(currentUserId) : false;
+  const hasVotedSkip = voteSkip
+    ? voteSkip.voterUserIds.includes(currentUser.id)
+    : false;
+
+  const lcdLabel =
+    activeTab === "queue"
+      ? "Kolejka"
+      : activeTab === "history"
+        ? "Historia"
+        : activeTab === "chat"
+          ? `Czat · ${activeRoom?.name ?? "Brak"}`
+          : "Pokoje i uczestnicy";
+
+  const lcdStatusText = nowPlaying
+    ? `Teraz: ${nowPlaying.title}`
+    : activeRoom
+      ? "Gotowy"
+      : "Brak pokoju";
+
+  const tabButtonStyle = {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 26,
+    padding: "2px 5px",
+    fontSize: 9,
+    letterSpacing: "0.06em",
+    whiteSpace: "nowrap" as const,
+    gap: 4,
+  };
 
   return (
     <ChassisPlate
@@ -92,93 +191,408 @@ export function MediaDeck({
         flex: 1,
         minWidth: 0,
         minHeight: 0,
-        padding: 10,
+        padding: 7,
         display: "flex",
         flexDirection: "column",
-        gap: 10,
+        gap: 6,
       }}
     >
-      {/* Always-visible Top Upload Bar */}
-      <form
-        onSubmit={handleLinkSubmit}
+      {/* Physical Mode Tabs directly above LCD bezel */}
+      <div
+        role="tablist"
+        aria-label="Tryb wyświetlacza"
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 8,
+          gap: 4,
           flexShrink: 0,
         }}
       >
-        <input
-          type="text"
-          value={linkInput}
-          onChange={(e) => setLinkInput(e.target.value)}
-          placeholder="Wklej link (YT, TikTok, Reddit, FB) lub Ctrl+V..."
-          disabled={!activeRoom}
-          className="hw-recessed"
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: 32,
-            padding: "0 10px",
-            color: "#e2e6ea",
-            fontFamily: "var(--hw-font-sans)",
-            fontSize: 12,
-            outline: "none",
-          }}
-        />
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="video/*,image/*,audio/*"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) {
-              onSelectFile(file);
-              e.target.value = "";
-            }
-          }}
-        />
+        <TactileKey
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "queue"}
+          variant={activeTab === "queue" ? "primary" : "default"}
+          active={activeTab === "queue"}
+          led={activeTab === "queue" ? "amber" : "off"}
+          onClick={() => onChangeTab("queue")}
+          style={{ ...tabButtonStyle, flex: 1.25 }}
+        >
+          {`Kolejka (${queue.length})`}
+        </TactileKey>
 
         <TactileKey
           type="button"
-          disabled={!activeRoom}
-          onClick={() => fileInputRef.current?.click()}
-          style={{ minHeight: 32, whiteSpace: "nowrap" }}
+          role="tab"
+          aria-selected={activeTab === "history"}
+          variant={activeTab === "history" ? "primary" : "default"}
+          active={activeTab === "history"}
+          led={activeTab === "history" ? "amber" : "off"}
+          onClick={() => onChangeTab("history")}
+          style={tabButtonStyle}
         >
-          Dodaj plik
+          Historia
         </TactileKey>
 
         <TactileKey
-          type="submit"
-          variant="primary"
-          disabled={!activeRoom || linkInput.trim().length === 0}
-          style={{ minHeight: 32, whiteSpace: "nowrap" }}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "chat"}
+          variant={activeTab === "chat" ? "primary" : "default"}
+          active={activeTab === "chat"}
+          led={activeTab === "chat" || hasUnreadChat ? "amber" : "off"}
+          className={hasUnreadChat && activeTab !== "chat" ? "hw-unread-tab" : undefined}
+          onClick={() => onChangeTab("chat")}
+          style={tabButtonStyle}
         >
-          Wyślij
+          Czat
         </TactileKey>
-      </form>
+
+        <TactileKey
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "rooms"}
+          variant={activeTab === "rooms" ? "primary" : "default"}
+          active={activeTab === "rooms"}
+          led={activeTab === "rooms" ? "amber" : "off"}
+          onClick={() => onChangeTab("rooms")}
+          style={tabButtonStyle}
+        >
+          Pokoje
+        </TactileKey>
+      </div>
+
+      {/* Main Recessed Amber LCD */}
+      <LcdBay
+        label={lcdLabel}
+        statusText={lcdStatusText}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        {activeTab === "chat" ? (
+          <CommsTerminal
+            activeRoom={activeRoom}
+            messages={chatMessages}
+            wsStatus={wsStatus}
+            onSendMessage={onSendChatMessage}
+          />
+        ) : activeTab === "rooms" ? (
+          <ChannelSidebar
+            currentUser={currentUser}
+            presence={presence}
+            rooms={rooms}
+            activeRoom={activeRoom}
+            members={members}
+            canModerate={canModerate}
+            onSelectRoom={onSelectRoom}
+            onOpenCreateRoom={onOpenCreateRoom}
+            onKickMember={onKickMember}
+            onBanMember={onBanMember}
+            onLogout={onLogout}
+          />
+        ) : (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 5,
+              height: "100%",
+              minHeight: 0,
+            }}
+          >
+            {/* Single-line Table Header */}
+            <div
+              className="hw-lcd-dim"
+              style={{
+                display: "grid",
+                gridTemplateColumns: "22px 1fr 40px 58px",
+                gap: 6,
+                fontSize: 10,
+                borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
+                paddingBottom: 3,
+                flexShrink: 0,
+              }}
+            >
+              <span style={{ whiteSpace: "nowrap" }}>#</span>
+              <span style={{ whiteSpace: "nowrap" }}>Plik / Link</span>
+              <span style={{ whiteSpace: "nowrap" }}>Czas</span>
+              <span style={{ textAlign: "right", whiteSpace: "nowrap" }}>Akcja</span>
+            </div>
+
+            <div
+              className="hw-lcd-scroll"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+                paddingRight: 2,
+              }}
+            >
+              {activeTab === "queue" ? (
+                queue.length === 0 ? (
+                  <div className="hw-lcd-dim" style={{ padding: "12px 4px", fontSize: 11 }}>
+                    Kolejka jest pusta. Wklej link lub dodaj plik poniżej.
+                  </div>
+                ) : (
+                  queue.map((entry, idx) => {
+                    const isOwn = entry.media.sender.id === currentUser.id;
+                    const isPlaying = nowPlaying?.queueEntryId === entry.id;
+                    return (
+                      <div
+                        key={entry.id}
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "22px 1fr 40px 58px",
+                          gap: 6,
+                          alignItems: "center",
+                          padding: "3px 4px",
+                          backgroundColor: isPlaying
+                            ? "rgba(245, 166, 35, 0.14)"
+                            : "transparent",
+                          borderLeft: isPlaying
+                            ? "2px solid #f5a623"
+                            : "2px solid rgba(122, 83, 20, 0.3)",
+                          fontSize: 11,
+                        }}
+                      >
+                        <span className="hw-lcd-dim">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                          title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
+                        >
+                          {entry.media.title ?? entry.media.id}
+                        </span>
+                        <span style={{ whiteSpace: "nowrap" }}>
+                          {formatDuration(entry.media.durationMs)}
+                        </span>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 5 }}>
+                          {isOwn && (
+                            <button
+                              type="button"
+                              disabled={cancellingEntryId === entry.id}
+                              onClick={() => onCancelQueueEntry(entry.id)}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#f5a623",
+                                fontFamily: "var(--hw-font-mono)",
+                                fontSize: 10,
+                                cursor: "pointer",
+                                padding: 0,
+                                textDecoration: "underline",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Usuń
+                            </button>
+                          )}
+                          {canModerate && (
+                            <button
+                              type="button"
+                              onClick={() => onModSkip(entry.id)}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#e55248",
+                                fontFamily: "var(--hw-font-mono)",
+                                fontSize: 10,
+                                cursor: "pointer",
+                                padding: 0,
+                                textDecoration: "underline",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Pomiń
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : historyError ? (
+                <div style={{ color: "#e55248", padding: "10px 4px", fontSize: 11 }}>
+                  {historyError}
+                </div>
+              ) : historyLoading ? (
+                <div className="hw-lcd-dim" style={{ padding: "12px 4px", fontSize: 11 }}>
+                  Ładowanie historii...
+                </div>
+              ) : history.length === 0 ? (
+                <div className="hw-lcd-dim" style={{ padding: "12px 4px", fontSize: 11 }}>
+                  Brak odtworzonych klipów w historii.
+                </div>
+              ) : (
+                history.map((entry, idx) => (
+                  <div
+                    key={entry.id}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "22px 1fr 40px 58px",
+                      gap: 6,
+                      alignItems: "center",
+                      padding: "3px 4px",
+                      borderLeft: "2px solid rgba(122, 83, 20, 0.3)",
+                      fontSize: 11,
+                    }}
+                  >
+                    <span className="hw-lcd-dim">
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                    <span
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
+                    >
+                      {entry.media.title ?? entry.media.id}
+                    </span>
+                    <span style={{ whiteSpace: "nowrap" }}>
+                      {formatDuration(entry.media.durationMs)}
+                    </span>
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        disabled={replayingId === entry.id}
+                        onClick={() => onReplayHistoryItem(entry)}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "#f5a623",
+                          fontFamily: "var(--hw-font-mono)",
+                          fontSize: 10,
+                          cursor: "pointer",
+                          padding: 0,
+                          textDecoration: "underline",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {replayingId === entry.id ? "..." : "Odtwórz"}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </LcdBay>
+
+      {/* Queue Controls Strip (below LCD on queue/history tabs) */}
+      {activeTab === "queue" && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span
+              className="hw-silkscreen"
+              style={{ whiteSpace: "nowrap", fontSize: 9 }}
+            >
+              Sloty: {userQueueSlots}/3
+            </span>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              {[0, 1, 2].map((slotIdx) => (
+                <LedPip
+                  key={slotIdx}
+                  state={slotIdx < userQueueSlots ? "amber" : "off"}
+                  label={`Slot ${slotIdx + 1}`}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            <TactileKey
+              type="button"
+              disabled={!nowPlaying || voteSkipSubmitting || hasVotedSkip}
+              onClick={canModerate ? () => onModSkip() : onVoteSkip}
+              style={{ minHeight: 24, padding: "2px 8px", fontSize: 9, whiteSpace: "nowrap" }}
+            >
+              {voteSkip && !canModerate
+                ? `Pomiń (${voteSkip.votes}/${voteSkip.required})`
+                : "Pomiń"}
+            </TactileKey>
+
+            {canModerate && (
+              <TactileKey
+                type="button"
+                variant="danger"
+                disabled={!activeRoom || queue.length === 0}
+                onClick={onModClearQueue}
+                style={{ minHeight: 24, padding: "2px 8px", fontSize: 9, whiteSpace: "nowrap" }}
+              >
+                Wyczyść
+              </TactileKey>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === "history" && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+            flexShrink: 0,
+          }}
+        >
+          <span className="hw-silkscreen" style={{ fontSize: 9, whiteSpace: "nowrap" }}>
+            Historia ({history.length})
+          </span>
+          <TactileKey
+            type="button"
+            onClick={onRefreshHistory}
+            disabled={!activeRoom || historyLoading}
+            style={{ minHeight: 24, padding: "2px 8px", fontSize: 9, whiteSpace: "nowrap" }}
+          >
+            Odśwież
+          </TactileKey>
+        </div>
+      )}
 
       {/* Compact Active Media Jobs Strip */}
       {activeJobs.length > 0 && (
         <div
           className="hw-recessed"
           style={{
-            padding: "5px 8px",
+            padding: "4px 7px",
             display: "flex",
             flexWrap: "wrap",
-            gap: 10,
+            gap: 8,
             alignItems: "center",
-            fontSize: 11,
+            fontSize: 10,
             color: "#f5a623",
             fontFamily: "var(--hw-font-mono)",
+            flexShrink: 0,
           }}
         >
           {activeJobs.map((job) => (
             <span
               key={job.jobId}
-              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
             >
               <LedPip
                 state={
@@ -214,317 +628,81 @@ export function MediaDeck({
         </div>
       )}
 
-      {/* Queue / History Tabs */}
-      <div
+      <hr className="hw-seam" />
+
+      {/* Always-Visible Media Uplink Bar (pinned below LCD regardless of tab) */}
+      <form
+        onSubmit={handleLinkSubmit}
         style={{
           display: "flex",
           alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
+          gap: 5,
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <TactileKey
-            variant={tab === "queue" ? "primary" : "default"}
-            active={tab === "queue"}
-            led={tab === "queue" ? "amber" : "off"}
-            onClick={() => setTab("queue")}
-            style={{ minHeight: 28, whiteSpace: "nowrap" }}
-          >
-            {`Kolejka (${queue.length})`}
-          </TactileKey>
-
-          <TactileKey
-            variant={tab === "history" ? "primary" : "default"}
-            active={tab === "history"}
-            led={tab === "history" ? "amber" : "off"}
-            onClick={() => setTab("history")}
-            style={{ minHeight: 28, whiteSpace: "nowrap" }}
-          >
-            Historia
-          </TactileKey>
-        </div>
-
-        {tab === "history" && (
-          <TactileKey
-            onClick={onRefreshHistory}
-            disabled={!activeRoom || historyLoading}
-            style={{ minHeight: 28, whiteSpace: "nowrap" }}
-          >
-            Odśwież
-          </TactileKey>
-        )}
-      </div>
-
-      {/* Queue Screen (LcdBay fills remaining height) */}
-      <LcdBay
-        label={tab === "queue" ? "Kolejka odtwarzania" : "Historia pokoju"}
-        statusText={
-          nowPlaying
-            ? `Teraz: ${nowPlaying.title}`
-            : activeRoom
-              ? "Oczekiwanie na klip"
-              : "Brak pokoju"
-        }
-        style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
-      >
-        <div
+        <input
+          type="text"
+          value={linkInput}
+          onChange={(e) => setLinkInput(e.target.value)}
+          placeholder="Wklej link lub Ctrl+V..."
+          disabled={!activeRoom}
+          className="hw-recessed"
           style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-            height: "100%",
-            minHeight: 0,
+            flex: 1,
+            minWidth: 0,
+            height: 30,
+            padding: "0 8px",
+            color: "#e2e6ea",
+            fontFamily: "var(--hw-font-sans)",
+            fontSize: 11,
+            outline: "none",
+          }}
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/*,image/*,audio/*"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              onSelectFile(file);
+              e.target.value = "";
+            }
+          }}
+        />
+
+        <TactileKey
+          type="button"
+          disabled={!activeRoom}
+          onClick={() => fileInputRef.current?.click()}
+          style={{
+            minHeight: 30,
+            padding: "2px 8px",
+            fontSize: 9,
+            whiteSpace: "nowrap",
+            flexShrink: 0,
           }}
         >
-          {/* Table Header */}
-          <div
-            className="hw-lcd-dim"
-            style={{
-              display: "grid",
-              gridTemplateColumns: "32px 1fr 56px 96px 86px",
-              gap: 8,
-              fontSize: 11,
-              borderBottom: "1px solid rgba(245, 166, 35, 0.16)",
-              paddingBottom: 4,
-            }}
-          >
-            <span>#</span>
-            <span>Plik / Link</span>
-            <span>Czas</span>
-            <span>Dodał</span>
-            <span style={{ textAlign: "right" }}>Akcja</span>
-          </div>
+          Plik
+        </TactileKey>
 
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflowY: "auto",
-              display: "flex",
-              flexDirection: "column",
-              gap: 4,
-            }}
-          >
-            {tab === "queue" ? (
-              queue.length === 0 ? (
-                <div className="hw-lcd-dim" style={{ padding: "14px 4px", fontSize: 12 }}>
-                  Kolejka jest pusta. Wklej link lub dodaj plik powyżej.
-                </div>
-              ) : (
-                queue.map((entry, idx) => {
-                  const isOwn = entry.media.sender.id === currentUserId;
-                  const isPlaying = nowPlaying?.queueEntryId === entry.id;
-                  return (
-                    <div
-                      key={entry.id}
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "32px 1fr 56px 96px 86px",
-                        gap: 8,
-                        alignItems: "center",
-                        padding: "4px 5px",
-                        backgroundColor: isPlaying
-                          ? "rgba(245, 166, 35, 0.12)"
-                          : "transparent",
-                        borderLeft: isPlaying
-                          ? "2px solid #f5a623"
-                          : "2px solid rgba(122, 83, 20, 0.3)",
-                        fontSize: 12,
-                      }}
-                    >
-                      <span className="hw-lcd-dim">
-                        {String(idx + 1).padStart(2, "0")}
-                      </span>
-                      <span
-                        style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                        title={entry.media.title ?? entry.media.id}
-                      >
-                        {entry.media.title ?? entry.media.id}
-                      </span>
-                      <span>{formatDuration(entry.media.durationMs)}</span>
-                      <span
-                        className="hw-lcd-dim"
-                        style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {entry.media.sender.username}
-                      </span>
-                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                        {isOwn && (
-                          <button
-                            type="button"
-                            disabled={cancellingEntryId === entry.id}
-                            onClick={() => onCancelQueueEntry(entry.id)}
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "#f5a623",
-                              fontFamily: "var(--hw-font-mono)",
-                              fontSize: 11,
-                              cursor: "pointer",
-                              padding: 0,
-                              textDecoration: "underline",
-                            }}
-                          >
-                            Usuń
-                          </button>
-                        )}
-                        {canModerate && (
-                          <button
-                            type="button"
-                            onClick={() => onModSkip(entry.id)}
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "#d43f35",
-                              fontFamily: "var(--hw-font-mono)",
-                              fontSize: 11,
-                              cursor: "pointer",
-                              padding: 0,
-                              textDecoration: "underline",
-                            }}
-                          >
-                            Pomiń
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )
-            ) : historyError ? (
-              <div style={{ color: "#d43f35", padding: "10px 4px", fontSize: 12 }}>
-                {historyError}
-              </div>
-            ) : historyLoading ? (
-              <div className="hw-lcd-dim" style={{ padding: "14px 4px", fontSize: 12 }}>
-                Ładowanie historii...
-              </div>
-            ) : history.length === 0 ? (
-              <div className="hw-lcd-dim" style={{ padding: "14px 4px", fontSize: 12 }}>
-                Brak odtworzonych klipów w historii.
-              </div>
-            ) : (
-              history.map((entry, idx) => (
-                <div
-                  key={entry.id}
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "32px 1fr 56px 96px 86px",
-                    gap: 8,
-                    alignItems: "center",
-                    padding: "4px 5px",
-                    borderLeft: "2px solid rgba(122, 83, 20, 0.3)",
-                    fontSize: 12,
-                  }}
-                >
-                  <span className="hw-lcd-dim">
-                    {String(idx + 1).padStart(2, "0")}
-                  </span>
-                  <span
-                    style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                    title={entry.media.title ?? entry.media.id}
-                  >
-                    {entry.media.title ?? entry.media.id}
-                  </span>
-                  <span>{formatDuration(entry.media.durationMs)}</span>
-                  <span
-                    className="hw-lcd-dim"
-                    style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {entry.media.sender.username}
-                  </span>
-                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                    <button
-                      type="button"
-                      disabled={replayingId === entry.id}
-                      onClick={() => onReplayHistoryItem(entry)}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "#f5a623",
-                        fontFamily: "var(--hw-font-mono)",
-                        fontSize: 11,
-                        cursor: "pointer",
-                        padding: 0,
-                        textDecoration: "underline",
-                      }}
-                    >
-                      {replayingId === entry.id ? "..." : "Odtwórz"}
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </LcdBay>
-
-      {/* Bottom Queue Controls Strip */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span className="hw-silkscreen" style={{ whiteSpace: "nowrap" }}>
-            Twoje sloty: {userQueueSlots}/3
-          </span>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            {[0, 1, 2].map((slotIdx) => (
-              <LedPip
-                key={slotIdx}
-                state={slotIdx < userQueueSlots ? "amber" : "off"}
-                label={`Slot ${slotIdx + 1}`}
-              />
-            ))}
-          </div>
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <TactileKey
-            disabled={!nowPlaying || voteSkipSubmitting || hasVotedSkip}
-            onClick={canModerate ? () => onModSkip() : onVoteSkip}
-            style={{ minHeight: 28, whiteSpace: "nowrap" }}
-          >
-            {voteSkip && !canModerate
-              ? `Pomiń (${voteSkip.votes}/${voteSkip.required})`
-              : "Pomiń"}
-          </TactileKey>
-
-          {canModerate && (
-            <TactileKey
-              variant="danger"
-              disabled={!activeRoom || queue.length === 0}
-              onClick={onModClearQueue}
-              style={{ minHeight: 28, whiteSpace: "nowrap" }}
-            >
-              Wyczyść kolejkę
-            </TactileKey>
-          )}
-        </div>
-      </div>
+        <TactileKey
+          type="submit"
+          variant="primary"
+          disabled={!activeRoom || linkInput.trim().length === 0}
+          style={{
+            minHeight: 30,
+            padding: "2px 9px",
+            fontSize: 9,
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
+          Wyślij
+        </TactileKey>
+      </form>
     </ChassisPlate>
   );
 }

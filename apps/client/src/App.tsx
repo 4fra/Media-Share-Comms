@@ -36,10 +36,10 @@ import { PresenceToastStack } from "./components/PresenceToastStack";
 import type { PresenceToastItem } from "./components/PresenceToastStack";
 import { ChassisPlate } from "./components/hardware/ChassisPlate";
 import { TactileKey } from "./components/hardware/TactileKey";
-import { ChannelSidebar } from "./components/transceiver/ChannelSidebar";
-import { CommsTerminal } from "./components/transceiver/CommsTerminal";
+import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { LowerControlDeck } from "./components/transceiver/LowerControlDeck";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
+import type { HandheldLcdTab } from "./components/transceiver/MediaDeck";
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
@@ -149,6 +149,7 @@ function MainApp() {
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<HandheldLcdTab>("queue");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
@@ -1458,46 +1459,105 @@ function MainApp() {
       style={{
         height: "100vh",
         width: "100vw",
-        backgroundColor: "#0e1012",
-        padding: 8,
+        background: "transparent",
+        padding: 0,
+        margin: 0,
         boxSizing: "border-box",
-        display: "flex",
-        flexDirection: "column",
-        gap: 8,
         overflow: "hidden",
         position: "relative",
       }}
     >
-      <TopFaceplate
-        activeRoomName={activeRoom?.name ?? null}
-        activeRoomHasPassword={activeRoom?.hasPassword ?? false}
-        maxClipSec={activeRoom?.maxClipSec ?? null}
-        nudgeCooldownSec={nudgeCooldownSec}
-        nudgeBusy={nudgeBusy}
-        canModerate={canModerate}
+      <WalkieTalkieShell
+        wsStatus={wsStatus}
+        isPlaying={nowPlaying !== null}
         isAdmin={isAdmin}
-        onSendNudge={() => void handleSendNudge()}
         onOpenSettings={() => {
           retroSounds.playClick();
           setSettingsOpen(true);
         }}
-      />
-
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          gap: 8,
-        }}
       >
-        <ChannelSidebar
+        <TopFaceplate
+          rooms={rooms}
+          activeRoom={activeRoom}
+          memberCount={members.length}
+          onSelectRoom={handleSelectRoom}
+          onOpenCreateRoom={() => setCreateRoomOpen(true)}
+          onFocusRoomsTab={() => setActiveTab("rooms")}
+        />
+
+        {bannerError && (
+          <div
+            className="hw-recessed"
+            role="alert"
+            style={{
+              padding: "5px 8px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              color: "#f5a623",
+              fontSize: 11,
+              borderColor: "#d43f35",
+              flexShrink: 0,
+            }}
+          >
+            <span style={{ minWidth: 0, wordBreak: "break-word" }}>{bannerError}</span>
+            <TactileKey
+              type="button"
+              onClick={() => setBannerError(null)}
+              style={{ minHeight: 22, padding: "1px 7px", fontSize: 9, flexShrink: 0 }}
+            >
+              Zamknij
+            </TactileKey>
+          </div>
+        )}
+
+        <MediaDeck
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
           currentUser={user}
           presence={presence}
+          wsStatus={wsStatus}
+          canModerate={canModerate}
           rooms={rooms}
           activeRoom={activeRoom}
           members={members}
-          canModerate={canModerate}
+          queue={queue}
+          nowPlaying={nowPlaying}
+          voteSkip={voteSkip}
+          voteSkipSubmitting={voteSkipSubmitting}
+          cancellingEntryId={cancellingEntryId}
+          history={history}
+          historyLoading={historyLoading}
+          historyError={historyError}
+          userQueueSlots={userQueueSlots}
+          replayingId={replayingId}
+          activeJobs={activeJobs}
+          chatMessages={chatMessages}
+          onSubmitLink={(url) => {
+            if (activeRoom) {
+              setBannerError(`Link gotowy do wysłania: ${url}`);
+            }
+          }}
+          onSelectFile={(file) => {
+            if (activeRoom) {
+              setBannerError(`Wybrano plik: ${file.name}`);
+            }
+          }}
+          onDismissJob={(jobId) =>
+            setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
+          }
+          onRefreshHistory={() => {
+            if (activeRoom) {
+              void fetchRoomHistory(activeRoom.id);
+            }
+          }}
+          onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
+          onCancelQueueEntry={(entryId) => void handleCancelQueueEntry(entryId)}
+          onVoteSkip={() => void handleVoteSkip()}
+          onModSkip={(entryId) => void handleModSkip(entryId)}
+          onModClearQueue={() => void handleModClearQueue()}
+          onSendChatMessage={handleSendChatMessage}
           onSelectRoom={handleSelectRoom}
           onOpenCreateRoom={() => setCreateRoomOpen(true)}
           onKickMember={(member) => void handleKickMember(member)}
@@ -1505,108 +1565,29 @@ function MainApp() {
           onLogout={() => void handleLogout()}
         />
 
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-          }}
-        >
-          {bannerError && (
-            <div
-              className="hw-recessed"
-              role="alert"
-              style={{
-                padding: "6px 10px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                color: "#f5a623",
-                fontSize: 12,
-                borderColor: "#d43f35",
-              }}
-            >
-              <span>{bannerError}</span>
-              <TactileKey
-                onClick={() => setBannerError(null)}
-                style={{ minHeight: 24, padding: "2px 8px", fontSize: 9 }}
-              >
-                Zamknij
-              </TactileKey>
-            </div>
-          )}
-
-          <MediaDeck
-            currentUserId={user.id}
-            canModerate={canModerate}
-            activeRoom={activeRoom}
-            queue={queue}
-            nowPlaying={nowPlaying}
-            voteSkip={voteSkip}
-            voteSkipSubmitting={voteSkipSubmitting}
-            cancellingEntryId={cancellingEntryId}
-            history={history}
-            historyLoading={historyLoading}
-            historyError={historyError}
-            userQueueSlots={userQueueSlots}
-            replayingId={replayingId}
-            activeJobs={activeJobs}
-            onSubmitLink={(url) => {
-              if (activeRoom) {
-                setBannerError(`Link gotowy do wysłania: ${url}`);
-              }
-            }}
-            onSelectFile={(file) => {
-              if (activeRoom) {
-                setBannerError(`Wybrano plik: ${file.name}`);
-              }
-            }}
-            onDismissJob={(jobId) =>
-              setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
-            }
-            onRefreshHistory={() => {
-              if (activeRoom) {
-                void fetchRoomHistory(activeRoom.id);
-              }
-            }}
-            onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
-            onCancelQueueEntry={(entryId) => void handleCancelQueueEntry(entryId)}
-            onVoteSkip={() => void handleVoteSkip()}
-            onModSkip={(entryId) => void handleModSkip(entryId)}
-            onModClearQueue={() => void handleModClearQueue()}
-          />
-        </div>
-
-        <CommsTerminal
-          activeRoom={activeRoom}
-          messages={chatMessages}
+        <LowerControlDeck
+          hasActiveRoom={activeRoom !== null}
+          nudgeCooldownSec={nudgeCooldownSec}
+          nudgeBusy={nudgeBusy}
+          volume={volume}
+          muted={muted}
+          sfxVolume={sfxVolume}
+          presence={presence}
           wsStatus={wsStatus}
-          onSendMessage={handleSendChatMessage}
+          clockRttMs={clockRttMs}
+          onSendNudge={() => void handleSendNudge()}
+          onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
+          onToggleMute={() => {
+            retroSounds.playClick();
+            applyAudio(volume, !muted);
+          }}
+          onSfxVolumeChange={applySfxVolume}
+          onTogglePresence={() => {
+            retroSounds.playClick();
+            applyPresence(presence === "online" ? "afk" : "online");
+          }}
         />
-      </div>
-
-      <LowerControlDeck
-        volume={volume}
-        muted={muted}
-        sfxVolume={sfxVolume}
-        presence={presence}
-        wsStatus={wsStatus}
-        clockRttMs={clockRttMs}
-        onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
-        onToggleMute={() => {
-          retroSounds.playClick();
-          applyAudio(volume, !muted);
-        }}
-        onSfxVolumeChange={applySfxVolume}
-        onTogglePresence={() => {
-          retroSounds.playClick();
-          applyPresence(presence === "online" ? "afk" : "online");
-        }}
-      />
+      </WalkieTalkieShell>
 
       {isDraggingFile && (
         <div

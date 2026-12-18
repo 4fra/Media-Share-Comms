@@ -6,12 +6,16 @@ import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
 
 export interface LowerControlDeckProps {
+  hasActiveRoom: boolean;
+  nudgeCooldownSec: number;
+  nudgeBusy: boolean;
   volume: number;
   muted: boolean;
   sfxVolume: number;
   presence: ActivePresenceStatus;
   wsStatus: WsConnectionStatus;
   clockRttMs: number;
+  onSendNudge: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
   onSfxVolumeChange: (sfxVolume: number) => void;
@@ -19,12 +23,16 @@ export interface LowerControlDeckProps {
 }
 
 export function LowerControlDeck({
+  hasActiveRoom,
+  nudgeCooldownSec,
+  nudgeBusy,
   volume,
   muted,
   sfxVolume,
   presence,
   wsStatus,
   clockRttMs,
+  onSendNudge,
   onVolumeChange,
   onToggleMute,
   onSfxVolumeChange,
@@ -44,61 +52,116 @@ export function LowerControlDeck({
     <ChassisPlate
       variant="brushed"
       style={{
-        height: 40,
-        padding: "0 12px",
+        padding: "8px 9px 7px",
         display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 16,
+        flexDirection: "column",
+        gap: 7,
         flexShrink: 0,
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 16, flex: 1, minWidth: 0 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, width: 195 }}>
-          <HardwareFader
-            label="Głośność"
-            value={volumePercent}
-            min={0}
-            max={100}
-            onChange={(val) => onVolumeChange(val / 100)}
-            className="hw-fader--compact"
-            style={{ width: "100%" }}
-          />
-          <TactileKey
-            active={muted}
-            led={muted ? "red" : "off"}
-            onClick={onToggleMute}
-            style={{ minHeight: 24, padding: "2px 7px", fontSize: 9, whiteSpace: "nowrap" }}
-            title={muted ? "Wyłącz wyciszenie" : "Wycisz"}
-          >
-            {muted ? "Wycisz." : "Audio"}
-          </TactileKey>
-        </div>
+      {/* Row 1: Chunky Yellow Szturchnij Key + Mute Toggle */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <TactileKey
+          type="button"
+          variant="alert"
+          disabled={!hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy}
+          onClick={onSendNudge}
+          style={{
+            flex: 1,
+            minHeight: 34,
+            fontSize: 11,
+            letterSpacing: "0.1em",
+            whiteSpace: "nowrap",
+          }}
+          title={
+            nudgeCooldownSec > 0
+              ? `Odczekaj ${nudgeCooldownSec}s przed kolejnym szturchnięciem`
+              : "Szturchnij wszystkich w pokoju"
+          }
+        >
+          {nudgeCooldownSec > 0 ? `Szturchnij (${nudgeCooldownSec}s)` : "Szturchnij"}
+        </TactileKey>
 
-        <div style={{ width: 175 }}>
-          <HardwareFader
-            label="Efekty (SFX)"
-            value={sfxPercent}
-            min={0}
-            max={100}
-            onChange={(val) => onSfxVolumeChange(val / 100)}
-            className="hw-fader--compact"
-            style={{ width: "100%" }}
-          />
-        </div>
+        <TactileKey
+          type="button"
+          active={muted}
+          led={muted ? "red" : "off"}
+          onClick={onToggleMute}
+          style={{
+            minHeight: 34,
+            padding: "4px 9px",
+            fontSize: 9,
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+          title={muted ? "Wyłącz wyciszenie" : "Wycisz dźwięk"}
+        >
+          {muted ? "Wyciszony" : "Wycisz"}
+        </TactileKey>
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
+      {/* Row 2: Two Clean Hardware Faders (No Split Labels) */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: 8,
+          alignItems: "start",
+        }}
+      >
+        <HardwareFader
+          label="Głośność"
+          value={volumePercent}
+          min={0}
+          max={100}
+          onChange={(val) => onVolumeChange(val / 100)}
+          className="hw-fader--deck"
+        />
+
+        <HardwareFader
+          label="Efekty (SFX)"
+          value={sfxPercent}
+          min={0}
+          max={100}
+          onChange={(val) => onSfxVolumeChange(val / 100)}
+          className="hw-fader--deck"
+        />
+      </div>
+
+      <hr className="hw-seam" />
+
+      {/* Row 3: Presence Toggle + Telemetry */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
         <TactileKey
+          type="button"
           active={presence === "online"}
           led={presence === "online" ? "green" : "amber"}
           onClick={onTogglePresence}
-          style={{ minHeight: 26, padding: "3px 10px", whiteSpace: "nowrap" }}
+          style={{
+            minHeight: 24,
+            padding: "2px 8px",
+            fontSize: 9,
+            whiteSpace: "nowrap",
+          }}
         >
           {presence === "online" ? "Dostępny" : "Zaraz wracam"}
         </TactileKey>
 
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            minWidth: 0,
+          }}
+        >
           <LedPip
             state={
               wsStatus === "connected"
@@ -110,7 +173,13 @@ export function LowerControlDeck({
           />
           <span
             className="hw-silkscreen"
-            style={{ whiteSpace: "nowrap", fontSize: 9 }}
+            style={{
+              whiteSpace: "nowrap",
+              fontSize: 9,
+              letterSpacing: "0.06em",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
           >
             {connectionLabel}
           </span>

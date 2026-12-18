@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
-import { ChassisPlate } from "../hardware/ChassisPlate";
-import { LcdBay } from "../hardware/LcdBay";
-import { LedPip } from "../hardware/LedPip";
-import { SpeakerGrille } from "../hardware/SpeakerGrille";
 import { TactileKey } from "../hardware/TactileKey";
 
 export interface CommsTerminalProps {
@@ -48,111 +44,71 @@ export function CommsTerminal({
   };
 
   return (
-    <ChassisPlate
-      variant="matte"
+    <div
       style={{
-        width: 290,
-        flexShrink: 0,
-        padding: 10,
+        height: "100%",
+        minHeight: 0,
         display: "flex",
         flexDirection: "column",
-        gap: 10,
-        minHeight: 0,
+        gap: 6,
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 6, flexShrink: 0 }}>
-        <SpeakerGrille height={18} />
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
-        >
-          <span
-            className="hw-silkscreen"
-            style={{
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {`Czat · ${activeRoom?.name ?? "Brak"}`}
-          </span>
-          <LedPip
-            state={
-              wsStatus === "connected"
-                ? "green"
-                : wsStatus === "connecting"
-                  ? "amber"
-                  : "off"
-            }
-            label="Status czatu"
-          />
-        </div>
-      </div>
-
-      {/* Dense Borderless Monospace Chat LCD */}
-      <LcdBay
+      {/* Compact Borderless Monospace Log */}
+      <div
+        ref={scrollRef}
+        className="hw-lcd-scroll"
         style={{
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           display: "flex",
           flexDirection: "column",
+          gap: 4,
+          fontSize: 11,
+          lineHeight: 1.35,
+          paddingRight: 2,
         }}
       >
-        <div
-          ref={scrollRef}
-          style={{
-            height: "100%",
-            overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
-            gap: 5,
-            fontSize: 12,
-            lineHeight: 1.35,
-          }}
-        >
-          {messages.length === 0 ? (
-            <span className="hw-lcd-dim">Brak wiadomości w pokoju.</span>
-          ) : (
-            messages.map((msg) => (
-              <div key={msg.id} style={{ wordBreak: "break-word" }}>
-                <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
-                <span style={{ fontWeight: 700 }}>{msg.sender.username}: </span>
-                <span>{msg.text}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </LcdBay>
+        {messages.length === 0 ? (
+          <span className="hw-lcd-dim">Brak wiadomości w pokoju.</span>
+        ) : (
+          messages.map((msg) => (
+            <div key={msg.id} style={{ wordBreak: "break-word" }}>
+              <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
+              <span style={{ fontWeight: 700 }}>{msg.sender.username}: </span>
+              <span>{msg.text}</span>
+            </div>
+          ))
+        )}
+      </div>
 
-      {/* Bottom Input + Wyślij */}
+      {/* Bottom Chat Input + Wyślij */}
       <form
         onSubmit={handleSubmit}
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 6,
+          gap: 5,
           flexShrink: 0,
+          borderTop: "1px solid rgba(245, 166, 35, 0.18)",
+          paddingTop: 6,
         }}
       >
         <input
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Napisz wiadomość (Enter)..."
+          placeholder="Napisz wiadomość..."
           disabled={!activeRoom || wsStatus !== "connected"}
           className="hw-recessed"
           style={{
             flex: 1,
             minWidth: 0,
-            height: 30,
-            padding: "0 9px",
+            height: 28,
+            padding: "0 8px",
             color: "#e2e6ea",
             fontFamily: "var(--hw-font-sans)",
-            fontSize: 12,
+            fontSize: 11,
             outline: "none",
           }}
         />
@@ -160,11 +116,16 @@ export function CommsTerminal({
           type="submit"
           variant="primary"
           disabled={!activeRoom || wsStatus !== "connected" || draft.trim().length === 0}
-          style={{ minHeight: 30, padding: "4px 10px", whiteSpace: "nowrap" }}
+          style={{
+            minHeight: 28,
+            padding: "2px 9px",
+            fontSize: 9,
+            whiteSpace: "nowrap",
+          }}
         >
           Wyślij
         </TactileKey>
       </form>
-    </ChassisPlate>
+    </div>
   );
 }
