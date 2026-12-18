@@ -38,7 +38,6 @@ import type { PresenceToastItem } from "./components/PresenceToastStack";
 import { ChassisPlate } from "./components/hardware/ChassisPlate";
 import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
-import { LowerControlDeck } from "./components/transceiver/LowerControlDeck";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
 import type {
   HandheldLcdTab,
@@ -47,6 +46,7 @@ import type {
   SubmitFilePayload,
   SubmitLinkPayload,
 } from "./components/transceiver/MediaDeck";
+import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
 import { ApiClientError, apiClient } from "./services/apiClient";
@@ -154,7 +154,7 @@ function MainApp() {
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<HandheldLcdTab>("queue");
+  const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
   const [mediaSubmitting, setMediaSubmitting] = useState(false);
   const [transientNotice, setTransientNotice] = useState<string | null>(null);
   const transientNoticeTimerRef = useRef<number | null>(null);
@@ -1602,27 +1602,54 @@ function MainApp() {
     >
       <WalkieTalkieShell
         wsStatus={wsStatus}
+        clockRttMs={clockRttMs}
         isPlaying={nowPlaying !== null}
         isAdmin={isAdmin}
         hasActiveRoom={activeRoom !== null}
         nudgeCooldownSec={nudgeCooldownSec}
         nudgeBusy={nudgeBusy}
+        volume={volume}
+        muted={muted}
+        sfxVolume={sfxVolume}
+        presence={presence}
         onSendNudge={() => void handleSendNudge()}
         onOpenSettings={() => {
           retroSounds.playClick();
           setSettingsOpen(true);
         }}
+        onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
+        onToggleMute={() => {
+          retroSounds.playClick();
+          applyAudio(volume, !muted);
+        }}
+        onSfxVolumeChange={applySfxVolume}
+        onTogglePresence={() => {
+          retroSounds.playClick();
+          applyPresence(presence === "online" ? "afk" : "online");
+        }}
+        onKnobOsd={(text) => showTransientNotice(text, 1200)}
       >
+        <TopFaceplate
+          currentUser={user}
+          presence={presence}
+          rooms={rooms}
+          activeRoom={activeRoom}
+          members={members}
+          canModerate={canModerate}
+          onSelectRoom={handleSelectRoom}
+          onOpenCreateRoom={() => setCreateRoomOpen(true)}
+          onKickMember={(member) => void handleKickMember(member)}
+          onBanMember={(member) => void handleBanMember(member)}
+          onLogout={() => void handleLogout()}
+        />
+
         <MediaDeck
           activeTab={activeTab}
           onChangeTab={setActiveTab}
           currentUser={user}
-          presence={presence}
           wsStatus={wsStatus}
           canModerate={canModerate}
-          rooms={rooms}
           activeRoom={activeRoom}
-          members={members}
           queue={queue}
           nowPlaying={nowPlaying}
           voteSkip={voteSkip}
@@ -1658,26 +1685,6 @@ function MainApp() {
           onModSkip={(entryId) => void handleModSkip(entryId)}
           onModClearQueue={() => void handleModClearQueue()}
           onSendChatMessage={handleSendChatMessage}
-          onSelectRoom={handleSelectRoom}
-          onOpenCreateRoom={() => setCreateRoomOpen(true)}
-          onKickMember={(member) => void handleKickMember(member)}
-          onBanMember={(member) => void handleBanMember(member)}
-          onLogout={() => void handleLogout()}
-        />
-
-        <LowerControlDeck
-          volume={volume}
-          muted={muted}
-          sfxVolume={sfxVolume}
-          presence={presence}
-          wsStatus={wsStatus}
-          clockRttMs={clockRttMs}
-          onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
-          onSfxVolumeChange={applySfxVolume}
-          onTogglePresence={() => {
-            retroSounds.playClick();
-            applyPresence(presence === "online" ? "afk" : "online");
-          }}
         />
       </WalkieTalkieShell>
 

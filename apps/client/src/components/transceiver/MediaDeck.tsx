@@ -4,12 +4,10 @@ import {
   MIN_VIDEO_DURATION_SEC,
 } from "@media-share/shared";
 import type {
-  ActivePresenceStatus,
   ChatMessage,
   LinkPreviewResponse,
   PlaybackPayload,
   QueueEntry,
-  RoomMember,
   RoomSummary,
   UserPublic,
   VoteSkipState,
@@ -21,9 +19,8 @@ import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
 import { CommsTerminal } from "./CommsTerminal";
-import { TopFaceplate } from "./TopFaceplate";
 
-export type HandheldLcdTab = "queue" | "history" | "chat";
+export type HandheldLcdTab = "media" | "chat";
 
 export interface LcdNotice {
   kind: "error" | "info";
@@ -54,12 +51,9 @@ export interface MediaDeckProps {
   activeTab: HandheldLcdTab;
   onChangeTab: (tab: HandheldLcdTab) => void;
   currentUser: UserPublic;
-  presence: ActivePresenceStatus;
   wsStatus: WsConnectionStatus;
   canModerate: boolean;
-  rooms: RoomSummary[];
   activeRoom: RoomSummary | null;
-  members: RoomMember[];
   queue: QueueEntry[];
   nowPlaying: PlaybackPayload | null;
   voteSkip: VoteSkipState | null;
@@ -86,11 +80,6 @@ export interface MediaDeckProps {
   onModSkip: (entryId?: string) => void;
   onModClearQueue: () => void;
   onSendChatMessage: (text: string) => boolean;
-  onSelectRoom: (room: RoomSummary) => void;
-  onOpenCreateRoom: () => void;
-  onKickMember: (member: RoomMember) => void;
-  onBanMember: (member: RoomMember) => void;
-  onLogout: () => void;
 }
 
 type StagedFileClip = {
@@ -179,12 +168,9 @@ export function MediaDeck({
   activeTab,
   onChangeTab,
   currentUser,
-  presence,
   wsStatus,
   canModerate,
-  rooms,
   activeRoom,
-  members,
   queue,
   nowPlaying,
   voteSkip,
@@ -211,11 +197,6 @@ export function MediaDeck({
   onModSkip,
   onModClearQueue,
   onSendChatMessage,
-  onSelectRoom,
-  onOpenCreateRoom,
-  onKickMember,
-  onBanMember,
-  onLogout,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
   const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
@@ -239,9 +220,9 @@ export function MediaDeck({
     Math.min(MAX_VIDEO_DURATION_SEC, activeRoom?.maxClipSec ?? MAX_VIDEO_DURATION_SEC),
   );
 
-  // Auto-refresh history when switching to Historia tab
+  // Auto-refresh history when MED view is active or room changes
   useEffect(() => {
-    if (activeTab === "history" && activeRoom) {
+    if (activeTab === "media" && activeRoom) {
       onRefreshHistory();
     }
   }, [activeTab, activeRoom?.id]);
@@ -257,6 +238,7 @@ export function MediaDeck({
     };
   }, [stagedClip?.kind === "file" ? stagedClip.objectUrl : null]);
 
+  // Mode-preserving staging (does NOT switch activeTab)
   const stageLocalFile = useCallback(
     (file: File) => {
       const mediaKind = detectFileMediaKind(file);
@@ -274,9 +256,8 @@ export function MediaDeck({
         endSec: roomMaxClipSec,
         displaySec: clampImageDisplaySec(6),
       });
-      onChangeTab("queue");
     },
-    [onChangeTab, roomMaxClipSec],
+    [roomMaxClipSec],
   );
 
   const stageLinkUrl = useCallback(
@@ -299,7 +280,6 @@ export function MediaDeck({
         startSec: 0,
         endSec: roomMaxClipSec,
       });
-      onChangeTab("queue");
 
       void onPreviewLink(url)
         .then((preview) => {
@@ -351,7 +331,7 @@ export function MediaDeck({
           });
         });
     },
-    [onChangeTab, onPreviewLink, roomMaxClipSec],
+    [onPreviewLink, roomMaxClipSec],
   );
 
   // Stage incoming drag-and-drop files from App.tsx
@@ -363,7 +343,7 @@ export function MediaDeck({
     stageLocalFile(incomingDropFile.file);
   }, [incomingDropFile, stageLocalFile]);
 
-  // Track unread chat messages arriving while on another tab
+  // Track unread chat messages arriving while on MED view
   useEffect(() => {
     const roomId = activeRoom?.id ?? null;
     const latestId =
@@ -568,6 +548,10 @@ export function MediaDeck({
     setPreviewCurrentSec(0);
   };
 
+  const hasVotedSkip = voteSkip
+    ? voteSkip.voterUserIds.includes(currentUser.id)
+    : false;
+
   // Combine notice + active media job into a single floating non-shifting overlay inside LCD
   const activeJobBanner = activeJobs[0] ?? null;
   const floatingOverlay: {
@@ -586,6 +570,8 @@ export function MediaDeck({
         }
       : null;
 
+  const hasActiveMediaBlock = nowPlaying !== null || queue.length > 0;
+
   return (
     <div
       style={{
@@ -597,7 +583,7 @@ export function MediaDeck({
         gap: 7,
       }}
     >
-      {/* Rigid Single Primary Amber LCD (exact same height across all states & tabs) */}
+      {/* Rigid Fixed-Height Primary Amber LCD */}
       <LcdBay
         flush
         style={{
@@ -605,27 +591,6 @@ export function MediaDeck({
           minHeight: 0,
         }}
       >
-        {/* Fixed 30px Top Status Bar INSIDE LCD */}
-        <TopFaceplate
-          currentUser={currentUser}
-          presence={presence}
-          rooms={rooms}
-          activeRoom={activeRoom}
-          members={members}
-          canModerate={canModerate}
-          nowPlaying={nowPlaying}
-          voteSkip={voteSkip}
-          voteSkipSubmitting={voteSkipSubmitting}
-          onVoteSkip={onVoteSkip}
-          onModSkip={() => onModSkip()}
-          onSelectRoom={onSelectRoom}
-          onOpenCreateRoom={onOpenCreateRoom}
-          onKickMember={onKickMember}
-          onBanMember={onBanMember}
-          onLogout={onLogout}
-        />
-
-        {/* Main LCD Viewport (100% rigid flex: 1, zero redundant headers) */}
         <div
           style={{
             flex: 1,
@@ -634,18 +599,11 @@ export function MediaDeck({
             display: "flex",
             flexDirection: "column",
             position: "relative",
-            padding: "6px 8px",
+            padding: "8px 9px",
           }}
         >
-          {activeTab === "chat" ? (
-            <CommsTerminal
-              activeRoom={activeRoom}
-              messages={chatMessages}
-              wsStatus={wsStatus}
-              onSendMessage={onSendChatMessage}
-            />
-          ) : activeTab === "queue" && stagedClip ? (
-            /* Pre-Send Preview, Naming & Trimming Editor (fits without vertical scrolling) */
+          {/* Highest Priority: Instant Mode-Preserving Overlay Editor */}
+          {stagedClip ? (
             <div
               style={{
                 flex: 1,
@@ -653,20 +611,20 @@ export function MediaDeck({
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
-                gap: 6,
+                gap: 7,
                 overflow: "hidden",
               }}
             >
               {/* Media Preview Stage */}
               <div
                 style={{
-                  backgroundColor: "rgba(5, 7, 6, 0.78)",
+                  backgroundColor: "rgba(5, 7, 6, 0.82)",
                   border: "1px solid rgba(245, 166, 35, 0.24)",
                   borderRadius: 3,
-                  padding: 5,
+                  padding: 6,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 4,
+                  gap: 5,
                   flexShrink: 0,
                 }}
               >
@@ -793,7 +751,7 @@ export function MediaDeck({
                     alt={stagedClip.title}
                     style={{
                       width: "100%",
-                      maxHeight: 155,
+                      maxHeight: 165,
                       objectFit: "contain",
                       borderRadius: 2,
                       background: "#050607",
@@ -803,7 +761,7 @@ export function MediaDeck({
                   <div
                     className="hw-lcd-dim"
                     style={{
-                      padding: "12px 6px",
+                      padding: "14px 6px",
                       fontSize: 10,
                       textAlign: "center",
                       wordBreak: "break-all",
@@ -881,7 +839,7 @@ export function MediaDeck({
                   style={{
                     flex: 1,
                     minWidth: 0,
-                    height: 26,
+                    height: 28,
                     padding: "0 8px",
                     color: "#ffd27d",
                     fontFamily: "var(--hw-font-mono)",
@@ -919,7 +877,7 @@ export function MediaDeck({
                           : prev,
                       );
                     }}
-                    className="hw-mini-slider-input"
+                    className="hw-fader-input"
                   />
                 </div>
               ) : (
@@ -1004,7 +962,7 @@ export function MediaDeck({
                           step={0.1}
                           value={stagedClip.startSec}
                           onChange={(e) => updateTrimStart(Number(e.target.value))}
-                          className="hw-mini-slider-input"
+                          className="hw-fader-input"
                         />
                         <input
                           type="range"
@@ -1014,14 +972,14 @@ export function MediaDeck({
                           step={0.1}
                           value={stagedClip.endSec}
                           onChange={(e) => updateTrimEnd(Number(e.target.value))}
-                          className="hw-mini-slider-input"
+                          className="hw-fader-input"
                         />
                       </div>
                     )}
                 </div>
               )}
 
-              {/* WYŚLIJ + ANULUJ */}
+              {/* Warm Amber WYŚLIJ + Matte ANULUJ */}
               <div
                 style={{
                   display: "flex",
@@ -1033,9 +991,9 @@ export function MediaDeck({
               >
                 <TactileKey
                   type="button"
-                  variant="primary"
                   disabled={!activeRoom || mediaSubmitting}
                   onClick={() => void handleConfirmStagedSend()}
+                  className="hw-key--amber"
                   style={{
                     flex: 1,
                     minHeight: 30,
@@ -1061,169 +1019,231 @@ export function MediaDeck({
                 </TactileKey>
               </div>
             </div>
+          ) : activeTab === "chat" ? (
+            /* MSG View */
+            <CommsTerminal
+              activeRoom={activeRoom}
+              messages={chatMessages}
+              wsStatus={wsStatus}
+              onSendMessage={onSendChatMessage}
+            />
           ) : (
-            /* Full-Height Queue or History List */
+            /* Unified MED View (Active Playback / Queue + History in one scrollable LCD) */
             <div
+              className="hw-lcd-scroll"
               style={{
                 flex: 1,
                 minHeight: 0,
+                overflowY: "auto",
                 display: "flex",
                 flexDirection: "column",
-                overflow: "hidden",
-                gap: 4,
+                gap: 8,
+                paddingRight: 2,
               }}
             >
-              {/* Single-line Table Header */}
-              <div
-                className="hw-lcd-dim"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "24px 1fr 42px 66px",
-                  gap: 6,
-                  fontSize: 10,
-                  borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
-                  paddingBottom: 3,
-                  flexShrink: 0,
-                }}
-              >
-                <span style={{ whiteSpace: "nowrap" }}>#</span>
-                <span style={{ whiteSpace: "nowrap" }}>Plik / Link</span>
-                <span style={{ whiteSpace: "nowrap" }}>Czas</span>
-                <span style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                  {activeTab === "queue" && canModerate && queue.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={onModClearQueue}
+              {/* 1. Compact Active Playback / Queue Block (only when playing or queued) */}
+              {hasActiveMediaBlock && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div
+                    className="hw-lcd-dim"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      fontSize: 10,
+                      borderBottom: "1px solid rgba(245, 166, 35, 0.2)",
+                      paddingBottom: 3,
+                    }}
+                  >
+                    <span>
+                      {nowPlaying ? "Teraz gra" : `Kolejka (${queue.length})`}
+                    </span>
+                    {canModerate && queue.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onModClearQueue}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "#e55248",
+                          fontFamily: "var(--hw-font-mono)",
+                          fontSize: 10,
+                          cursor: "pointer",
+                          padding: 0,
+                          textDecoration: "underline",
+                        }}
+                      >
+                        Wyczyść
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Active Now-Playing Row */}
+                  {nowPlaying && (
+                    <div
                       style={{
-                        background: "none",
-                        border: "none",
-                        color: "#e55248",
-                        fontFamily: "var(--hw-font-mono)",
-                        fontSize: 10,
-                        cursor: "pointer",
-                        padding: 0,
-                        textDecoration: "underline",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "5px 6px",
+                        backgroundColor: "rgba(245, 166, 35, 0.14)",
+                        borderLeft: "2px solid #f5a623",
+                        fontSize: 11,
                       }}
                     >
-                      Wyczyść
-                    </button>
-                  ) : (
-                    "Akcja"
-                  )}
-                </span>
-              </div>
-
-              <div
-                className="hw-lcd-scroll"
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 3,
-                  paddingRight: 2,
-                }}
-              >
-                {activeTab === "queue" ? (
-                  queue.length === 0 ? (
-                    <div className="hw-lcd-dim" style={{ padding: "12px 4px", fontSize: 11 }}>
-                      Kolejka jest pusta. Wklej link lub dodaj plik poniżej.
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          color: "#ffd27d",
+                          fontWeight: 700,
+                        }}
+                        title={nowPlaying.title}
+                      >
+                        ▶ {nowPlaying.title}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={voteSkipSubmitting || hasVotedSkip}
+                        onClick={canModerate ? () => onModSkip() : onVoteSkip}
+                        style={{
+                          background: "rgba(245, 166, 35, 0.16)",
+                          border: "1px solid rgba(245, 166, 35, 0.35)",
+                          borderRadius: 2,
+                          color: "#ffd27d",
+                          fontFamily: "var(--hw-font-mono)",
+                          fontSize: 9,
+                          padding: "1px 6px",
+                          cursor:
+                            voteSkipSubmitting || hasVotedSkip ? "default" : "pointer",
+                          opacity: voteSkipSubmitting || hasVotedSkip ? 0.5 : 1,
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {voteSkip && !canModerate
+                          ? `Pomiń ${voteSkip.votes}/${voteSkip.required}`
+                          : "Pomiń"}
+                      </button>
                     </div>
-                  ) : (
-                    queue.map((entry, idx) => {
-                      const isOwn = entry.media.sender.id === currentUser.id;
-                      const isPlaying = nowPlaying?.queueEntryId === entry.id;
-                      return (
-                        <div
-                          key={entry.id}
+                  )}
+
+                  {/* Queued Entries */}
+                  {queue.map((entry, idx) => {
+                    const isOwn = entry.media.sender.id === currentUser.id;
+                    const isPlaying = nowPlaying?.queueEntryId === entry.id;
+                    if (isPlaying) {
+                      return null;
+                    }
+                    return (
+                      <div
+                        key={entry.id}
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "22px 1fr 40px 64px",
+                          gap: 6,
+                          alignItems: "center",
+                          padding: "3px 4px",
+                          borderLeft: "2px solid rgba(122, 83, 20, 0.35)",
+                          fontSize: 11,
+                        }}
+                      >
+                        <span className="hw-lcd-dim">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                        <span
                           style={{
-                            display: "grid",
-                            gridTemplateColumns: "24px 1fr 42px 66px",
-                            gap: 6,
-                            alignItems: "center",
-                            padding: "4px 4px",
-                            backgroundColor: isPlaying
-                              ? "rgba(245, 166, 35, 0.14)"
-                              : "transparent",
-                            borderLeft: isPlaying
-                              ? "2px solid #f5a623"
-                              : "2px solid rgba(122, 83, 20, 0.3)",
-                            fontSize: 11,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
                           }}
+                          title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
                         >
-                          <span className="hw-lcd-dim">
-                            {String(idx + 1).padStart(2, "0")}
-                          </span>
-                          <span
-                            style={{
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
-                          >
-                            {entry.media.title ?? entry.media.id}
-                          </span>
-                          <span style={{ whiteSpace: "nowrap" }}>
-                            {formatDuration(entry.media.durationMs)}
-                          </span>
-                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 5 }}>
-                            {isOwn && (
-                              <button
-                                type="button"
-                                disabled={cancellingEntryId === entry.id}
-                                onClick={() => onCancelQueueEntry(entry.id)}
-                                style={{
-                                  background: "none",
-                                  border: "none",
-                                  color: "#f5a623",
-                                  fontFamily: "var(--hw-font-mono)",
-                                  fontSize: 10,
-                                  cursor: "pointer",
-                                  padding: 0,
-                                  textDecoration: "underline",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                Usuń
-                              </button>
-                            )}
-                            {canModerate && (
-                              <button
-                                type="button"
-                                onClick={() => onModSkip(entry.id)}
-                                style={{
-                                  background: "none",
-                                  border: "none",
-                                  color: "#e55248",
-                                  fontFamily: "var(--hw-font-mono)",
-                                  fontSize: 10,
-                                  cursor: "pointer",
-                                  padding: 0,
-                                  textDecoration: "underline",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                Pomiń
-                              </button>
-                            )}
-                          </div>
+                          {entry.media.title ?? entry.media.id}
+                        </span>
+                        <span style={{ whiteSpace: "nowrap" }}>
+                          {formatDuration(entry.media.durationMs)}
+                        </span>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 5 }}>
+                          {isOwn && (
+                            <button
+                              type="button"
+                              disabled={cancellingEntryId === entry.id}
+                              onClick={() => onCancelQueueEntry(entry.id)}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#f5a623",
+                                fontFamily: "var(--hw-font-mono)",
+                                fontSize: 10,
+                                cursor: "pointer",
+                                padding: 0,
+                                textDecoration: "underline",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Usuń
+                            </button>
+                          )}
+                          {canModerate && (
+                            <button
+                              type="button"
+                              onClick={() => onModSkip(entry.id)}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#e55248",
+                                fontFamily: "var(--hw-font-mono)",
+                                fontSize: 10,
+                                cursor: "pointer",
+                                padding: 0,
+                                textDecoration: "underline",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Pomiń
+                            </button>
+                          )}
                         </div>
-                      );
-                    })
-                  )
-                ) : historyError ? (
-                  <div style={{ color: "#e55248", padding: "10px 4px", fontSize: 11 }}>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 2. Full History List Directly Underneath */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div
+                  className="hw-lcd-dim"
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "22px 1fr 40px 58px",
+                    gap: 6,
+                    fontSize: 10,
+                    borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
+                    paddingBottom: 3,
+                  }}
+                >
+                  <span>#</span>
+                  <span>Historia</span>
+                  <span>Czas</span>
+                  <span style={{ textAlign: "right" }}>Akcja</span>
+                </div>
+
+                {historyError ? (
+                  <div style={{ color: "#e55248", padding: "8px 4px", fontSize: 11 }}>
                     {historyError}
                   </div>
-                ) : historyLoading ? (
-                  <div className="hw-lcd-dim" style={{ padding: "12px 4px", fontSize: 11 }}>
+                ) : historyLoading && history.length === 0 ? (
+                  <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
                     Ładowanie historii...
                   </div>
                 ) : history.length === 0 ? (
-                  <div className="hw-lcd-dim" style={{ padding: "12px 4px", fontSize: 11 }}>
-                    Brak odtworzonych klipów w historii.
+                  <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
+                    Brak klipów w historii. Wklej link lub dodaj plik poniżej.
                   </div>
                 ) : (
                   history.map((entry, idx) => (
@@ -1231,11 +1251,11 @@ export function MediaDeck({
                       key={entry.id}
                       style={{
                         display: "grid",
-                        gridTemplateColumns: "24px 1fr 42px 66px",
+                        gridTemplateColumns: "22px 1fr 40px 58px",
                         gap: 6,
                         alignItems: "center",
-                        padding: "4px 4px",
-                        borderLeft: "2px solid rgba(122, 83, 20, 0.3)",
+                        padding: "3px 4px",
+                        borderLeft: "2px solid rgba(122, 83, 20, 0.28)",
                         fontSize: 11,
                       }}
                     >
@@ -1282,14 +1302,14 @@ export function MediaDeck({
             </div>
           )}
 
-          {/* Floating Non-Shifting Status/Error Toast inside LCD */}
+          {/* Floating Non-Shifting Status / Error / Knob OSD Toast inside LCD */}
           {floatingOverlay && (
             <div
               role={floatingOverlay.kind === "error" ? "alert" : "status"}
               className={`hw-lcd-toast${
                 floatingOverlay.kind === "error" ? " hw-lcd-toast--error" : ""
               }`}
-              style={activeTab === "chat" ? { bottom: 44 } : undefined}
+              style={!stagedClip && activeTab === "chat" ? { bottom: 44 } : undefined}
             >
               <span
                 style={{
@@ -1323,122 +1343,9 @@ export function MediaDeck({
             </div>
           )}
         </div>
-
-        {/* Fixed 22px Softkey Label Bar at Bottom INSIDE LCD (Hytera/Kenwood style) */}
-        <div
-          style={{
-            height: 22,
-            flexShrink: 0,
-            display: "grid",
-            gridTemplateColumns: "repeat(3, 1fr)",
-            borderTop: "1px solid rgba(245, 166, 35, 0.22)",
-            backgroundColor: "rgba(245, 166, 35, 0.04)",
-            fontSize: 9,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-          }}
-        >
-          {(
-            [
-              { id: "queue" as const, label: `Kolejka (${queue.length})` },
-              { id: "history" as const, label: "Historia" },
-              { id: "chat" as const, label: "Czat" },
-            ]
-          ).map((item, idx) => {
-            const isActive = activeTab === item.id;
-            const showUnreadDot = item.id === "chat" && hasUnreadChat && !isActive;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onChangeTab(item.id)}
-                style={{
-                  background: isActive ? "rgba(245, 166, 35, 0.16)" : "transparent",
-                  border: "none",
-                  borderLeft: idx > 0 ? "1px solid rgba(245, 166, 35, 0.16)" : "none",
-                  color: isActive ? "#ffd27d" : "var(--hw-amber-dim)",
-                  fontFamily: "var(--hw-font-mono)",
-                  fontWeight: isActive ? 700 : 500,
-                  fontSize: 9,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                  padding: 0,
-                }}
-              >
-                <span>{item.label}</span>
-                {showUnreadDot && (
-                  <span
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: "50%",
-                      backgroundColor: "#f5a623",
-                      boxShadow: "0 0 5px rgba(245, 166, 35, 0.9)",
-                      display: "inline-block",
-                    }}
-                    aria-label="Nowe wiadomości"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
       </LcdBay>
 
-      {/* 1. Physical Rubber Softkeys (30px row aligned directly beneath LCD softkey labels) */}
-      <div
-        className="hw-dmr-softkeys"
-        role="tablist"
-        aria-label="Przyciski ekranu"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "queue"}
-          aria-label="Kolejka"
-          onClick={() => onChangeTab("queue")}
-          className={`hw-dmr-softkey${activeTab === "queue" ? " hw-dmr-softkey--active" : ""}`}
-        >
-          <LedPip state={activeTab === "queue" ? "amber" : "off"} />
-          <span className="hw-dmr-softkey-ridge" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "history"}
-          aria-label="Historia"
-          onClick={() => onChangeTab("history")}
-          className={`hw-dmr-softkey${activeTab === "history" ? " hw-dmr-softkey--active" : ""}`}
-        >
-          <LedPip state={activeTab === "history" ? "amber" : "off"} />
-          <span className="hw-dmr-softkey-ridge" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "chat"}
-          aria-label="Czat"
-          onClick={() => onChangeTab("chat")}
-          className={`hw-dmr-softkey${activeTab === "chat" ? " hw-dmr-softkey--active" : ""}${
-            hasUnreadChat && activeTab !== "chat" ? " hw-unread-tab" : ""
-          }`}
-        >
-          <LedPip state={activeTab === "chat" || hasUnreadChat ? "amber" : "off"} />
-          <span className="hw-dmr-softkey-ridge" aria-hidden="true" />
-        </button>
-      </div>
-
-      <hr className="hw-seam" />
-
-      {/* 2. Always-Visible Upload Strip (36px height) */}
+      {/* Row 1 — Media Uplink Strip (36px, right below LCD bezel) */}
       <form
         onSubmit={handleUplinkBarSubmit}
         style={{
@@ -1489,7 +1396,7 @@ export function MediaDeck({
           onClick={() => fileInputRef.current?.click()}
           style={{
             minHeight: 32,
-            padding: "2px 9px",
+            padding: "2px 10px",
             fontSize: 9,
             whiteSpace: "nowrap",
             flexShrink: 0,
@@ -1504,15 +1411,62 @@ export function MediaDeck({
           disabled={!activeRoom || mediaSubmitting || linkInput.trim().length === 0}
           style={{
             minHeight: 32,
-            padding: "2px 9px",
-            fontSize: 9,
-            whiteSpace: "nowrap",
+            minWidth: 34,
+            padding: "2px 8px",
+            fontSize: 13,
+            lineHeight: 1,
             flexShrink: 0,
           }}
+          aria-label="Podgląd i edycja linku"
+          title="Podgląd i edycja linku"
         >
-          Podgląd
+          →
         </TactileKey>
       </form>
+
+      {/* Row 2 — Single VFO/MR-Style Hardware Mode Toggle Key (MED / MSG) */}
+      <div className="hw-deck-well">
+        <button
+          type="button"
+          className={`hw-vfo-key${
+            hasUnreadChat && activeTab !== "chat" ? " hw-unread-tab" : ""
+          }`}
+          onClick={() => {
+            if (stagedClip) {
+              handleCancelStaged();
+            }
+            onChangeTab(activeTab === "media" ? "chat" : "media");
+          }}
+          aria-label="Przełącz widok Media / Czat"
+          title="Przełącz między Media (MED) i Czatem (MSG)"
+        >
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              color: activeTab === "media" ? "#ffd27d" : "#7e8791",
+            }}
+          >
+            <LedPip state={activeTab === "media" ? "amber" : "off"} />
+            <span>{queue.length > 0 ? `MED·${queue.length}` : "MED"}</span>
+          </span>
+
+          <span style={{ color: "#525a63", fontWeight: 400 }}>/</span>
+
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              color: activeTab === "chat" ? "#ffd27d" : "#7e8791",
+            }}
+          >
+            <span>MSG</span>
+            <LedPip state={activeTab === "chat" || hasUnreadChat ? "amber" : "off"} />
+          </span>
+        </button>
+      </div>
     </div>
   );
 }

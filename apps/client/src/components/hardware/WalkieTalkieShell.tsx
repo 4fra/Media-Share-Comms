@@ -1,17 +1,29 @@
+import { useRef } from "react";
 import type { ReactNode } from "react";
+import type { ActivePresenceStatus } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { LedPip } from "./LedPip";
 import { TactileKey } from "./TactileKey";
 
 export interface WalkieTalkieShellProps {
   wsStatus: WsConnectionStatus;
+  clockRttMs: number;
   isPlaying: boolean;
   isAdmin: boolean;
   hasActiveRoom: boolean;
   nudgeCooldownSec: number;
   nudgeBusy: boolean;
+  volume: number;
+  muted: boolean;
+  sfxVolume: number;
+  presence: ActivePresenceStatus;
   onSendNudge: () => void;
   onOpenSettings: () => void;
+  onVolumeChange: (volume: number) => void;
+  onToggleMute: () => void;
+  onSfxVolumeChange: (sfxVolume: number) => void;
+  onTogglePresence: () => void;
+  onKnobOsd?: (text: string) => void;
   children: ReactNode;
 }
 
@@ -43,17 +55,115 @@ async function handleWindowClose(): Promise<void> {
   }
 }
 
+interface RotaryKnobProps {
+  label: string;
+  value: number; // 0..1
+  muted?: boolean;
+  tooltip: string;
+  onChange: (nextValue: number) => void;
+  onDoubleClick: () => void;
+}
+
+function RotaryKnob({
+  label,
+  value,
+  muted = false,
+  tooltip,
+  onChange,
+  onDoubleClick,
+}: RotaryKnobProps) {
+  const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
+  const effectiveValue = muted ? 0 : Math.max(0, Math.min(1, value));
+  const rotationDeg = -135 + effectiveValue * 270;
+
+  return (
+    <button
+      type="button"
+      className="hw-wt-rotary-knob"
+      aria-label={label}
+      title={tooltip}
+      onWheel={(e) => {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.05 : -0.05;
+        const next = Math.max(0, Math.min(1, Math.round((effectiveValue + delta) * 20) / 20));
+        onChange(next);
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) {
+          return;
+        }
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragRef.current = { startY: e.clientY, startVal: effectiveValue };
+      }}
+      onPointerMove={(e) => {
+        if (!dragRef.current) {
+          return;
+        }
+        const dy = dragRef.current.startY - e.clientY;
+        const next = Math.max(
+          0,
+          Math.min(1, Math.round((dragRef.current.startVal + dy / 120) * 100) / 100),
+        );
+        onChange(next);
+      }}
+      onPointerUp={(e) => {
+        if (dragRef.current) {
+          dragRef.current = null;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }
+      }}
+      onPointerCancel={() => {
+        dragRef.current = null;
+      }}
+      onDoubleClick={(e) => {
+        e.preventDefault();
+        onDoubleClick();
+      }}
+    >
+      <div className="hw-wt-knob-cap">
+        <div
+          className="hw-wt-knob-dial"
+          style={{ transform: `rotate(${rotationDeg}deg)` }}
+        >
+          <span
+            className={`hw-wt-knob-marker${muted ? " hw-wt-knob-marker--muted" : ""}`}
+          />
+        </div>
+      </div>
+      <div className="hw-wt-knob-base" />
+    </button>
+  );
+}
+
 export function WalkieTalkieShell({
   wsStatus,
+  clockRttMs,
   isPlaying,
   isAdmin,
   hasActiveRoom,
   nudgeCooldownSec,
   nudgeBusy,
+  volume,
+  muted,
+  sfxVolume,
+  presence,
   onSendNudge,
   onOpenSettings,
+  onVolumeChange,
+  onToggleMute,
+  onSfxVolumeChange,
+  onTogglePresence,
+  onKnobOsd,
   children,
 }: WalkieTalkieShellProps) {
+  const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
+  if (sfxVolume > 0.01) {
+    lastNonZeroSfxRef.current = sfxVolume;
+  }
+
   const antennaLedState = isPlaying
     ? "amber"
     : wsStatus === "connected"
@@ -62,22 +172,32 @@ export function WalkieTalkieShell({
         ? "amber"
         : "off";
 
+  const connectionTelemetry =
+    wsStatus === "connected"
+      ? `Połączono · ${clockRttMs}ms · v0.1.0`
+      : wsStatus === "connecting"
+        ? "Łączenie... · v0.1.0"
+        : "Rozłączono · v0.1.0";
+
+  const volumePct = muted ? 0 : Math.round(volume * 100);
+  const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
+
+  const presenceLed: "green" | "amber" | "red" =
+    wsStatus === "disconnected"
+      ? "red"
+      : presence === "online"
+        ? "green"
+        : "amber";
 
   return (
     <div className="hw-wt-shell">
-      {/* Top 180px transparent zone: tall slim whip antenna + knurled rotary knob */}
+      {/* Top 180px transparent zone: slim whip antenna + two working rotary knobs (VOL & SFX) */}
       <div className="hw-wt-top-zone">
         <div
           className="hw-wt-antenna"
           data-tauri-drag-region
-          title={
-            isPlaying
-              ? "Odtwarzanie w toku"
-              : wsStatus === "connected"
-                ? "Połączono"
-                : "Brak połączenia"
-          }
+          title={connectionTelemetry}
         >
           <div className="hw-wt-antenna-tip" data-tauri-drag-region>
             <LedPip
@@ -91,16 +211,48 @@ export function WalkieTalkieShell({
           <div className="hw-wt-antenna-collar" data-tauri-drag-region />
         </div>
 
-        <div className="hw-wt-knob" data-tauri-drag-region aria-hidden="true">
-          <div className="hw-wt-knob-cap" data-tauri-drag-region>
-            <span className="hw-wt-knob-marker" />
-          </div>
-          <div className="hw-wt-knob-base" data-tauri-drag-region />
+        <div className="hw-wt-knobs-group">
+          <RotaryKnob
+            label="Głośność"
+            value={volume}
+            muted={muted}
+            tooltip={`Głośność: ${volumePct}% (kółko / przeciągnij / 2× klik wycisz)`}
+            onChange={(next) => {
+              onVolumeChange(next);
+              onKnobOsd?.(`Głośność: ${Math.round(next * 100)}%`);
+            }}
+            onDoubleClick={() => {
+              onToggleMute();
+              const nextMuted = !muted;
+              onKnobOsd?.(
+                nextMuted
+                  ? "Głośność: Wyciszono"
+                  : `Głośność: ${Math.round(volume * 100)}%`,
+              );
+            }}
+          />
+
+          <RotaryKnob
+            label="Efekty SFX"
+            value={sfxVolume}
+            muted={sfxVolume <= 0.005}
+            tooltip={`SFX: ${sfxPct}% (kółko / przeciągnij / 2× klik wycisz)`}
+            onChange={(next) => {
+              onSfxVolumeChange(next);
+              onKnobOsd?.(`SFX: ${Math.round(next * 100)}%`);
+            }}
+            onDoubleClick={() => {
+              const next = sfxVolume > 0.01 ? 0 : lastNonZeroSfxRef.current;
+              onSfxVolumeChange(next);
+              onKnobOsd?.(`SFX: ${Math.round(next * 100)}%`);
+            }}
+          />
         </div>
       </div>
 
-      {/* Unified molded DMR transceiver body + 26px left rail with protruding side PTT */}
+      {/* Unified sculpted polymer DMR body + 26px left PTT rail + 26px right presence switch rail */}
       <div className="hw-wt-body-wrap">
+        {/* Left Outer Rail: Protruding Yellow Ribbed Rubber PTT (Szturchnij) */}
         <div className="hw-wt-left-rail">
           <button
             type="button"
@@ -137,11 +289,53 @@ export function WalkieTalkieShell({
         </div>
 
         <div className="hw-wt-chassis">
-          {/* Slim Top Title Bar (30px, Window Drag Region) */}
+          {/* Micro-Silkscreen Shoulder Markings Directly Beneath VOL / SFX Knobs */}
+          <div
+            data-tauri-drag-region
+            style={{
+              height: 11,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              paddingRight: 10,
+              gap: 14,
+              flexShrink: 0,
+              cursor: "grab",
+            }}
+          >
+            <span
+              data-tauri-drag-region
+              className="hw-silkscreen"
+              style={{
+                width: 44,
+                textAlign: "center",
+                fontSize: 8,
+                letterSpacing: "0.14em",
+                color: muted ? "#d43f35" : "#8b939c",
+              }}
+            >
+              VOL
+            </span>
+            <span
+              data-tauri-drag-region
+              className="hw-silkscreen"
+              style={{
+                width: 44,
+                textAlign: "center",
+                fontSize: 8,
+                letterSpacing: "0.14em",
+                color: sfxVolume <= 0.005 ? "#d43f35" : "#8b939c",
+              }}
+            >
+              SFX
+            </span>
+          </div>
+
+          {/* Slim Top Title Bar (28px, Window Drag Region) */}
           <header
             data-tauri-drag-region
             style={{
-              height: 30,
+              height: 28,
               padding: "0 2px",
               display: "flex",
               alignItems: "center",
@@ -240,7 +434,31 @@ export function WalkieTalkieShell({
           </div>
         </div>
 
-        <div className="hw-wt-bumper hw-wt-bumper--right" aria-hidden="true" />
+        {/* Right Outer Rail: Protruding 2-Position Side Availability Slide Switch */}
+        <div className="hw-wt-right-rail">
+          <button
+            type="button"
+            className="hw-wt-side-switch"
+            onClick={onTogglePresence}
+            aria-label={presence === "online" ? "Dostępny" : "Zaraz wracam"}
+            title={`${
+              presence === "online" ? "Dostępny" : "Zaraz wracam"
+            } · ${connectionTelemetry}`}
+          >
+            <LedPip state={presenceLed} />
+            <div className="hw-wt-side-switch-track" aria-hidden="true">
+              <div
+                className={`hw-wt-side-switch-thumb ${
+                  presence === "online"
+                    ? "hw-wt-side-switch-thumb--up"
+                    : "hw-wt-side-switch-thumb--down"
+                }`}
+              />
+            </div>
+          </button>
+
+          <div className="hw-wt-bumper hw-wt-bumper--right" aria-hidden="true" />
+        </div>
       </div>
     </div>
   );
