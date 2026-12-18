@@ -519,6 +519,14 @@ body:not(.overlay-mode) #root {
   background: transparent;
   overflow: hidden;
   user-select: none;
+  font-family: var(--hw-font-mono);
+}
+
+.hw-wt-shell input,
+.hw-wt-shell button,
+.hw-wt-shell textarea,
+.hw-wt-shell select {
+  font-family: var(--hw-font-mono);
 }
 
 .hw-wt-top-zone {
@@ -657,7 +665,7 @@ body:not(.overlay-mode) #root {
 .hw-wt-rotary-knob {
   position: relative;
   width: 44px;
-  height: 44px;
+  height: 46px;
   padding: 0;
   border: none;
   background: transparent;
@@ -665,7 +673,7 @@ body:not(.overlay-mode) #root {
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  cursor: ns-resize;
+  cursor: ew-resize;
   touch-action: none;
   filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.58));
 }
@@ -676,59 +684,85 @@ body:not(.overlay-mode) #root {
   border-radius: 4px;
 }
 
-.hw-wt-rotary-knob:hover .hw-wt-knob-cap {
+.hw-wt-rotary-knob:hover .hw-wt-knob-barrel {
   filter: brightness(1.09);
 }
 
-.hw-wt-knob-cap {
+.hw-wt-knob-barrel {
   position: relative;
   width: 34px;
-  height: 31px;
+  height: 34px;
   border-radius: 5px 5px 1px 1px;
   border: 1px solid #090b0d;
   border-bottom: none;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: linear-gradient(
+    90deg,
+    #14181c 0%,
+    #4b5561 28%,
+    #5c6775 38%,
+    #2f353e 68%,
+    #111418 100%
+  );
+  box-shadow:
+    inset 0 2px 1px rgba(255, 255, 255, 0.28),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.hw-wt-knob-knurl {
+  flex: 1;
+  width: 100%;
   background:
+    linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.52) 0%,
+      rgba(255, 255, 255, 0.14) 30%,
+      rgba(255, 255, 255, 0.04) 55%,
+      rgba(0, 0, 0, 0.58) 100%
+    ),
     repeating-linear-gradient(
       90deg,
-      rgba(0, 0, 0, 0.44) 0px,
-      rgba(0, 0, 0, 0.44) 2px,
-      rgba(255, 255, 255, 0.13) 2px,
-      rgba(255, 255, 255, 0.13) 4px
-    ),
-    linear-gradient(90deg, #1a1e23 0%, #525c68 30%, #323841 68%, #15181c 100%);
-  box-shadow: inset 0 2px 1px rgba(255, 255, 255, 0.25);
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+      rgba(0, 0, 0, 0.54) 0px,
+      rgba(0, 0, 0, 0.54) 1.5px,
+      rgba(255, 255, 255, 0.16) 1.5px,
+      rgba(255, 255, 255, 0.16) 3.5px
+    );
+  border-bottom: 1px solid rgba(0, 0, 0, 0.72);
 }
 
-.hw-wt-knob-dial {
+.hw-wt-knob-track {
   position: relative;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 38% 32%, #3a414b 0%, #1c2026 70%, #111418 100%);
-  border: 1px solid #090b0d;
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.16);
-  transition: transform 40ms linear;
+  height: 11px;
+  width: 100%;
+  flex-shrink: 0;
+  background: linear-gradient(
+    90deg,
+    #101317 0%,
+    #363e48 32%,
+    #22272e 68%,
+    #0e1114 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-.hw-wt-knob-marker {
+.hw-wt-knob-indicator {
   position: absolute;
-  top: 2px;
-  left: 50%;
+  top: 1px;
+  bottom: 1px;
+  width: 3px;
   transform: translateX(-50%);
-  width: 2.5px;
-  height: 8px;
   border-radius: 1px;
-  background-color: var(--hw-amber);
-  box-shadow: 0 0 4px rgba(245, 166, 35, 0.7);
+  background-color: #f5a623;
+  box-shadow: 0 0 5px rgba(245, 166, 35, 0.85);
+  transition: left 35ms linear, background-color 90ms ease, box-shadow 90ms ease;
 }
 
-.hw-wt-knob-marker--muted {
-  background-color: var(--hw-red);
-  box-shadow: 0 0 4px rgba(212, 63, 53, 0.7);
+.hw-wt-knob-indicator--off {
+  background-color: #e55248;
+  box-shadow: 0 0 5px rgba(229, 82, 72, 0.88);
 }
 
 .hw-wt-knob-base {
@@ -736,8 +770,10 @@ body:not(.overlay-mode) #root {
   height: 10px;
   border-radius: 3px 3px 0 0;
   border: 1px solid #07090b;
-  background: linear-gradient(90deg, #13161a 0%, #3d4550 32%, #262b32 70%, #101316 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(0, 0, 0, 0.35) 100%),
+    linear-gradient(90deg, #13161a 0%, #444d59 30%, #262b32 70%, #101316 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   box-sizing: border-box;
 }
 
@@ -834,74 +870,164 @@ body:not(.overlay-mode) #root {
   line-height: 1;
 }
 
-/* Protruding Right-Side 2-Position Availability Slide Switch */
-.hw-wt-side-switch {
+/* True Side-Profile Mute/DND Slide Switch (mounted in right chassis wall) */
+.hw-wt-dnd {
   position: relative;
   margin-top: 66px;
   margin-left: -2px;
   width: 24px;
-  height: 76px;
-  padding: 4px 3px;
-  border-radius: 0 8px 8px 0;
-  border: 1px solid #090b0d;
-  border-left: none;
-  background: linear-gradient(90deg, #0d1013 0%, #1c2127 45%, #121519 100%);
+  height: 52px;
+  padding: 3px 10px 3px 0;
+  border: none;
+  background: transparent;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   cursor: pointer;
   z-index: 2;
   box-sizing: border-box;
-  box-shadow:
-    inset -1px 1px 1px rgba(255, 255, 255, 0.14),
-    inset 2px 0 3px rgba(0, 0, 0, 0.78),
-    3px 2px 6px rgba(0, 0, 0, 0.55);
 }
 
-.hw-wt-side-switch:hover {
-  filter: brightness(1.08);
+.hw-wt-dnd:focus-visible {
+  outline: 1px solid var(--hw-amber);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
-.hw-wt-side-switch-track {
+.hw-wt-dnd:hover .hw-wt-dnd-cap {
+  filter: brightness(1.12);
+}
+
+/* Flush 3px mounting lip hugging the chassis right edge */
+.hw-wt-dnd-collar {
   position: relative;
-  width: 14px;
-  height: 52px;
-  border-radius: 4px;
-  background: #080a0c;
-  border: 1px solid #050607;
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.92);
+  width: 4px;
+  height: 46px;
+  border-radius: 0 2px 2px 0;
+  background: linear-gradient(90deg, #0b0d10 0%, #1d2228 65%, #111418 100%);
+  border: 1px solid #06080a;
+  border-left: none;
+  box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.12),
+          1px 1px 3px rgba(0, 0, 0, 0.55);
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+/* Matte-red profile indicator strip exposed above the lug when slid DOWN (DND ON) */
+.hw-wt-dnd-armed {
+  position: absolute;
+  top: 1px;
+  left: 0;
+  width: 4.5px;
+  height: 21px;
+  border-radius: 0 2px 1px 0;
+  background: linear-gradient(90deg, #9a221a 0%, #d94338 55%, #b82c22 100%);
+  border: 1px solid #4d100c;
+  border-left: none;
+  box-shadow:
+          inset 0 1px 0 rgba(255, 190, 180, 0.35),
+          1px 1px 3px rgba(0, 0, 0, 0.5);
+  box-sizing: border-box;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.hw-wt-dnd--active .hw-wt-dnd-armed {
+  opacity: 1;
+}
+
+/* Protruding side-profile slider lug (moves vertically along chassis edge) */
+.hw-wt-dnd-lug {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 11px;
+  height: 22px;
   display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 2px;
+  align-items: center;
+  transform: translateY(0);
+  transition: transform 110ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.hw-wt-dnd--active .hw-wt-dnd-lug {
+  transform: translateY(22px);
+}
+
+/* Narrow recessed neck entering the side wall */
+.hw-wt-dnd-stem {
+  width: 3px;
+  height: 14px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, #1b2026 0%, #090b0e 50%, #14181d 100%);
+  border-top: 1px solid #050607;
+  border-bottom: 1px solid #050607;
   box-sizing: border-box;
 }
 
-.hw-wt-side-switch-thumb {
-  width: 10px;
-  height: 24px;
-  border-radius: 3px;
-  border: 1px solid #0a0c0e;
-  background:
-    repeating-linear-gradient(
-      180deg,
-      rgba(0, 0, 0, 0.35) 0px,
-      rgba(0, 0, 0, 0.35) 2px,
-      rgba(255, 255, 255, 0.16) 2px,
-      rgba(255, 255, 255, 0.16) 4px
-    ),
-    linear-gradient(90deg, #4b5460 0%, #323842 100%);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
-  transition: transform 110ms ease;
+/* Sculpted outer thumb cap seen strictly in side profile */
+.hw-wt-dnd-cap {
+  position: relative;
+  width: 8px;
+  height: 22px;
+  margin-left: -1px;
+  flex-shrink: 0;
+  border-radius: 2px 3px 3px 2px;
+  border: 1px solid #06080a;
+  background: linear-gradient(
+          180deg,
+          #4c5561 0%,
+          #313841 24%,
+          #252a32 68%,
+          #14181d 100%
+  );
+  box-shadow:
+          inset 1px 1px 0 rgba(255, 255, 255, 0.24),
+          inset 0 -1px 1px rgba(0, 0, 0, 0.78),
+          2px 2px 4px rgba(0, 0, 0, 0.65);
+  box-sizing: border-box;
+  transition: filter 80ms ease;
 }
 
-.hw-wt-side-switch-thumb--up {
-  transform: translateY(0px);
+/* Micro grip notches ONLY along the rightmost thumb-facing edge */
+.hw-wt-dnd-cap::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  right: 0;
+  width: 2px;
+  background: repeating-linear-gradient(
+          180deg,
+          rgba(0, 0, 0, 0.78) 0px,
+          rgba(0, 0, 0, 0.78) 1.5px,
+          rgba(255, 255, 255, 0.2) 1.5px,
+          rgba(255, 255, 255, 0.2) 3.5px
+  );
+  border-radius: 0 2px 2px 0;
 }
 
-.hw-wt-side-switch-thumb--down {
-  transform: translateY(22px);
+/* Subtle DND silkscreen etched onto the right front edge of the chassis */
+.hw-wt-chassis > .hw-wt-dnd-silkscreen {
+  position: absolute;
+  right: 1px;
+  top: 79px;
+  z-index: 2;
+  writing-mode: vertical-rl;
+  font-family: var(--hw-font-mono);
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  color: #6b737d;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  user-select: none;
+  transition: color 110ms ease;
+}
+
+.hw-wt-chassis > .hw-wt-dnd-silkscreen--active {
+  color: #e55248;
 }
 
 /* Contoured Ribbed Rubberized Side Bumpers */
@@ -1020,25 +1146,55 @@ body:not(.overlay-mode) #root {
   flex-shrink: 0;
 }
 
+/* Centered Mode Switch Row with External Chassis LEDs */
+.hw-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.hw-mode-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hw-silkscreen-dim);
+  user-select: none;
+}
+
+.hw-mode-indicator--active {
+  color: #ffd27d;
+}
+
+.hw-deck-well--mode {
+  width: fit-content;
+}
+
 /* Single VFO/MR-Style Hardware Mode Toggle Key (MED / MSG) */
 .hw-vfo-key {
-  width: 100%;
-  height: 36px;
-  min-height: 36px;
-  padding: 0 18px;
+  width: 180px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 14px;
   border-radius: 5px;
   border: 1px solid #090b0d;
   background: linear-gradient(180deg, #343b44 0%, #242930 55%, #1a1e24 100%);
   color: #cdd5de;
-  font-family: var(--hw-font-sans);
+  font-family: var(--hw-font-mono);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 10px;
   cursor: pointer;
   user-select: none;
   box-shadow:
@@ -1130,6 +1286,449 @@ body:not(.overlay-mode) #root {
   background: rgba(245, 166, 35, 0.35);
   border-radius: 2px;
 }
+
+/* ==========================================================================
+   Hardware Modals (strictly clipped inside .hw-wt-chassis)
+   ========================================================================== */
+
+.hw-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  border-radius: inherit;
+  background: rgba(7, 9, 11, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.hw-modal-card {
+  width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background-color: var(--hw-chassis-matte);
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-panel);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 14px 32px rgba(0, 0, 0, 0.84);
+  color: #d6dce2;
+  font-family: var(--hw-font-mono);
+}
+
+.hw-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hw-seam-dark);
+  box-shadow: 0 1px 0 var(--hw-seam-bevel);
+  flex-shrink: 0;
+}
+
+.hw-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hw-modal-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.hw-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--hw-seam-dark);
+  box-shadow: inset 0 1px 0 var(--hw-seam-bevel);
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Hardware Form Controls, Badges, Alerts & Progress
+   ========================================================================== */
+
+.hw-field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--hw-font-mono);
+  font-size: 11px;
+  color: #b8c0c8;
+}
+
+.hw-field-hint {
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  color: #8b939c;
+}
+
+.hw-input,
+.hw-select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  background-color: var(--hw-recessed-well);
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-well);
+  box-shadow: var(--hw-shadow-recessed);
+  color: #eef2f6;
+  font-family: var(--hw-font-mono);
+  font-size: 12px;
+  line-height: 1.35;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.hw-input::placeholder {
+  color: #636b74;
+}
+
+.hw-input:focus,
+.hw-select:focus {
+  border-color: rgba(245, 166, 35, 0.72);
+  box-shadow:
+    var(--hw-shadow-recessed),
+    0 0 0 1px rgba(245, 166, 35, 0.28);
+}
+
+.hw-input:disabled,
+.hw-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.hw-range {
+  width: 100%;
+  height: 6px;
+  margin: 4px 0;
+  accent-color: #f5a623;
+  cursor: pointer;
+}
+
+.hw-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--hw-font-mono);
+  font-size: 11px;
+  color: #c8d0d8;
+  cursor: pointer;
+  user-select: none;
+}
+
+.hw-check-row input {
+  accent-color: #f5a623;
+  margin: 0;
+}
+
+.hw-error-box,
+.hw-success-box,
+.hw-info-box {
+  padding: 7px 9px;
+  border-radius: 4px;
+  font-family: var(--hw-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.hw-error-box {
+  background: rgba(58, 16, 16, 0.88);
+  border: 1px solid rgba(212, 63, 53, 0.78);
+  color: #ff9c95;
+}
+
+.hw-success-box {
+  background: rgba(14, 42, 24, 0.88);
+  border: 1px solid rgba(68, 198, 108, 0.62);
+  color: #8ef2ad;
+}
+
+.hw-info-box {
+  background: rgba(18, 22, 16, 0.92);
+  border: 1px solid rgba(245, 166, 35, 0.52);
+  color: #ffd27d;
+}
+
+.hw-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background-color: #0d110e;
+  border: 1px solid rgba(245, 166, 35, 0.42);
+  color: #f5a623;
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.hw-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 3px;
+  background-color: #0b0e0c;
+  border: 1px solid var(--hw-seam-dark);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+}
+
+.hw-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #c98216 0%, #f5a623 100%);
+  transition: width 160ms ease;
+}
+
+.hw-progress-fill--ok {
+  background: linear-gradient(90deg, #2b8a4b 0%, #44c66c 100%);
+}
+
+.hw-progress-fill--warn {
+  background: linear-gradient(90deg, #c98216 0%, #f5a623 100%);
+}
+
+.hw-progress-fill--danger {
+  background: linear-gradient(90deg, #9d241d 0%, #d43f35 100%);
+}
+
+.hw-progress-fill--indeterminate {
+  width: 40%;
+  animation: hw-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes hw-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+/* ==========================================================================
+   Hardware Admin / Diagnostics Panel (compact chassis width)
+   ========================================================================== */
+
+.hw-admin-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  font-family: var(--hw-font-mono);
+}
+
+.hw-admin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  min-width: 0;
+  background-color: #16191d;
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: var(--hw-radius-well);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.hw-admin-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hw-admin-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.hw-admin-stat-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  min-width: 0;
+  background-color: #0d110e;
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: 4px;
+  box-shadow: var(--hw-shadow-recessed);
+}
+
+.hw-admin-stat-val {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f5a623;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hw-admin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-admin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  min-width: 0;
+  background-color: #0d110e;
+  border: 1px solid var(--hw-seam-dark);
+  border-radius: 4px;
+}
+
+/* ==========================================================================
+   Hardware Auth Transceiver Chassis (frameless transparent Tauri window)
+   ========================================================================== */
+
+.hw-auth-viewport {
+  height: 100vh;
+  width: 100vw;
+  margin: 0;
+  padding: 14px;
+  box-sizing: border-box;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.hw-auth-chassis {
+  width: 100%;
+  max-width: 416px;
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background-color: var(--hw-chassis-matte);
+  border: 1px solid #090b0e;
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.7),
+    0 18px 40px rgba(0, 0, 0, 0.78);
+  color: #d6dce2;
+  font-family: var(--hw-font-mono);
+}
+
+.hw-auth-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.hw-auth-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hw-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* ==========================================================================
+   Hardware Presence Toast (amber-LCD card)
+   ========================================================================== */
+
+.hw-toast-stack {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 280px;
+  pointer-events: none;
+}
+
+.hw-presence-toast {
+  pointer-events: auto;
+  padding: 4px;
+  background-color: #14171b;
+  border: 1px solid rgba(245, 166, 35, 0.55);
+  border-radius: 6px;
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.hw-presence-toast-cavity {
+  background-color: #0d110e;
+  border: 1px solid rgba(245, 166, 35, 0.35);
+  border-radius: 4px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--hw-font-mono);
+}
+
+.hw-presence-toast-close {
+  background: transparent;
+  border: 1px solid rgba(245, 166, 35, 0.3);
+  border-radius: 3px;
+  color: #f5a623;
+  font-family: var(--hw-font-mono);
+  font-size: 12px;
+  line-height: 1;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.hw-presence-toast-close:hover {
+  background-color: rgba(245, 166, 35, 0.14);
+}
+
 
 
 

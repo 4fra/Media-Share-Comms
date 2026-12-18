@@ -1,6 +1,7 @@
-import { useRef } from "react";
+import { useRef,  } from "react";
 import type { ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
+import { retroSounds } from "../../services/retroSounds";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { LedPip } from "./LedPip";
 import { TactileKey } from "./TactileKey";
@@ -24,6 +25,7 @@ export interface WalkieTalkieShellProps {
   onSfxVolumeChange: (sfxVolume: number) => void;
   onTogglePresence: () => void;
   onKnobOsd?: (text: string) => void;
+  modalOverlay?: ReactNode;
   children: ReactNode;
 }
 
@@ -72,9 +74,12 @@ function RotaryKnob({
   onChange,
   onDoubleClick,
 }: RotaryKnobProps) {
-  const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
+  const dragRef = useRef<{ startX: number; startVal: number; lastVal: number } | null>(
+    null,
+  );
   const effectiveValue = muted ? 0 : Math.max(0, Math.min(1, value));
-  const rotationDeg = -135 + effectiveValue * 270;
+  const isOff = muted || effectiveValue <= 0.001;
+  const indicatorLeftPct = 10 + effectiveValue * 80;
 
   return (
     <button
@@ -85,7 +90,16 @@ function RotaryKnob({
       onWheel={(e) => {
         e.preventDefault();
         const delta = e.deltaY < 0 ? 0.05 : -0.05;
-        const next = Math.max(0, Math.min(1, Math.round((effectiveValue + delta) * 20) / 20));
+        const next = Math.max(
+          0,
+          Math.min(1, Math.round((effectiveValue + delta) * 20) / 20),
+        );
+        if (next === effectiveValue) {
+          return;
+        }
+        if ((effectiveValue <= 0.001) !== (next <= 0.001)) {
+          retroSounds.playDetentClick();
+        }
         onChange(next);
       }}
       onPointerDown={(e) => {
@@ -94,17 +108,30 @@ function RotaryKnob({
         }
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        dragRef.current = { startY: e.clientY, startVal: effectiveValue };
+        dragRef.current = {
+          startX: e.clientX,
+          startVal: effectiveValue,
+          lastVal: effectiveValue,
+        };
       }}
       onPointerMove={(e) => {
         if (!dragRef.current) {
           return;
         }
-        const dy = dragRef.current.startY - e.clientY;
+        const dx = e.clientX - dragRef.current.startX;
         const next = Math.max(
           0,
-          Math.min(1, Math.round((dragRef.current.startVal + dy / 120) * 100) / 100),
+          Math.min(1, Math.round((dragRef.current.startVal + dx / 100) * 100) / 100),
         );
+        if (next === dragRef.current.lastVal) {
+          return;
+        }
+        const wasOff = dragRef.current.lastVal <= 0.001;
+        const willBeOff = next <= 0.001;
+        dragRef.current.lastVal = next;
+        if (wasOff !== willBeOff) {
+          retroSounds.playDetentClick();
+        }
         onChange(next);
       }}
       onPointerUp={(e) => {
@@ -120,16 +147,18 @@ function RotaryKnob({
       }}
       onDoubleClick={(e) => {
         e.preventDefault();
+        retroSounds.playDetentClick();
         onDoubleClick();
       }}
     >
-      <div className="hw-wt-knob-cap">
-        <div
-          className="hw-wt-knob-dial"
-          style={{ transform: `rotate(${rotationDeg}deg)` }}
-        >
+      <div className="hw-wt-knob-barrel">
+        <div className="hw-wt-knob-knurl" aria-hidden="true" />
+        <div className="hw-wt-knob-track" aria-hidden="true">
           <span
-            className={`hw-wt-knob-marker${muted ? " hw-wt-knob-marker--muted" : ""}`}
+            className={`hw-wt-knob-indicator${
+              isOff ? " hw-wt-knob-indicator--off" : ""
+            }`}
+            style={{ left: `${indicatorLeftPct}%` }}
           />
         </div>
       </div>
@@ -157,6 +186,7 @@ export function WalkieTalkieShell({
   onSfxVolumeChange,
   onTogglePresence,
   onKnobOsd,
+  modalOverlay,
   children,
 }: WalkieTalkieShellProps) {
   const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
@@ -182,13 +212,6 @@ export function WalkieTalkieShell({
   const volumePct = muted ? 0 : Math.round(volume * 100);
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
-
-  const presenceLed: "green" | "amber" | "red" =
-    wsStatus === "disconnected"
-      ? "red"
-      : presence === "online"
-        ? "green"
-        : "amber";
 
   return (
     <div className="hw-wt-shell">
@@ -432,29 +455,40 @@ export function WalkieTalkieShell({
           >
             {children}
           </div>
+
+          <span
+            className={`hw-wt-dnd-silkscreen${
+              presence === "afk" ? " hw-wt-dnd-silkscreen--active" : ""
+            }`}
+            aria-hidden="true"
+          >
+            DND
+          </span>
+
+          {modalOverlay}
         </div>
 
-        {/* Right Outer Rail: Protruding 2-Position Side Availability Slide Switch */}
+        {/* Right Outer Rail: True Side-Profile Mute/DND Slide Switch */}
         <div className="hw-wt-right-rail">
           <button
             type="button"
-            className="hw-wt-side-switch"
+            className={`hw-wt-dnd${
+              presence === "afk" ? " hw-wt-dnd--active" : ""
+            }`}
             onClick={onTogglePresence}
-            aria-label={presence === "online" ? "Dostępny" : "Zaraz wracam"}
+            aria-label={presence === "online" ? "Dostępny" : "Nie przeszkadzać (DND)"}
+            aria-pressed={presence === "afk"}
             title={`${
-              presence === "online" ? "Dostępny" : "Zaraz wracam"
+              presence === "online" ? "Dostępny (DND wył.)" : "Nie przeszkadzać (DND wł.)"
             } · ${connectionTelemetry}`}
           >
-            <LedPip state={presenceLed} />
-            <div className="hw-wt-side-switch-track" aria-hidden="true">
-              <div
-                className={`hw-wt-side-switch-thumb ${
-                  presence === "online"
-                    ? "hw-wt-side-switch-thumb--up"
-                    : "hw-wt-side-switch-thumb--down"
-                }`}
-              />
-            </div>
+            <span className="hw-wt-dnd-collar" aria-hidden="true">
+              <span className="hw-wt-dnd-armed" />
+              <span className="hw-wt-dnd-lug">
+                <span className="hw-wt-dnd-stem" />
+                <span className="hw-wt-dnd-cap" />
+              </span>
+            </span>
           </button>
 
           <div className="hw-wt-bumper hw-wt-bumper--right" aria-hidden="true" />

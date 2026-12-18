@@ -199,6 +199,7 @@ export function MediaDeck({
   onSendChatMessage,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
+  const [chatDraft, setChatDraft] = useState("");
   const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewCurrentSec, setPreviewCurrentSec] = useState(0);
@@ -428,6 +429,17 @@ export function MediaDeck({
     stageLinkUrl(trimmed);
   };
 
+  const handleChatBarSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = chatDraft.trim();
+    if (!trimmed || !activeRoom || wsStatus !== "connected") {
+      return;
+    }
+    if (onSendChatMessage(trimmed)) {
+      setChatDraft("");
+    }
+  };
+
   const updateTrimStart = (nextStartRaw: number) => {
     setStagedClip((prev) => {
       if (!prev || (prev.kind === "file" && prev.mediaKind === "image")) {
@@ -492,52 +504,51 @@ export function MediaDeck({
     if (!stagedClip || !activeRoom || mediaSubmitting) {
       return;
     }
-    const cleanTitle = stagedClip.title.trim() || undefined;
-    let ok = false;
+    const clip = stagedClip;
+    const cleanTitle = clip.title.trim() || undefined;
 
-    if (stagedClip.kind === "file") {
-      if (stagedClip.mediaKind === "image") {
-        ok = await onSelectFile({
-          file: stagedClip.file,
+    previewReqSeqRef.current += 1;
+    setStagedClip(null);
+    setLinkInput("");
+    setPreviewPlaying(false);
+    setPreviewCurrentSec(0);
+
+    if (clip.kind === "file") {
+      if (clip.mediaKind === "image") {
+        await onSelectFile({
+          file: clip.file,
           title: cleanTitle,
-          displaySec: clampImageDisplaySec(stagedClip.displaySec),
+          displaySec: clampImageDisplaySec(clip.displaySec),
         });
       } else {
-        const startSec = roundTenth(Math.max(0, stagedClip.startSec));
+        const startSec = roundTenth(Math.max(0, clip.startSec));
         const endSec = roundTenth(
           Math.max(
             startSec + MIN_VIDEO_DURATION_SEC,
-            Math.min(startSec + roomMaxClipSec, stagedClip.endSec),
+            Math.min(startSec + roomMaxClipSec, clip.endSec),
           ),
         );
-        ok = await onSelectFile({
-          file: stagedClip.file,
+        await onSelectFile({
+          file: clip.file,
           title: cleanTitle,
           startSec,
           endSec,
         });
       }
     } else {
-      const startSec = roundTenth(Math.max(0, stagedClip.startSec));
+      const startSec = roundTenth(Math.max(0, clip.startSec));
       const endSec = roundTenth(
         Math.max(
           startSec + MIN_VIDEO_DURATION_SEC,
-          Math.min(startSec + roomMaxClipSec, stagedClip.endSec),
+          Math.min(startSec + roomMaxClipSec, clip.endSec),
         ),
       );
-      ok = await onSubmitLink({
-        url: stagedClip.url,
+      await onSubmitLink({
+        url: clip.url,
         title: cleanTitle,
         startSec,
         endSec,
       });
-    }
-
-    if (ok) {
-      setStagedClip(null);
-      setLinkInput("");
-      setPreviewPlaying(false);
-      setPreviewCurrentSec(0);
     }
   };
 
@@ -1021,12 +1032,7 @@ export function MediaDeck({
             </div>
           ) : activeTab === "chat" ? (
             /* MSG View */
-            <CommsTerminal
-              activeRoom={activeRoom}
-              messages={chatMessages}
-              wsStatus={wsStatus}
-              onSendMessage={onSendChatMessage}
-            />
+            <CommsTerminal messages={chatMessages} />
           ) : (
             /* Unified MED View (Active Playback / Queue + History in one scrollable LCD) */
             <div
@@ -1309,7 +1315,6 @@ export function MediaDeck({
               className={`hw-lcd-toast${
                 floatingOverlay.kind === "error" ? " hw-lcd-toast--error" : ""
               }`}
-              style={!stagedClip && activeTab === "chat" ? { bottom: 44 } : undefined}
             >
               <span
                 style={{
@@ -1345,127 +1350,173 @@ export function MediaDeck({
         </div>
       </LcdBay>
 
-      {/* Row 1 — Media Uplink Strip (36px, right below LCD bezel) */}
-      <form
-        onSubmit={handleUplinkBarSubmit}
-        style={{
-          height: 36,
-          display: "flex",
-          alignItems: "center",
-          gap: 5,
-          flexShrink: 0,
+      {/* Hidden File Picker (always mounted for media staging) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,image/*,audio/*"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            stageLocalFile(file);
+            e.target.value = "";
+          }
         }}
-      >
-        <input
-          ref={linkInputRef}
-          type="text"
-          value={linkInput}
-          onChange={(e) => setLinkInput(e.target.value)}
-          placeholder="Wklej link lub Ctrl+V..."
-          disabled={!activeRoom || mediaSubmitting}
-          className="hw-recessed"
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: 32,
-            padding: "0 9px",
-            color: "#e2e6ea",
-            fontFamily: "var(--hw-font-sans)",
-            fontSize: 11,
-            outline: "none",
-          }}
-        />
+      />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="video/*,image/*,audio/*"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) {
-              stageLocalFile(file);
-              e.target.value = "";
+      {/* Row 1 — Context-Aware Recessed Input Strip (36px, right below LCD bezel) */}
+      {activeTab === "media" ? (
+        <form
+          onSubmit={handleUplinkBarSubmit}
+          style={{
+            height: 36,
+            display: "flex",
+            alignItems: "center",
+            gap: 5,
+            flexShrink: 0,
+          }}
+        >
+          <input
+            ref={linkInputRef}
+            type="text"
+            value={linkInput}
+            onChange={(e) => setLinkInput(e.target.value)}
+            placeholder="Wklej link lub Ctrl+V..."
+            disabled={!activeRoom || mediaSubmitting}
+            className="hw-recessed"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 32,
+              padding: "0 9px",
+              color: "#e2e6ea",
+              fontFamily: "var(--hw-font-mono)",
+              fontSize: 11,
+              outline: "none",
+            }}
+          />
+
+          <TactileKey
+            type="button"
+            disabled={!activeRoom || mediaSubmitting}
+            onClick={() => fileInputRef.current?.click()}
+            style={{
+              minHeight: 32,
+              padding: "2px 10px",
+              fontSize: 9,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            Plik
+          </TactileKey>
+
+          <TactileKey
+            type="submit"
+            variant="primary"
+            disabled={!activeRoom || mediaSubmitting || linkInput.trim().length === 0}
+            style={{
+              minHeight: 32,
+              minWidth: 34,
+              padding: "2px 8px",
+              fontSize: 13,
+              lineHeight: 1,
+              flexShrink: 0,
+            }}
+            aria-label="Podgląd i edycja linku"
+            title="Podgląd i edycja linku"
+          >
+            →
+          </TactileKey>
+        </form>
+      ) : (
+        <form
+          onSubmit={handleChatBarSubmit}
+          style={{
+            height: 36,
+            display: "flex",
+            alignItems: "center",
+            gap: 5,
+            flexShrink: 0,
+          }}
+        >
+          <input
+            type="text"
+            value={chatDraft}
+            onChange={(e) => setChatDraft(e.target.value)}
+            placeholder="Napisz wiadomość..."
+            disabled={!activeRoom || wsStatus !== "connected"}
+            className="hw-recessed"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 32,
+              padding: "0 9px",
+              color: "#e2e6ea",
+              fontFamily: "var(--hw-font-mono)",
+              fontSize: 11,
+              outline: "none",
+            }}
+          />
+
+          <TactileKey
+            type="submit"
+            variant="primary"
+            disabled={
+              !activeRoom || wsStatus !== "connected" || chatDraft.trim().length === 0
             }
-          }}
-        />
+            style={{
+              minHeight: 32,
+              padding: "2px 11px",
+              fontSize: 9,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            Wyślij
+          </TactileKey>
+        </form>
+      )}
 
-        <TactileKey
-          type="button"
-          disabled={!activeRoom || mediaSubmitting}
-          onClick={() => fileInputRef.current?.click()}
-          style={{
-            minHeight: 32,
-            padding: "2px 10px",
-            fontSize: 9,
-            whiteSpace: "nowrap",
-            flexShrink: 0,
-          }}
-        >
-          Plik
-        </TactileKey>
-
-        <TactileKey
-          type="submit"
-          variant="primary"
-          disabled={!activeRoom || mediaSubmitting || linkInput.trim().length === 0}
-          style={{
-            minHeight: 32,
-            minWidth: 34,
-            padding: "2px 8px",
-            fontSize: 13,
-            lineHeight: 1,
-            flexShrink: 0,
-          }}
-          aria-label="Podgląd i edycja linku"
-          title="Podgląd i edycja linku"
-        >
-          →
-        </TactileKey>
-      </form>
-
-      {/* Row 2 — Single VFO/MR-Style Hardware Mode Toggle Key (MED / MSG) */}
-      <div className="hw-deck-well">
-        <button
-          type="button"
-          className={`hw-vfo-key${
-            hasUnreadChat && activeTab !== "chat" ? " hw-unread-tab" : ""
+      {/* Row 2 — Centered Narrow Hardware Mode Toggle Key with External Chassis LEDs */}
+      <div className="hw-mode-row">
+        <div
+          className={`hw-mode-indicator${
+            activeTab === "media" ? " hw-mode-indicator--active" : ""
           }`}
-          onClick={() => {
-            if (stagedClip) {
-              handleCancelStaged();
-            }
-            onChangeTab(activeTab === "media" ? "chat" : "media");
-          }}
-          aria-label="Przełącz widok Media / Czat"
-          title="Przełącz między Media (MED) i Czatem (MSG)"
         >
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              color: activeTab === "media" ? "#ffd27d" : "#7e8791",
+          <span>MED</span>
+          <LedPip state={activeTab === "media" ? "amber" : "off"} />
+        </div>
+
+        <div className="hw-deck-well hw-deck-well--mode">
+          <TactileKey
+            type="button"
+            className="hw-vfo-key"
+            onClick={() => {
+              if (stagedClip) {
+                handleCancelStaged();
+              }
+              onChangeTab(activeTab === "media" ? "chat" : "media");
             }}
+            aria-label="Przełącz widok Media / Czat"
+            title="Przełącz między Media (MED) i Czatem (MSG)"
           >
-            <LedPip state={activeTab === "media" ? "amber" : "off"} />
             <span>{queue.length > 0 ? `MED·${queue.length}` : "MED"}</span>
-          </span>
-
-          <span style={{ color: "#525a63", fontWeight: 400 }}>/</span>
-
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              color: activeTab === "chat" ? "#ffd27d" : "#7e8791",
-            }}
-          >
+            <span style={{ color: "#525a63", fontWeight: 400 }}>/</span>
             <span>MSG</span>
-            <LedPip state={activeTab === "chat" || hasUnreadChat ? "amber" : "off"} />
-          </span>
-        </button>
+          </TactileKey>
+        </div>
+
+        <div
+          className={`hw-mode-indicator${
+            activeTab === "chat" ? " hw-mode-indicator--active" : ""
+          }${hasUnreadChat && activeTab !== "chat" ? " hw-unread-tab" : ""}`}
+        >
+          <LedPip state={activeTab === "chat" || hasUnreadChat ? "amber" : "off"} />
+          <span>MSG</span>
+        </div>
       </div>
     </div>
   );

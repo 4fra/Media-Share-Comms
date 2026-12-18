@@ -15,7 +15,8 @@ import { ApiClientError, apiClient } from "../services/apiClient";
 import { nativeBridge } from "../services/nativeBridge";
 import type { UpdaterProgressEvent } from "../services/nativeBridge";
 import { retroSounds } from "../services/retroSounds";
-import { BellIcon, GearIcon, LockIcon, PajamaStarBadge } from "./RetroIcons";
+import { LedPip } from "./hardware/LedPip";
+import { TactileKey } from "./hardware/TactileKey";
 
 /* ==========================================================================
    1. Create Room Modal
@@ -76,25 +77,32 @@ export function CreateRoomModal({
   }
 
   return (
-    <div className="aero-modal-backdrop" role="dialog" aria-modal="true" aria-label="Nowy pokój">
-      <div className="aero-panel aero-modal">
-        <div className="aero-titlebar">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <PajamaStarBadge size={17} />
-            Utwórz nowy pokój
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Nowy pokój">
+      <div className="hw-modal-card hw-lcd-scroll">
+        <div className="hw-modal-header">
+          <span className="hw-modal-title">
+            <LedPip state="amber" />
+            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+              Utwórz nowy pokój
+            </span>
           </span>
-          <button type="button" className="aero-btn aero-btn-xs" onClick={onClose}>
-            ✕
-          </button>
+          <TactileKey
+            type="button"
+            onClick={onClose}
+            style={{ minHeight: 24, minWidth: 24, padding: "0 6px", fontSize: 11 }}
+            aria-label="Zamknij"
+          >
+            ×
+          </TactileKey>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="aero-modal-body">
-            <label className="aero-label">
+          <div className="hw-modal-body">
+            <label className="hw-field-label">
               Nazwa pokoju (2–48 znaków)
               <input
                 type="text"
-                className="aero-input"
+                className="hw-input"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="np. Piątkowe Memy"
@@ -104,38 +112,40 @@ export function CreateRoomModal({
               />
             </label>
 
-            <label className="aero-label">
-              Maksymalna długość klipu: <strong>{maxClipSec}s</strong>
+            <label className="hw-field-label">
+              <span>
+                Maksymalna długość klipu:{" "}
+                <strong style={{ color: "#f5a623" }}>{maxClipSec}s</strong>
+              </span>
               <input
                 type="range"
+                className="hw-range"
                 min={MIN_ROOM_CLIP_LIMIT_SEC}
                 max={MAX_VIDEO_DURATION_SEC}
                 step={1}
                 value={maxClipSec}
                 onChange={(e) => setMaxClipSec(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#1685d4" }}
               />
-              <span className="queue-sub">
+              <span className="hw-field-hint">
                 Zakres: {MIN_ROOM_CLIP_LIMIT_SEC}s – {MAX_VIDEO_DURATION_SEC}s
               </span>
             </label>
 
-            <label className="autostart-check">
+            <label className="hw-check-row">
               <input
                 type="checkbox"
                 checked={isPrivate}
                 onChange={(e) => setIsPrivate(e.target.checked)}
               />
-              <LockIcon size={14} />
               <span>Pokój chroniony hasłem</span>
             </label>
 
             {isPrivate && (
-              <label className="aero-label">
+              <label className="hw-field-label">
                 Hasło pokoju
                 <input
                   type="password"
-                  className="aero-input"
+                  className="hw-input"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Wpisz hasło pokoju"
@@ -146,16 +156,16 @@ export function CreateRoomModal({
               </label>
             )}
 
-            {error && <div className="aero-alert aero-alert-error">{error}</div>}
+            {error && <div className="hw-error-box">{error}</div>}
           </div>
 
-          <div className="aero-modal-footer">
-            <button type="button" className="aero-btn" onClick={onClose} disabled={submitting}>
+          <div className="hw-modal-footer">
+            <TactileKey type="button" onClick={onClose} disabled={submitting}>
               Anuluj
-            </button>
-            <button type="submit" className="aero-btn aero-btn-green" disabled={submitting}>
+            </TactileKey>
+            <TactileKey type="submit" variant="primary" disabled={submitting}>
               {submitting ? "Tworzenie..." : "Utwórz pokój"}
-            </button>
+            </TactileKey>
           </div>
         </form>
       </div>
@@ -193,41 +203,49 @@ export function JoinPasswordModal({
   }
 
   return (
-    <div className="aero-modal-backdrop" role="dialog" aria-modal="true" aria-label="Hasło pokoju">
-      <div className="aero-panel aero-modal">
-        <div className="aero-titlebar">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <LockIcon size={15} />
-            Pokój chroniony hasłem
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Hasło pokoju">
+      <div className="hw-modal-card">
+        <div className="hw-modal-header">
+          <span className="hw-modal-title">
+            <LedPip state="amber" />
+            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+              Pokój chroniony hasłem
+            </span>
           </span>
-          <button type="button" className="aero-btn aero-btn-xs" onClick={onClose}>
-            ✕
-          </button>
+          <TactileKey
+            type="button"
+            onClick={onClose}
+            style={{ minHeight: 24, minWidth: 24, padding: "0 6px", fontSize: 11 }}
+            aria-label="Zamknij"
+          >
+            ×
+          </TactileKey>
         </div>
 
         <form onSubmit={handleSubmit}>
-          <div className="aero-modal-body">
-            <p style={{ margin: 0 }}>
-              Podaj hasło, aby dołączyć do pokoju <strong>{room.name}</strong>:
+          <div className="hw-modal-body">
+            <p style={{ margin: 0, fontSize: 11.5, color: "#c8d0d8", lineHeight: 1.4 }}>
+              Podaj hasło, aby dołączyć do pokoju{" "}
+              <strong style={{ color: "#f5a623" }}>{room.name}</strong>:
             </p>
             <input
               type="password"
-              className="aero-input"
+              className="hw-input"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Hasło pokoju"
               autoFocus
               required
             />
-            {error && <div className="aero-alert aero-alert-error">{error}</div>}
+            {error && <div className="hw-error-box">{error}</div>}
           </div>
-          <div className="aero-modal-footer">
-            <button type="button" className="aero-btn" onClick={onClose} disabled={submitting}>
+          <div className="hw-modal-footer">
+            <TactileKey type="button" onClick={onClose} disabled={submitting}>
               Anuluj
-            </button>
-            <button type="submit" className="aero-btn aero-btn-primary" disabled={submitting}>
+            </TactileKey>
+            <TactileKey type="submit" variant="primary" disabled={submitting}>
               {submitting ? "Dołączanie..." : "Dołącz"}
-            </button>
+            </TactileKey>
           </div>
         </form>
       </div>
@@ -360,25 +378,32 @@ export function RoomSettingsModal({
   }
 
   return (
-    <div className="aero-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ustawienia pokoju">
-      <div className="aero-panel aero-modal">
-        <div className="aero-titlebar">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <GearIcon size={16} />
-            Ustawienia pokoju: {room.name}
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ustawienia pokoju">
+      <div className="hw-modal-card hw-lcd-scroll">
+        <div className="hw-modal-header">
+          <span className="hw-modal-title">
+            <LedPip state="amber" />
+            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+              Ustawienia pokoju: {room.name}
+            </span>
           </span>
-          <button type="button" className="aero-btn aero-btn-xs" onClick={onClose}>
-            ✕
-          </button>
+          <TactileKey
+            type="button"
+            onClick={onClose}
+            style={{ minHeight: 24, minWidth: 24, padding: "0 6px", fontSize: 11 }}
+            aria-label="Zamknij"
+          >
+            ×
+          </TactileKey>
         </div>
 
-        <div className="aero-modal-body">
+        <div className="hw-modal-body">
           <form onSubmit={(e) => void handleSaveRoom(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <label className="aero-label">
+            <label className="hw-field-label">
               Nazwa pokoju
               <input
                 type="text"
-                className="aero-input"
+                className="hw-input"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 minLength={2}
@@ -388,24 +413,27 @@ export function RoomSettingsModal({
               />
             </label>
 
-            <label className="aero-label">
-              Maksymalna długość klipu: <strong>{maxClipSec}s</strong>
+            <label className="hw-field-label">
+              <span>
+                Maksymalna długość klipu:{" "}
+                <strong style={{ color: "#f5a623" }}>{maxClipSec}s</strong>
+              </span>
               <input
                 type="range"
+                className="hw-range"
                 min={MIN_ROOM_CLIP_LIMIT_SEC}
                 max={MAX_VIDEO_DURATION_SEC}
                 step={1}
                 value={maxClipSec}
                 onChange={(e) => setMaxClipSec(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#1685d4" }}
               />
             </label>
 
             {!room.isDefault && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span className="aero-label">Hasło pokoju</span>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <label className="autostart-check">
+                <span className="hw-field-label">Hasło pokoju</span>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <label className="hw-check-row">
                     <input
                       type="radio"
                       name="pwMode"
@@ -414,7 +442,7 @@ export function RoomSettingsModal({
                     />
                     Bez zmian
                   </label>
-                  <label className="autostart-check">
+                  <label className="hw-check-row">
                     <input
                       type="radio"
                       name="pwMode"
@@ -424,7 +452,7 @@ export function RoomSettingsModal({
                     Ustaw / zmień
                   </label>
                   {room.hasPassword && (
-                    <label className="autostart-check">
+                    <label className="hw-check-row">
                       <input
                         type="radio"
                         name="pwMode"
@@ -439,7 +467,7 @@ export function RoomSettingsModal({
                 {passwordMode === "set" && (
                   <input
                     type="password"
-                    className="aero-input"
+                    className="hw-input"
                     value={roomPassword}
                     onChange={(e) => setRoomPassword(e.target.value)}
                     placeholder="Nowe hasło pokoju"
@@ -451,31 +479,31 @@ export function RoomSettingsModal({
               </div>
             )}
 
-            {roomError && <div className="aero-alert aero-alert-error">{roomError}</div>}
-            {roomMessage && <div className="aero-alert aero-alert-success">{roomMessage}</div>}
+            {roomError && <div className="hw-error-box">{roomError}</div>}
+            {roomMessage && <div className="hw-success-box">{roomMessage}</div>}
 
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button type="submit" className="aero-btn aero-btn-primary" disabled={roomSaving}>
+              <TactileKey type="submit" variant="primary" disabled={roomSaving}>
                 {roomSaving ? "Zapisywanie..." : "Zapisz ustawienia pokoju"}
-              </button>
+              </TactileKey>
             </div>
           </form>
 
           {isAdmin && (
             <>
-              <div className="settings-divider" />
+              <hr className="hw-seam" />
               <form
                 onSubmit={(e) => void handleChangeServerPassword(e)}
                 style={{ display: "flex", flexDirection: "column", gap: 10 }}
               >
-                <strong style={{ color: "#0d4a7c" }}>
+                <span className="hw-silkscreen" style={{ color: "#f5a623" }}>
                   Panel Administratora — Zmień hasło serwera
-                </strong>
-                <label className="aero-label">
+                </span>
+                <label className="hw-field-label">
                   Nowe hasło dołączenia (rejestracja nowych kont)
                   <input
                     type="password"
-                    className="aero-input"
+                    className="hw-input"
                     value={newServerPassword}
                     onChange={(e) => setNewServerPassword(e.target.value)}
                     placeholder="Min. 4 znaki"
@@ -485,31 +513,23 @@ export function RoomSettingsModal({
                   />
                 </label>
 
-                {serverPwError && (
-                  <div className="aero-alert aero-alert-error">{serverPwError}</div>
-                )}
-                {serverPwMessage && (
-                  <div className="aero-alert aero-alert-success">{serverPwMessage}</div>
-                )}
+                {serverPwError && <div className="hw-error-box">{serverPwError}</div>}
+                {serverPwMessage && <div className="hw-success-box">{serverPwMessage}</div>}
 
                 <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                  <button
-                    type="submit"
-                    className="aero-btn aero-btn-amber"
-                    disabled={serverPwSaving}
-                  >
+                  <TactileKey type="submit" variant="primary" disabled={serverPwSaving}>
                     {serverPwSaving ? "Aktualizowanie..." : "Zmień hasło serwera"}
-                  </button>
+                  </TactileKey>
                 </div>
               </form>
             </>
           )}
         </div>
 
-        <div className="aero-modal-footer">
-          <button type="button" className="aero-btn" onClick={onClose}>
+        <div className="hw-modal-footer">
+          <TactileKey type="button" onClick={onClose}>
             Zamknij
-          </button>
+          </TactileKey>
         </div>
       </div>
     </div>
@@ -602,46 +622,70 @@ export function UpdateAvailableModal({
   }
 
   return (
-    <div className="aero-modal-backdrop" role="dialog" aria-modal="true" aria-label="Aktualizacja aplikacji">
-      <div className="aero-panel aero-modal">
-        <div className="aero-titlebar">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <BellIcon size={16} />
-            Aktualizacja Media Share Comms
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Aktualizacja aplikacji">
+      <div className="hw-modal-card hw-lcd-scroll">
+        <div className="hw-modal-header">
+          <span className="hw-modal-title">
+            <LedPip state="amber" pulse={installing} />
+            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+              Aktualizacja Media Share Comms
+            </span>
           </span>
           {!update.mandatory && (
-            <button type="button" className="aero-btn aero-btn-xs" onClick={onClose} disabled={installing}>
-              ✕
-            </button>
+            <TactileKey
+              type="button"
+              onClick={onClose}
+              disabled={installing}
+              style={{ minHeight: 24, minWidth: 24, padding: "0 6px", fontSize: 11 }}
+              aria-label="Zamknij"
+            >
+              ×
+            </TactileKey>
           )}
         </div>
 
-        <div className="aero-modal-body">
-          <div className="aero-alert aero-alert-info" style={{ fontWeight: 700, fontSize: 13.5 }}>
+        <div className="hw-modal-body">
+          <div className="hw-info-box" style={{ fontWeight: 700, fontSize: 12 }}>
             Dostępna aktualizacja v{update.version} — kliknij OK, aby zaktualizować
           </div>
 
           {update.notes && (
-            <div style={{ fontSize: 12, color: "var(--aero-ink)", whiteSpace: "pre-wrap" }}>
+            <div
+              className="hw-recessed"
+              style={{
+                padding: "8px 10px",
+                fontSize: 11,
+                color: "#c8d0d8",
+                whiteSpace: "pre-wrap",
+                lineHeight: 1.45,
+              }}
+            >
               {update.notes}
             </div>
           )}
 
           {installing && (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <div className="trim-header">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 11,
+                  color: "#f5a623",
+                }}
+              >
                 <span>{progressLabel}</span>
                 {progressPercent !== null && <span>{progressPercent}%</span>}
               </div>
               <div
-                className="updater-progress-track"
+                className="hw-progress-track"
                 role="progressbar"
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={progressPercent ?? undefined}
               >
                 <div
-                  className={`updater-progress-fill${progressPercent === null ? " indeterminate" : ""}`}
+                  className={`hw-progress-fill${progressPercent === null ? " hw-progress-fill--indeterminate" : ""}`}
                   style={
                     progressPercent !== null
                       ? { width: `${progressPercent}%` }
@@ -653,28 +697,28 @@ export function UpdateAvailableModal({
           )}
 
           {!nativeBridge.isTauriRuntime() && (
-            <p className="queue-sub" style={{ margin: 0 }}>
+            <p className="hw-field-hint" style={{ margin: 0 }}>
               Tryb przeglądarki: automatyczny instalator działa w aplikacji desktopowej Tauri.
             </p>
           )}
 
-          {error && <div className="aero-alert aero-alert-error">{error}</div>}
+          {error && <div className="hw-error-box">{error}</div>}
         </div>
 
-        <div className="aero-modal-footer">
+        <div className="hw-modal-footer">
           {!update.mandatory && (
-            <button type="button" className="aero-btn" onClick={onClose} disabled={installing}>
+            <TactileKey type="button" onClick={onClose} disabled={installing}>
               Później
-            </button>
+            </TactileKey>
           )}
-          <button
+          <TactileKey
             type="button"
-            className="aero-btn aero-btn-green"
+            variant="primary"
             disabled={installing}
             onClick={() => void handleInstall()}
           >
             {installing ? progressLabel : "OK"}
-          </button>
+          </TactileKey>
         </div>
       </div>
     </div>

@@ -238,6 +238,65 @@ body.overlay-mode #root {
   border-radius: 0;
 }
 
+.hud-media-element.is-syncing {
+  filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
+    contrast(1.08);
+  animation: hud-crt-hsync 2.4s steps(1) 80ms infinite;
+}
+
+.hud-media-element.is-locking {
+  filter: none;
+  animation: hud-crt-filter-release 160ms ease-out both;
+}
+
+/* Conditional CRT sync-lock layer inside .hud-media-stage (under HUD stack z-index: 3) */
+.hud-crt-sync-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: hidden;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(245, 166, 35, 0.065) 0px,
+      rgba(245, 166, 35, 0.065) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    radial-gradient(
+      ellipse at center,
+      transparent 58%,
+      rgba(13, 17, 14, 0.58) 100%
+    );
+  animation: hud-crt-layer-in 120ms ease-out 80ms both;
+}
+
+.hud-crt-sync-layer.is-locking {
+  animation: hud-crt-layer-out 160ms ease-out forwards;
+}
+
+.hud-crt-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    rgba(245, 166, 35, 0.25),
+    rgba(255, 210, 125, 0.85),
+    rgba(245, 166, 35, 0.25)
+  );
+  box-shadow: 0 0 10px rgba(245, 166, 35, 0.55);
+  will-change: transform;
+  animation: hud-crt-beam-sweep 1.5s linear 80ms infinite;
+}
+
+.hud-media-shell.is-locking .hud-reticle {
+  animation: hud-reticle-flash 160ms ease-out both;
+}
+
 /* 4 reticle corner brackets — 12x12, 2px amber with dark drop-shadow */
 .hud-reticle {
   position: absolute;
@@ -601,10 +660,9 @@ body.overlay-mode #root {
   padding: 6px 14px 5px 11px;
 }
 
-/* Message body: 230ms-570ms R->L reveal + 2px #ffd27d scanning cursor */
+/* Message body: Unicode-safe typewriter with reserved height via CSS grid stacking */
 .hud-chat-text {
-  position: relative;
-  display: block;
+  display: grid;
   font-family: var(--hud-font-content);
   font-size: 13.5px;
   font-weight: 500;
@@ -612,21 +670,26 @@ body.overlay-mode #root {
   color: var(--hud-text-main);
   overflow-wrap: anywhere;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
-  will-change: clip-path, transform, opacity;
-  animation: hud-reveal-rtl 340ms cubic-bezier(0.22, 1, 0.36, 1) 230ms both;
 }
 
-.hud-chat-text::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 0;
-  width: 2px;
-  background: var(--hud-amber-bright);
-  box-shadow: var(--hud-glow-flash);
+.hud-chat-text-spacer {
+  grid-area: 1 / 1;
+  visibility: hidden;
   pointer-events: none;
-  animation: hud-scan-cursor 340ms cubic-bezier(0.22, 1, 0.36, 1) 230ms both;
+}
+
+.hud-chat-text-live {
+  grid-area: 1 / 1;
+}
+
+.hud-type-cursor {
+  display: inline-block;
+  margin-left: 1px;
+  color: var(--hud-amber-bright);
+  font-family: var(--hud-font-mono);
+  font-weight: 700;
+  text-shadow: var(--hud-text-glow);
+  animation: hud-binary-blink 0.85s steps(1) infinite;
 }
 
 /* Distinct bottom TTL slot with 4px spacing above bottom border */
@@ -655,7 +718,7 @@ body.overlay-mode #root {
  * 3. Tactical Keyframes & Reduced Motion
  * ========================================================================== */
 
-/* Reusable Right-to-Left (R->L) text reveal */
+/* Reusable Right-to-Left (R->L) reveal for status banners */
 @keyframes hud-reveal-rtl {
   from {
     clip-path: inset(0 0 0 100%);
@@ -669,17 +732,71 @@ body.overlay-mode #root {
   }
 }
 
-@keyframes hud-scan-cursor {
-  0% {
-    right: 0%;
-    opacity: 1;
+/* CRT sync-lock & smooth 160ms lock-on keyframes */
+@keyframes hud-crt-hsync {
+  0%,
+  84%,
+  88%,
+  96%,
+  100% {
+    transform: translateX(0);
   }
   85% {
+    transform: translateX(-2px);
+  }
+  87% {
+    transform: translateX(3px);
+  }
+  97% {
+    transform: translateX(-1px);
+  }
+}
+
+@keyframes hud-crt-filter-release {
+  from {
+    filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
+      contrast(1.08);
+  }
+  to {
+    filter: none;
+  }
+}
+
+@keyframes hud-crt-layer-in {
+  from {
+    opacity: 0;
+  }
+  to {
     opacity: 1;
   }
-  100% {
-    right: calc(100% - 2px);
+}
+
+@keyframes hud-crt-layer-out {
+  from {
+    opacity: 1;
+  }
+  to {
     opacity: 0;
+  }
+}
+
+@keyframes hud-crt-beam-sweep {
+  from {
+    transform: translateY(-4px);
+  }
+  to {
+    transform: translateY(100vh);
+  }
+}
+
+@keyframes hud-reticle-flash {
+  0% {
+    border-color: var(--hud-amber-bright);
+    filter: drop-shadow(0 0 4px rgba(255, 210, 125, 0.8));
+  }
+  100% {
+    border-color: var(--hud-amber);
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
   }
 }
 
@@ -850,20 +967,29 @@ body.overlay-mode #root {
   .hud-media-title,
   .hud-timer,
   .hud-reticle,
+  .hud-media-shell.is-locking .hud-reticle,
+  .hud-media-element.is-syncing,
+  .hud-media-element.is-locking,
+  .hud-crt-sync-layer,
+  .hud-crt-scan-beam,
   .hud-sync-bar,
   .hud-alert-bar,
   .hud-blink-cursor,
+  .hud-type-cursor,
   .hud-chat-exit-wrap,
   .hud-packet-signal-bar,
   .hud-chat-card-enter,
   .hud-packet-shell,
-  .hud-packet-header,
-  .hud-chat-text,
-  .hud-chat-text::after {
+  .hud-packet-header {
     animation: none !important;
   }
 
-  .hud-chat-text::after {
+  .hud-media-element.is-syncing,
+  .hud-media-element.is-locking {
+    filter: none;
+  }
+
+  .hud-crt-sync-layer {
     display: none;
   }
 }

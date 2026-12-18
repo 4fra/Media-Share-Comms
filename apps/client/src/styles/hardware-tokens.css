@@ -51,7 +51,7 @@
   --hw-radius-well: 3px;
 
   /* === Typography === */
-  --hw-font-sans: "Inter", "DIN Alternate", "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --hw-font-sans: "JetBrains Mono", "IBM Plex Mono", "Consolas", "SFMono-Regular", monospace;
   --hw-font-mono: "JetBrains Mono", "IBM Plex Mono", "Consolas", "SFMono-Regular", monospace;
 
   --hw-text-silkscreen: 9.5px;

@@ -18,6 +18,7 @@ import {
 import "../styles/hud-overlays.css";
 
 type OverlayPhase = "idle" | "prepared" | "playing";
+type SyncLockState = "none" | "syncing" | "locking";
 
 interface ActiveOverlayClip {
   payload: PlaybackPayload;
@@ -27,6 +28,7 @@ interface ActiveOverlayClip {
 
 const DRIFT_LOOP_INTERVAL_MS = 250;
 const COUNTDOWN_TICK_MS = 100;
+const SYNC_LOCK_TRANSITION_MS = 160;
 
 function ensureAbsoluteMediaUrl(rawMediaUrl: string): string {
   if (/^https?:\/\//i.test(rawMediaUrl.trim())) {
@@ -60,6 +62,7 @@ export function OverlayWindow() {
   const [audio, setAudio] = useState(initialAudio);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
+  const [syncLockState, setSyncLockState] = useState<SyncLockState>("none");
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef(initialAudio);
@@ -70,7 +73,40 @@ export function OverlayWindow() {
   const startTimerRef = useRef<number | null>(null);
   const driftIntervalRef = useRef<number | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
+  const lockTimerRef = useRef<number | null>(null);
+  const preLockTimerRef = useRef<number | null>(null);
+  const syncLockStateRef = useRef<SyncLockState>("none");
   const activeRunIdRef = useRef(0);
+
+  function updateSyncLockState(next: SyncLockState) {
+    syncLockStateRef.current = next;
+    setSyncLockState(next);
+  }
+
+  function clearSyncLockTimers() {
+    if (lockTimerRef.current !== null) {
+      window.clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+    if (preLockTimerRef.current !== null) {
+      window.clearTimeout(preLockTimerRef.current);
+      preLockTimerRef.current = null;
+    }
+  }
+
+  function triggerSyncLockRelease(runId: number) {
+    if (activeRunIdRef.current !== runId) {
+      return;
+    }
+    clearSyncLockTimers();
+    updateSyncLockState("locking");
+    lockTimerRef.current = window.setTimeout(() => {
+      lockTimerRef.current = null;
+      if (activeRunIdRef.current === runId) {
+        updateSyncLockState("none");
+      }
+    }, SYNC_LOCK_TRANSITION_MS);
+  }
 
   function notifyAspectRatio(width: number, height: number) {
     const currentClip = clipRef.current;
@@ -112,6 +148,7 @@ export function OverlayWindow() {
       window.clearInterval(countdownIntervalRef.current);
       countdownIntervalRef.current = null;
     }
+    clearSyncLockTimers();
   }
 
   function scheduleAnimationFrame(callback: () => void) {
@@ -158,6 +195,7 @@ export function OverlayWindow() {
     setWaitingToStartMs(0);
     setAutoplayBlocked(false);
     setPlaybackNotice(null);
+    updateSyncLockState("none");
 
     if (hideWindow) {
       void nativeBridge.hideOverlay(endedEntryId);
@@ -169,6 +207,7 @@ export function OverlayWindow() {
     autoplayBlockedRef.current = false;
     setAutoplayBlocked(false);
     setPlaybackNotice(null);
+    updateSyncLockState("none");
 
     if (!video) {
       return;
@@ -188,6 +227,9 @@ export function OverlayWindow() {
     }
     setWaitingToStartMs(0);
     setPhase("playing");
+    if (syncLockStateRef.current === "syncing") {
+      triggerSyncLockRelease(runId);
+    }
     autoplayBlockedRef.current = false;
     setAutoplayBlocked(false);
 
@@ -365,6 +407,7 @@ export function OverlayWindow() {
           setRemainingMs(command.payload.durationMs);
           setWaitingToStartMs(0);
           setPlaybackNotice(null);
+          updateSyncLockState("syncing");
 
           scheduleAnimationFrame(() => {
             if (activeRunIdRef.current !== runId) {
@@ -381,6 +424,9 @@ export function OverlayWindow() {
         }
 
         case "start": {
+          const wasSyncing =
+            syncLockStateRef.current === "syncing" ||
+            syncLockStateRef.current === "locking";
           activeRunIdRef.current += 1;
           const runId = activeRunIdRef.current;
           clearPlaybackTimers();
@@ -413,6 +459,14 @@ export function OverlayWindow() {
             setPhase("prepared");
             setRemainingMs(command.payload.durationMs);
             setWaitingToStartMs(waitMs);
+            updateSyncLockState("syncing");
+
+            if (waitMs > 180) {
+              preLockTimerRef.current = window.setTimeout(() => {
+                preLockTimerRef.current = null;
+                triggerSyncLockRelease(runId);
+              }, Math.max(0, waitMs - SYNC_LOCK_TRANSITION_MS));
+            }
 
             countdownIntervalRef.current = window.setInterval(() => {
               if (activeRunIdRef.current !== runId) {
@@ -437,6 +491,11 @@ export function OverlayWindow() {
               startMediaPlaybackNow(nextClip, runId);
             }, waitMs);
           } else {
+            if (wasSyncing) {
+              triggerSyncLockRelease(runId);
+            } else {
+              updateSyncLockState("none");
+            }
             startMediaPlaybackNow(nextClip, runId);
           }
           break;
@@ -462,9 +521,13 @@ export function OverlayWindow() {
     return null;
   }
 
-  const playInstanceKey = activeClip
-    ? `${activeClip.payload.queueEntryId}-${activeRunIdRef.current}`
-    : "idle";
+  const playInstanceKey = activeClip ? activeClip.payload.queueEntryId : "idle";
+  const mediaSyncClass =
+    syncLockState === "syncing"
+      ? " is-syncing"
+      : syncLockState === "locking"
+        ? " is-locking"
+        : "";
 
   return (
     <main
@@ -472,7 +535,9 @@ export function OverlayWindow() {
       className="hud-media-frame"
       data-window="overlay"
     >
-      <div className="hud-media-shell">
+      <div
+        className={`hud-media-shell${syncLockState === "locking" ? " is-locking" : ""}`}
+      >
         <div className="hud-media-inner">
           {/* Top telemetry dragbar — strictly 32px tall, intentionally NO close (X) button */}
           <header className="hud-media-dragbar" data-tauri-drag-region>
@@ -531,7 +596,7 @@ export function OverlayWindow() {
               <video
                 key={activeClip.payload.queueEntryId}
                 ref={videoRef}
-                className="hud-media-element"
+                className={`hud-media-element${mediaSyncClass}`}
                 src={activeClip.resolvedUrl}
                 preload="auto"
                 playsInline
@@ -550,7 +615,7 @@ export function OverlayWindow() {
             ) : (
               <img
                 key={activeClip.payload.queueEntryId}
-                className="hud-media-element"
+                className={`hud-media-element${mediaSyncClass}`}
                 src={activeClip.resolvedUrl}
                 alt={activeClip.payload.title}
                 onLoad={(e) => {
@@ -563,6 +628,15 @@ export function OverlayWindow() {
                   setPlaybackNotice("Nie udało się załadować obrazka");
                 }}
               />
+            )}
+
+            {syncLockState !== "none" && activeClip && (
+              <div
+                className={`hud-crt-sync-layer${syncLockState === "locking" ? " is-locking" : ""}`}
+                aria-hidden="true"
+              >
+                <div className="hud-crt-scan-beam" />
+              </div>
             )}
 
             {/* 12x12, 2px amber reticle corner brackets */}

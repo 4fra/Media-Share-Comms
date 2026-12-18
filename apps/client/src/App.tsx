@@ -1628,6 +1628,241 @@ function MainApp() {
           applyPresence(presence === "online" ? "afk" : "online");
         }}
         onKnobOsd={(text) => showTransientNotice(text, 1200)}
+        modalOverlay={
+          <>
+            {settingsOpen && (
+              <div
+                className="hw-modal-backdrop"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Ustawienia / Admin"
+              >
+                <ChassisPlate
+                  variant="matte"
+                  screws
+                  style={{
+                    width: "100%",
+                    maxHeight: "100%",
+                    overflowY: "auto",
+                    padding: "16px 18px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 12,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                    }}
+                  >
+                    <span className="hw-silkscreen" style={{ fontSize: 11, color: "#d6dce2" }}>
+                      {isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
+                    </span>
+                    <TactileKey
+                      onClick={() => setSettingsOpen(false)}
+                      style={{ minHeight: 26, padding: "2px 10px" }}
+                    >
+                      Zamknij
+                    </TactileKey>
+                  </div>
+
+                  <hr className="hw-seam" />
+
+                  {/* Autostart & Menu kontekstowe */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Autostart i system</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <span style={{ fontSize: 12, color: "#d6dce2" }}>
+                          Uruchamiaj z systemem (Autostart)
+                        </span>
+                        <TactileKey
+                          active={autostartEnabled}
+                          led={autostartEnabled ? "green" : "off"}
+                          disabled={!isTauri}
+                          onClick={() => void handleToggleAutostart(!autostartEnabled)}
+                          style={{ minHeight: 26, padding: "2px 10px" }}
+                        >
+                          {autostartEnabled ? "Włączony" : "Wyłączony"}
+                        </TactileKey>
+                      </div>
+
+                      {isTauri && contextMenuSupported && (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                          }}
+                        >
+                          <span
+                            style={{ fontSize: 12, color: "#d6dce2" }}
+                            title={contextMenuTargets.join(", ")}
+                          >
+                            Menu kontekstowe PPM
+                          </span>
+                          <TactileKey
+                            active={contextMenuEnabled}
+                            led={contextMenuEnabled ? "green" : "off"}
+                            onClick={() => void handleToggleContextMenu(!contextMenuEnabled)}
+                            style={{ minHeight: 26, padding: "2px 10px" }}
+                          >
+                            {contextMenuEnabled ? "Włączone" : "Wyłączone"}
+                          </TactileKey>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Aktualizacje */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Aktualizacje</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                      }}
+                    >
+                      <span style={{ fontSize: 12, color: "#8b939c" }}>
+                        {updateFeedback ?? "Wersja aplikacji: v0.1.0"}
+                      </span>
+                      <TactileKey
+                        disabled={checkingUpdate}
+                        onClick={() => {
+                          retroSounds.playClick();
+                          void handleCheckForUpdates();
+                        }}
+                        style={{ minHeight: 26, padding: "2px 10px", whiteSpace: "nowrap" }}
+                      >
+                        {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
+                      </TactileKey>
+                    </div>
+                  </div>
+
+                  {/* Diagnostyka */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Diagnostyka</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr",
+                        gap: 6,
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 11,
+                        color: "#f5a623",
+                      }}
+                    >
+                      <span>Status: {wsStatus}</span>
+                      <span>Ping: {clockRttMs}ms</span>
+                      <span>Offset: {clockOffsetMs}ms</span>
+                      <span>Tryb: {isTauri ? "Desktop" : "Web"}</span>
+                      <span style={{ gridColumn: "1 / -1", color: "#8b939c" }}>
+                        Serwer: {serverBaseUrl}
+                      </span>
+                    </div>
+                  </div>
+
+                  {canModerate && activeRoom && (
+                    <>
+                      <hr className="hw-seam" />
+                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <TactileKey
+                          variant="primary"
+                          onClick={() => {
+                            setSettingsOpen(false);
+                            setRoomSettingsOpen(true);
+                          }}
+                        >
+                          Ustawienia pokoju
+                        </TactileKey>
+                      </div>
+                    </>
+                  )}
+                </ChassisPlate>
+              </div>
+            )}
+
+            {createRoomOpen && (
+              <CreateRoomModal
+                serverBaseUrl={serverBaseUrl}
+                token={token}
+                onClose={() => setCreateRoomOpen(false)}
+                onCreated={(room, roomPassword) => {
+                  setCreateRoomOpen(false);
+                  setRooms((prev) => [...prev, room]);
+                  void performJoinRoom(room.id, roomPassword).catch((err: unknown) => {
+                    setBannerError(
+                      err instanceof ApiClientError
+                        ? err.message
+                        : "Utworzono pokój, ale nie udało się do niego dołączyć.",
+                    );
+                  });
+                }}
+              />
+            )}
+
+            {joinPasswordRoom && (
+              <JoinPasswordModal
+                room={joinPasswordRoom}
+                error={joinPasswordError}
+                submitting={joinPasswordSubmitting}
+                onClose={() => {
+                  setJoinPasswordRoom(null);
+                  setJoinPasswordError(null);
+                }}
+                onSubmit={(pw) => void handleSubmitRoomPassword(pw)}
+              />
+            )}
+
+            {roomSettingsOpen && activeRoom && (
+              <RoomSettingsModal
+                serverBaseUrl={serverBaseUrl}
+                token={token}
+                room={activeRoom}
+                isAdmin={isAdmin}
+                onClose={() => setRoomSettingsOpen(false)}
+                onRoomUpdated={(updated) => {
+                  setActiveRoom(updated);
+                  setRooms((prev) =>
+                    prev.map((room) => (room.id === updated.id ? updated : room)),
+                  );
+                }}
+              />
+            )}
+
+            {pendingUpdate && (
+              <UpdateAvailableModal
+                update={pendingUpdate}
+                onClose={() => setPendingUpdate(null)}
+              />
+            )}
+          </>
+        }
       >
         <TopFaceplate
           currentUser={user}
@@ -1719,191 +1954,6 @@ function MainApp() {
         </div>
       )}
 
-      {settingsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Ustawienia / Admin"
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(8, 10, 12, 0.78)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 16,
-            zIndex: 50,
-          }}
-        >
-          <ChassisPlate
-            variant="matte"
-            screws
-            style={{
-              width: "100%",
-              maxWidth: 480,
-              padding: "20px 22px",
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-              }}
-            >
-              <span className="hw-silkscreen" style={{ fontSize: 11, color: "#d6dce2" }}>
-                {isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
-              </span>
-              <TactileKey
-                onClick={() => setSettingsOpen(false)}
-                style={{ minHeight: 26, padding: "2px 10px" }}
-              >
-                Zamknij
-              </TactileKey>
-            </div>
-
-            <hr className="hw-seam" />
-
-            {/* Autostart & Menu kontekstowe */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <span className="hw-silkscreen">Autostart i system</span>
-              <div
-                className="hw-recessed"
-                style={{
-                  padding: "10px 12px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                  }}
-                >
-                  <span style={{ fontSize: 12, color: "#d6dce2" }}>
-                    Uruchamiaj z systemem (Autostart)
-                  </span>
-                  <TactileKey
-                    active={autostartEnabled}
-                    led={autostartEnabled ? "green" : "off"}
-                    disabled={!isTauri}
-                    onClick={() => void handleToggleAutostart(!autostartEnabled)}
-                    style={{ minHeight: 26, padding: "2px 10px" }}
-                  >
-                    {autostartEnabled ? "Włączony" : "Wyłączony"}
-                  </TactileKey>
-                </div>
-
-                {isTauri && contextMenuSupported && (
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                    }}
-                  >
-                    <span
-                      style={{ fontSize: 12, color: "#d6dce2" }}
-                      title={contextMenuTargets.join(", ")}
-                    >
-                      Menu kontekstowe PPM
-                    </span>
-                    <TactileKey
-                      active={contextMenuEnabled}
-                      led={contextMenuEnabled ? "green" : "off"}
-                      onClick={() => void handleToggleContextMenu(!contextMenuEnabled)}
-                      style={{ minHeight: 26, padding: "2px 10px" }}
-                    >
-                      {contextMenuEnabled ? "Włączone" : "Wyłączone"}
-                    </TactileKey>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Aktualizacje */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <span className="hw-silkscreen">Aktualizacje</span>
-              <div
-                className="hw-recessed"
-                style={{
-                  padding: "10px 12px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
-              >
-                <span style={{ fontSize: 12, color: "#8b939c" }}>
-                  {updateFeedback ?? "Wersja aplikacji: v0.1.0"}
-                </span>
-                <TactileKey
-                  disabled={checkingUpdate}
-                  onClick={() => {
-                    retroSounds.playClick();
-                    void handleCheckForUpdates();
-                  }}
-                  style={{ minHeight: 26, padding: "2px 10px", whiteSpace: "nowrap" }}
-                >
-                  {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
-                </TactileKey>
-              </div>
-            </div>
-
-            {/* Diagnostyka */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <span className="hw-silkscreen">Diagnostyka</span>
-              <div
-                className="hw-recessed"
-                style={{
-                  padding: "10px 12px",
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: 6,
-                  fontFamily: "var(--hw-font-mono)",
-                  fontSize: 11,
-                  color: "#f5a623",
-                }}
-              >
-                <span>Status: {wsStatus}</span>
-                <span>Ping: {clockRttMs}ms</span>
-                <span>Offset: {clockOffsetMs}ms</span>
-                <span>Tryb: {isTauri ? "Desktop" : "Web"}</span>
-                <span style={{ gridColumn: "1 / -1", color: "#8b939c" }}>
-                  Serwer: {serverBaseUrl}
-                </span>
-              </div>
-            </div>
-
-            {canModerate && activeRoom && (
-              <>
-                <hr className="hw-seam" />
-                <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                  <TactileKey
-                    variant="primary"
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      setRoomSettingsOpen(true);
-                    }}
-                  >
-                    Ustawienia pokoju
-                  </TactileKey>
-                </div>
-              </>
-            )}
-          </ChassisPlate>
-        </div>
-      )}
-
       {!isTauri && browserChatOverlayItems.length > 0 && (
         <WalkieTalkieOverlayStack messages={browserChatOverlayItems} />
       )}
@@ -1914,61 +1964,6 @@ function MainApp() {
           setToasts((prev) => prev.filter((item) => item.id !== id))
         }
       />
-
-      {createRoomOpen && (
-        <CreateRoomModal
-          serverBaseUrl={serverBaseUrl}
-          token={token}
-          onClose={() => setCreateRoomOpen(false)}
-          onCreated={(room, roomPassword) => {
-            setCreateRoomOpen(false);
-            setRooms((prev) => [...prev, room]);
-            void performJoinRoom(room.id, roomPassword).catch((err: unknown) => {
-              setBannerError(
-                err instanceof ApiClientError
-                  ? err.message
-                  : "Utworzono pokój, ale nie udało się do niego dołączyć.",
-              );
-            });
-          }}
-        />
-      )}
-
-      {joinPasswordRoom && (
-        <JoinPasswordModal
-          room={joinPasswordRoom}
-          error={joinPasswordError}
-          submitting={joinPasswordSubmitting}
-          onClose={() => {
-            setJoinPasswordRoom(null);
-            setJoinPasswordError(null);
-          }}
-          onSubmit={(pw) => void handleSubmitRoomPassword(pw)}
-        />
-      )}
-
-      {roomSettingsOpen && activeRoom && (
-        <RoomSettingsModal
-          serverBaseUrl={serverBaseUrl}
-          token={token}
-          room={activeRoom}
-          isAdmin={isAdmin}
-          onClose={() => setRoomSettingsOpen(false)}
-          onRoomUpdated={(updated) => {
-            setActiveRoom(updated);
-            setRooms((prev) =>
-              prev.map((room) => (room.id === updated.id ? updated : room)),
-            );
-          }}
-        />
-      )}
-
-      {pendingUpdate && (
-        <UpdateAvailableModal
-          update={pendingUpdate}
-          onClose={() => setPendingUpdate(null)}
-        />
-      )}
     </main>
   );
 }

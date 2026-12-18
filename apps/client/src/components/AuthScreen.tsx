@@ -5,7 +5,36 @@ import type { AuthResponse } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
 import { normalizeServerBaseUrl } from "../services/storage";
-import { BuddyFishMascot, PajamaStarBadge } from "./RetroIcons";
+import { LedPip } from "./hardware/LedPip";
+import { TactileKey } from "./hardware/TactileKey";
+
+function isTauriEnvironment(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function handleWindowMinimize(): Promise<void> {
+  if (!isTauriEnvironment()) {
+    return;
+  }
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().minimize();
+  } catch {
+    // Gracefully no-op outside Tauri or if window action is unavailable.
+  }
+}
+
+async function handleWindowClose(): Promise<void> {
+  if (!isTauriEnvironment()) {
+    return;
+  }
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().close();
+  } catch {
+    // Gracefully no-op outside Tauri or if window action is unavailable.
+  }
+}
 
 interface AuthScreenProps {
   initialServerUrl: string;
@@ -101,49 +130,91 @@ export function AuthScreen({
   }
 
   return (
-    <main className="auth-viewport" data-window="main">
-      <div className="auth-bubbles" aria-hidden="true">
-        <div className="auth-bubble" style={{ width: 92, height: 92, top: "10%", left: "8%" }} />
-        <div className="auth-bubble" style={{ width: 54, height: 54, top: "24%", left: "16%" }} />
-        <div className="auth-bubble" style={{ width: 120, height: 120, bottom: "12%", right: "10%" }} />
-        <div className="auth-bubble" style={{ width: 64, height: 64, top: "15%", right: "18%" }} />
-      </div>
-
-      <section className="aero-panel auth-card" aria-label="Logowanie do Media Share Comms">
-        <div className="aero-titlebar">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <PajamaStarBadge size={18} />
-            Media Share Comms — Połączenie
+    <main className="hw-auth-viewport" data-window="main">
+      <section
+        className="hw-auth-chassis hw-lcd-scroll"
+        aria-label="Logowanie do Media Share Comms"
+      >
+        <header className="hw-auth-top-strip" data-tauri-drag-region>
+          <span
+            data-tauri-drag-region
+            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            <LedPip
+              state="amber"
+              pulse={submitting || restoringSession}
+              label="Status połączenia"
+            />
+            <span
+              data-tauri-drag-region
+              className="hw-silkscreen"
+              style={{ color: "#d6dce2", fontSize: 10.5, letterSpacing: "0.14em" }}
+            >
+              MEDIA SHARE
+            </span>
+            <span className="hw-badge" data-tauri-drag-region>
+              v0.1.0
+            </span>
           </span>
-          <span className="aero-pill">v0.1.0</span>
-        </div>
 
-        <div className="auth-body">
-          <div className="auth-brand">
-            <BuddyFishMascot size={50} />
-            <div>
-              <h1>Media Share Comms</h1>
-              <p>Wspólne oglądanie klipów ze znajomymi w stylu Frutiger Aero</p>
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <TactileKey
+              type="button"
+              variant="default"
+              onClick={() => void handleWindowMinimize()}
+              style={{
+                minHeight: 24,
+                minWidth: 24,
+                padding: "0 6px",
+                fontSize: 11,
+                lineHeight: 1,
+              }}
+              aria-label="Minimalizuj okno"
+              title="Minimalizuj"
+            >
+              _
+            </TactileKey>
+            <TactileKey
+              type="button"
+              variant="danger"
+              onClick={() => void handleWindowClose()}
+              style={{
+                minHeight: 24,
+                minWidth: 24,
+                padding: "0 6px",
+                fontSize: 12,
+                lineHeight: 1,
+              }}
+              aria-label="Zamknij okno"
+              title="Zamknij"
+            >
+              ×
+            </TactileKey>
           </div>
+        </header>
 
+        <hr className="hw-seam" />
+
+        <div className="hw-auth-body">
           {restoringSession ? (
-            <div className="aero-alert aero-alert-info" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="job-spinner" />
+            <div
+              className="hw-info-box"
+              style={{ display: "flex", alignItems: "center", gap: 8 }}
+            >
+              <LedPip state="amber" pulse />
               <span>Automatyczne logowanie z zapisanej sesji...</span>
             </div>
           ) : (
             <>
-              {sessionMessage && (
-                <div className="aero-alert aero-alert-info">{sessionMessage}</div>
-              )}
+              {sessionMessage && <div className="hw-info-box">{sessionMessage}</div>}
 
-              <div className="aero-tabs" role="tablist">
-                <button
+              <div className="hw-auth-tabs" role="tablist">
+                <TactileKey
                   type="button"
                   role="tab"
                   aria-selected={tab === "login"}
-                  className={`aero-tab ${tab === "login" ? "active" : ""}`}
+                  active={tab === "login"}
+                  led={tab === "login" ? "amber" : "off"}
                   onClick={() => {
                     retroSounds.playClick();
                     setTab("login");
@@ -151,12 +222,13 @@ export function AuthScreen({
                   }}
                 >
                   Logowanie
-                </button>
-                <button
+                </TactileKey>
+                <TactileKey
                   type="button"
                   role="tab"
                   aria-selected={tab === "register"}
-                  className={`aero-tab ${tab === "register" ? "active" : ""}`}
+                  active={tab === "register"}
+                  led={tab === "register" ? "amber" : "off"}
                   onClick={() => {
                     retroSounds.playClick();
                     setTab("register");
@@ -164,15 +236,18 @@ export function AuthScreen({
                   }}
                 >
                   Rejestracja
-                </button>
+                </TactileKey>
               </div>
 
-              <form className="auth-form" onSubmit={(e) => void handleSubmit(e)}>
-                <label className="aero-label">
+              <form
+                onSubmit={(e) => void handleSubmit(e)}
+                style={{ display: "flex", flexDirection: "column", gap: 10 }}
+              >
+                <label className="hw-field-label">
                   Adres serwera
                   <input
                     type="text"
-                    className="aero-input"
+                    className="hw-input"
                     value={serverUrl}
                     onChange={(e) => setServerUrl(e.target.value)}
                     placeholder="http://localhost:3000"
@@ -181,11 +256,11 @@ export function AuthScreen({
                   />
                 </label>
 
-                <label className="aero-label">
+                <label className="hw-field-label">
                   Nazwa użytkownika (3–24 znaki)
                   <input
                     type="text"
-                    className="aero-input"
+                    className="hw-input"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="np. FreddiFan"
@@ -196,11 +271,11 @@ export function AuthScreen({
                   />
                 </label>
 
-                <label className="aero-label">
+                <label className="hw-field-label">
                   Hasło konta (min. 8 znaków)
                   <input
                     type="password"
-                    className="aero-input"
+                    className="hw-input"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
@@ -212,11 +287,11 @@ export function AuthScreen({
                 </label>
 
                 {tab === "register" && (
-                  <label className="aero-label">
+                  <label className="hw-field-label">
                     Hasło dołączenia do serwera
                     <input
                       type="password"
-                      className="aero-input"
+                      className="hw-input"
                       value={serverPassword}
                       onChange={(e) => setServerPassword(e.target.value)}
                       placeholder="Hasło ustalone przez administratora"
@@ -228,23 +303,23 @@ export function AuthScreen({
                 )}
 
                 {error && (
-                  <div className="aero-alert aero-alert-error" role="alert">
+                  <div className="hw-error-box" role="alert">
                     {error}
                   </div>
                 )}
 
-                <button
+                <TactileKey
                   type="submit"
-                  className="aero-btn aero-btn-green"
+                  variant="primary"
                   disabled={submitting}
-                  style={{ marginTop: 4, padding: "9px 16px", fontSize: 13.5 }}
+                  style={{ width: "100%", marginTop: 4, minHeight: 36 }}
                 >
                   {submitting
                     ? "Łączenie..."
                     : tab === "login"
                       ? "Zaloguj się i połącz"
                       : "Utwórz konto i dołącz"}
-                </button>
+                </TactileKey>
               </form>
             </>
           )}

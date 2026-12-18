@@ -63,8 +63,8 @@ export class RetroSoundEngine {
     this.startBackgroundPreload(ctx);
   }
 
-  private getContext(): AudioContext | null {
-    if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
+  private getContext(ignoreMute = false): AudioContext | null {
+    if ((!ignoreMute && this.sfxVolume <= 0.001) || typeof window === "undefined") {
       return null;
     }
     const AudioCtx = window.AudioContext;
@@ -143,15 +143,19 @@ export class RetroSoundEngine {
     ctx: AudioContext,
     buffer: AudioBuffer,
     gainScale: number,
+    volumeOverride?: number,
   ): void {
-    if (this.sfxVolume <= 0.001) {
+    if (volumeOverride === undefined && this.sfxVolume <= 0.001) {
       return;
     }
     try {
       const source = ctx.createBufferSource();
       const gain = ctx.createGain();
       source.buffer = buffer;
-      gain.gain.value = clamp01(this.sfxVolume * gainScale);
+      gain.gain.value =
+        volumeOverride !== undefined
+          ? clamp01(volumeOverride)
+          : clamp01(this.sfxVolume * gainScale);
       source.connect(gain);
       gain.connect(ctx.destination);
       source.start(0);
@@ -160,13 +164,23 @@ export class RetroSoundEngine {
     }
   }
 
-  private playHtmlAudio(id: RetroSoundId, gainScale: number): void {
-    if (this.sfxVolume <= 0.001 || typeof Audio === "undefined") {
+  private playHtmlAudio(
+    id: RetroSoundId,
+    gainScale: number,
+    volumeOverride?: number,
+  ): void {
+    if (
+      (volumeOverride === undefined && this.sfxVolume <= 0.001) ||
+      typeof Audio === "undefined"
+    ) {
       return;
     }
     try {
       const audio = new Audio(RETRO_SOUND_ASSETS[id]);
-      audio.volume = clamp01(this.sfxVolume * gainScale);
+      audio.volume =
+        volumeOverride !== undefined
+          ? clamp01(volumeOverride)
+          : clamp01(this.sfxVolume * gainScale);
       void audio.play().catch(() => {
         // Ignore autoplay restrictions before user gesture.
       });
@@ -217,6 +231,40 @@ export class RetroSoundEngine {
 
   playClick(): void {
     this.playSound("click", 0.7);
+  }
+
+  /**
+   * Mechanical rotary-knob detent click when snapping into or out of OFF/muted.
+   * Audible even when `sfxVolume === 0` using a subtle floor gain (~0.28).
+   */
+  playDetentClick(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const effectiveGain =
+      this.sfxVolume <= 0.001
+        ? 0.28
+        : clamp01(Math.max(0.28, this.sfxVolume * 0.7));
+
+    const ctx = this.getContext(true);
+    if (!ctx) {
+      this.playHtmlAudio("click", 1, effectiveGain);
+      return;
+    }
+
+    const cached = this.bufferCache.get("click");
+    if (cached) {
+      this.playBuffer(ctx, cached, 1, effectiveGain);
+      return;
+    }
+
+    void this.loadBuffer(ctx, "click").then((decoded) => {
+      if (decoded) {
+        this.playBuffer(ctx, decoded, 1, effectiveGain);
+      } else {
+        this.playHtmlAudio("click", 1, effectiveGain);
+      }
+    });
   }
 
   playSuccess(): void {
