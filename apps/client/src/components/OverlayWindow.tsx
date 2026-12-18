@@ -15,7 +15,7 @@ import {
   computeDriftCorrection,
   computeTargetPositionMs,
 } from "../utils/playbackSync";
-import { BuddyFishMascot, VolumeIcon } from "./RetroIcons";
+import "../styles/hud-overlays.css";
 
 type OverlayPhase = "idle" | "prepared" | "playing";
 
@@ -48,7 +48,7 @@ export function isAutoplayNotAllowedError(err: unknown): boolean {
 }
 
 /**
- * Dedicated floating non-closable Frutiger Aero overlay player (`?window=overlay`).
+ * Dedicated floating non-closable Tactical Phosphor HUD overlay player (`?window=overlay`).
  * Has NO close (`X`) button; top drag bar supports moving via `data-tauri-drag-region`.
  */
 export function OverlayWindow() {
@@ -462,112 +462,156 @@ export function OverlayWindow() {
     return null;
   }
 
+  const playInstanceKey = activeClip
+    ? `${activeClip.payload.queueEntryId}-${activeRunIdRef.current}`
+    : "idle";
+
   return (
-    <main className="overlay-frame" data-window="overlay">
-      {/* Slim Frutiger Aero Drag Handle — intentionally NO close (X) button */}
-      <header className="overlay-dragbar" data-tauri-drag-region>
-        <div className="overlay-dragbar-left" data-tauri-drag-region>
-          <BuddyFishMascot size={20} />
-          {activeClip ? (
-            <>
-              <span className="overlay-sender-badge" data-tauri-drag-region>
-                od: {activeClip.payload.sender.username}
+    <main
+      key={playInstanceKey}
+      className="hud-media-frame"
+      data-window="overlay"
+    >
+      <div className="hud-media-shell">
+        <div className="hud-media-inner">
+          {/* Top telemetry dragbar — strictly 32px tall, intentionally NO close (X) button */}
+          <header className="hud-media-dragbar" data-tauri-drag-region>
+            <div className="hud-media-dragbar-left" data-tauri-drag-region>
+              {activeClip ? (
+                <>
+                  <span className="hud-sender-tag" data-tauri-drag-region>
+                    {activeClip.payload.sender.username}
+                  </span>
+                  <span className="hud-media-title" data-tauri-drag-region>
+                    {activeClip.payload.title}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="hud-sender-tag" data-tauri-drag-region>
+                    HUD
+                  </span>
+                  <span className="hud-media-title" data-tauri-drag-region>
+                    Media Share Overlay
+                  </span>
+                </>
+              )}
+            </div>
+
+            <span
+              className="hud-dragbar-divider"
+              aria-hidden="true"
+              data-tauri-drag-region
+            />
+
+            <div className="hud-media-dragbar-right" data-tauri-drag-region>
+              {(audio.muted || autoplayBlocked) && (
+                <span className="hud-muted-tag" data-tauri-drag-region>
+                  [WYCISZONO]
+                </span>
+              )}
+              <span className="hud-timer" data-tauri-drag-region>
+                {activeClip
+                  ? phase === "prepared" && waitingToStartMs > 0
+                    ? `Start za ${(waitingToStartMs / 1000).toFixed(1)}s`
+                    : formatCountdownMs(remainingMs)
+                  : "--:--"}
               </span>
-              <span className="overlay-title" data-tauri-drag-region>
-                {activeClip.payload.title}
-              </span>
-            </>
-          ) : (
-            <span className="overlay-title" data-tauri-drag-region>
-              Media Share Overlay
-            </span>
-          )}
+            </div>
+          </header>
+
+          <section className="hud-media-stage" aria-label="Odtwarzacz overlay">
+            {!activeClip ? (
+              <div className="hud-media-idle">
+                <span className="hud-media-idle-label">
+                  GOTOWOŚĆ // OCZEKIWANIE NA SYGNAŁ
+                </span>
+              </div>
+            ) : activeClip.payload.mediaType === "video" ? (
+              <video
+                key={activeClip.payload.queueEntryId}
+                ref={videoRef}
+                className="hud-media-element"
+                src={activeClip.resolvedUrl}
+                preload="auto"
+                playsInline
+                muted={phase !== "playing" || audio.muted || autoplayBlocked}
+                onLoadedMetadata={(e) => {
+                  notifyAspectRatio(
+                    e.currentTarget.videoWidth,
+                    e.currentTarget.videoHeight,
+                  );
+                }}
+                onEnded={() => stopAndReset(true)}
+                onError={() => {
+                  setPlaybackNotice("Nie udało się załadować wideo");
+                }}
+              />
+            ) : (
+              <img
+                key={activeClip.payload.queueEntryId}
+                className="hud-media-element"
+                src={activeClip.resolvedUrl}
+                alt={activeClip.payload.title}
+                onLoad={(e) => {
+                  notifyAspectRatio(
+                    e.currentTarget.naturalWidth,
+                    e.currentTarget.naturalHeight,
+                  );
+                }}
+                onError={() => {
+                  setPlaybackNotice("Nie udało się załadować obrazka");
+                }}
+              />
+            )}
+
+            {/* 12x12, 2px amber reticle corner brackets */}
+            <span className="hud-reticle hud-reticle-tl" aria-hidden="true" />
+            <span className="hud-reticle hud-reticle-tr" aria-hidden="true" />
+            <span className="hud-reticle hud-reticle-bl" aria-hidden="true" />
+            <span className="hud-reticle hud-reticle-br" aria-hidden="true" />
+
+            {((phase === "prepared" && activeClip) ||
+              (autoplayBlocked && phase === "playing" && activeClip) ||
+              playbackNotice) && (
+              <div className="hud-stage-hud-stack">
+                {phase === "prepared" && activeClip && (
+                  <div className="hud-sync-bar">
+                    <span>
+                      {waitingToStartMs > 0
+                        ? `SYNCHRONIZACJA // ${(waitingToStartMs / 1000).toFixed(1)}S`
+                        : "SYNCHRONIZACJA"}
+                    </span>
+                    <span className="hud-blink-cursor" aria-hidden="true">
+                      _
+                    </span>
+                  </div>
+                )}
+
+                {autoplayBlocked && phase === "playing" && activeClip && (
+                  <button
+                    type="button"
+                    className="hud-unlock-btn"
+                    onClick={handleUnlockAudio}
+                  >
+                    <span className="hud-unlock-hazard" aria-hidden="true" />
+                    <span className="hud-unlock-label">
+                      AUDIO ZABLOKOWANE // ODBLOKUJ
+                    </span>
+                  </button>
+                )}
+
+                {playbackNotice && (
+                  <div className="hud-alert-bar" role="status">
+                    <span className="hud-alert-hazard" aria-hidden="true" />
+                    <span className="hud-alert-text">{playbackNotice}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         </div>
-
-        <div
-          style={{ display: "flex", alignItems: "center", gap: 6 }}
-          data-tauri-drag-region
-        >
-          {(audio.muted || autoplayBlocked) && (
-            <VolumeIcon muted volume={audio.volume} size={14} />
-          )}
-          <span className="overlay-timer-pill" data-tauri-drag-region>
-            {activeClip
-              ? phase === "prepared" && waitingToStartMs > 0
-                ? `Start za ${(waitingToStartMs / 1000).toFixed(1)}s`
-                : formatCountdownMs(remainingMs)
-              : "--:--"}
-          </span>
-        </div>
-      </header>
-
-      <section className="overlay-stage" aria-label="Odtwarzacz overlay">
-        {!activeClip ? (
-          <div className="overlay-idle">
-            <BuddyFishMascot size={42} />
-            <span>Oczekiwanie na następny klip...</span>
-          </div>
-        ) : activeClip.payload.mediaType === "video" ? (
-          <video
-            key={activeClip.payload.queueEntryId}
-            ref={videoRef}
-            className="overlay-media"
-            src={activeClip.resolvedUrl}
-            preload="auto"
-            playsInline
-            muted={phase !== "playing" || audio.muted || autoplayBlocked}
-            onLoadedMetadata={(e) => {
-              notifyAspectRatio(
-                e.currentTarget.videoWidth,
-                e.currentTarget.videoHeight,
-              );
-            }}
-            onEnded={() => stopAndReset(true)}
-            onError={() => {
-              setPlaybackNotice("Nie udało się załadować wideo");
-            }}
-          />
-        ) : (
-          <img
-            key={activeClip.payload.queueEntryId}
-            className="overlay-media"
-            src={activeClip.resolvedUrl}
-            alt={activeClip.payload.title}
-            onLoad={(e) => {
-              notifyAspectRatio(
-                e.currentTarget.naturalWidth,
-                e.currentTarget.naturalHeight,
-              );
-            }}
-            onError={() => {
-              setPlaybackNotice("Nie udało się załadować obrazka");
-            }}
-          />
-        )}
-
-        {phase === "prepared" && activeClip && (
-          <div className="overlay-status-pill">
-            {waitingToStartMs > 0
-              ? `Synchronizacja... (${(waitingToStartMs / 1000).toFixed(1)}s)`
-              : "Buforowanie klipu..."}
-          </div>
-        )}
-
-        {autoplayBlocked && phase === "playing" && activeClip && (
-          <button
-            type="button"
-            className="overlay-unmute-btn"
-            onClick={handleUnlockAudio}
-          >
-            <VolumeIcon muted={false} volume={audio.volume} size={14} />
-            <span>Odtwórz z dźwiękiem</span>
-          </button>
-        )}
-
-        {playbackNotice && (
-          <div className="overlay-status-pill">{playbackNotice}</div>
-        )}
-      </section>
+      </div>
     </main>
   );
 }

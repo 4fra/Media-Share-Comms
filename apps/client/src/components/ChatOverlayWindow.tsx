@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
-import { WalkieTalkieIcon } from "./RetroIcons";
+import "../styles/hud-overlays.css";
 
 const OVERLAY_MESSAGE_TTL_MS = 7000;
 
@@ -40,62 +40,65 @@ interface WalkieTalkieOverlayStackProps {
 }
 
 /**
- * Bottom-right Walkie-Talkie screen overlay stack.
- * Renders a handheld walkie-talkie with sharp `CH // LIVE` badge and jagged
- * zigzag radio-transmission bursts (no rounded speech bubbles).
+ * Bottom-right Tactical Comms Packet stack for Walkie-Talkie messages.
+ * Supports both standalone Tauri click-through window and browser fallback.
  */
 export function WalkieTalkieOverlayStack({
   messages,
   standalone = false,
 }: WalkieTalkieOverlayStackProps) {
-  const transmitting = messages.length > 0;
+  if (messages.length === 0) {
+    return null;
+  }
+
+  const ttlStyle = {
+    "--hud-ttl-ms": `${OVERLAY_MESSAGE_TTL_MS}ms`,
+  } as CSSProperties;
 
   return (
     <aside
-      className={`wt-overlay-root${standalone ? " standalone" : ""}`}
+      className={`hud-chat-root${standalone ? " standalone" : ""}`}
       aria-live="polite"
       aria-label="Nakładka Walkie-Talkie"
     >
-      {transmitting && (
-        <div className="wt-burst-stack">
-          {messages.map((msg) => (
-            <div key={msg.id} className="wt-burst-wrap">
-              <div className="wt-burst">
-                <div className="wt-burst-inner">
-                  <div className="wt-burst-head">
-                    <span className="wt-burst-sender">[{msg.sender.username}]</span>
-                    <span className="wt-burst-time">
-                      {formatBurstTime(msg.createdAt)}
-                    </span>
+      <div className="hud-chat-stack">
+        {messages.map((msg) => {
+          const timeStr = formatBurstTime(msg.createdAt);
+          return (
+            <div
+              key={msg.id}
+              className="hud-chat-exit-wrap"
+              style={ttlStyle}
+            >
+              <span className="hud-packet-signal-bar" aria-hidden="true" />
+              <div className="hud-chat-card-enter">
+                <article className="hud-packet-shell">
+                  <div className="hud-packet-inner">
+                    <div className="hud-packet-header-wrap">
+                      <header className="hud-packet-header">
+                        <span className="hud-rx-tag">RX</span>
+                        {timeStr && (
+                          <span className="hud-packet-time">// {timeStr}</span>
+                        )}
+                        <span className="hud-packet-sender">
+                          {msg.sender.username}
+                        </span>
+                      </header>
+                    </div>
+                    <div className="hud-packet-body-wrap">
+                      <span className="hud-chat-text">{msg.text}</span>
+                    </div>
+                    <div className="hud-packet-ttl-slot" aria-hidden="true">
+                      <div className="hud-packet-ttl-track">
+                        <div className="hud-packet-ttl-bar" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="wt-burst-text">{msg.text}</div>
-                </div>
+                </article>
               </div>
             </div>
-          ))}
-
-          <svg
-            className="wt-lightning-tail"
-            width="46"
-            height="28"
-            viewBox="0 0 46 28"
-            fill="none"
-            aria-hidden="true"
-          >
-            <polygon
-              points="18,0 28,0 20,12 31,12 10,28 16,15 6,15"
-              fill="#38bdf8"
-              stroke="#071f36"
-              strokeWidth="1.6"
-              strokeLinejoin="miter"
-            />
-          </svg>
-        </div>
-      )}
-
-      <div className="wt-radio-dock">
-        <span className="wt-live-tag">CH // LIVE</span>
-        <WalkieTalkieIcon size={58} transmitting={transmitting} />
+          );
+        })}
       </div>
     </aside>
   );
