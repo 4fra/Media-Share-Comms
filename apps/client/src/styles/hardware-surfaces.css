@@ -784,23 +784,6 @@ body:not(.overlay-mode) #root {
   transition: left 16ms linear;
 }
 
-.hw-wt-knob-indicator {
-  position: absolute;
-  top: 1px;
-  bottom: 1px;
-  width: 3px;
-  transform: translateX(-50%);
-  border-radius: 1px;
-  background-color: #f5a623;
-  box-shadow: 0 0 5px rgba(245, 166, 35, 0.85);
-  transition: left 35ms linear, background-color 90ms ease, box-shadow 90ms ease;
-}
-
-.hw-wt-knob-indicator--off {
-  background-color: #e55248;
-  box-shadow: 0 0 5px rgba(229, 82, 72, 0.88);
-}
-
 .hw-wt-knob-base {
   width: 44px;
   height: 10px;
