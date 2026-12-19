@@ -174,6 +174,7 @@ export const wsServerRoomStateSchema = z.object({
   members: z.array(roomMemberSchema),
   queue: z.array(queueEntrySchema),
   nowPlaying: playbackPayloadFieldsSchema.nullable(),
+  activePlaybacks: z.array(playbackPayloadFieldsSchema).optional(),
   voteSkip: voteSkipStateSchema.nullable().optional(),
   chatMessages: z.array(chatMessageSchema).optional(),
   serverTimeMs: epochMsSchema,

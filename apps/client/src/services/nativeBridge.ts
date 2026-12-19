@@ -22,6 +22,16 @@ export interface OverlayPosition {
   height: number;
 }
 
+export interface OverlayWindowInitState {
+  windowLabel: string;
+  isPrimary: boolean;
+  preparePayload: PlaybackPayload | null;
+  startPayload: PlaybackPayload | null;
+  clockOffsetMs: number | null;
+  volume: number | null;
+  muted: boolean | null;
+}
+
 export interface UpdateCheckResult {
   available: boolean;
   version?: string;
@@ -84,7 +94,11 @@ export interface NativeBridge {
   saveOverlayPosition(pos: OverlayPosition): Promise<void>;
   resizeOverlayForAspect(width: number, height: number): Promise<void>;
   sendOverlayCommand(command: OverlayCommandEvent): Promise<void>;
-  onOverlayCommand(handler: (command: OverlayCommandEvent) => void): Unsubscribe;
+  getOverlayWindowState(): Promise<OverlayWindowInitState | null>;
+  onOverlayCommand(
+    handler: (command: OverlayCommandEvent) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
 
   // Dedicated transparent click-through Walkie-Talkie chat overlay
   pushChatOverlayMessage(message: ChatMessage): Promise<void>;
@@ -159,6 +173,7 @@ function subscribeTauriEvent<T>(
   eventName: string,
   targetLabel: string,
   handler: (payload: T) => void,
+  onReady?: () => void,
 ): Unsubscribe {
   let disposed = false;
   let unlisten: UnlistenFn | null = null;
@@ -177,6 +192,7 @@ function subscribeTauriEvent<T>(
         fn();
       } else {
         unlisten = fn;
+        onReady?.();
       }
     })
     .catch(() => {
@@ -344,15 +360,25 @@ export const nativeBridge: NativeBridge = {
     }
   },
 
-  onOverlayCommand(handler) {
+  async getOverlayWindowState() {
+    if (!isTauriEnvironment()) {
+      return null;
+    }
+    return invoke<OverlayWindowInitState>("get_overlay_window_state");
+  },
+
+  onOverlayCommand(handler, onReady) {
     if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? OVERLAY_WINDOW_LABEL;
       return subscribeTauriEvent<OverlayCommandEvent>(
         OVERLAY_COMMAND_EVENT,
-        OVERLAY_WINDOW_LABEL,
+        targetLabel,
         handler,
+        onReady,
       );
     }
     if (typeof BroadcastChannel === "undefined") {
+      onReady?.();
       return () => {};
     }
     const channel = new BroadcastChannel(OVERLAY_BROADCAST_CHANNEL);
@@ -360,6 +386,7 @@ export const nativeBridge: NativeBridge = {
       handler(event.data);
     };
     channel.addEventListener("message", listener);
+    onReady?.();
     return () => {
       channel.removeEventListener("message", listener);
       channel.close();

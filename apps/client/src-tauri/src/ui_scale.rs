@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, LogicalSize, Manager, Size};
 
 use crate::chat_overlay;
-use crate::overlay::{self, MAIN_WINDOW_LABEL, OVERLAY_WINDOW_LABEL};
+use crate::overlay::{self, MAIN_WINDOW_LABEL};
 use crate::quick_send::resolve_app_config_dir;
 use crate::toast_overlay;
 
@@ -151,7 +151,7 @@ pub fn apply_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
             .map_err(|err| format!("Failed to apply scaled main window size: {err}"))?;
     }
 
-    apply_zoom_to_window(app, OVERLAY_WINDOW_LABEL, scale)?;
+    overlay::apply_zoom_to_all_overlays(app, scale)?;
     apply_zoom_to_window(app, chat_overlay::CHAT_OVERLAY_WINDOW_LABEL, scale)?;
     apply_zoom_to_window(app, toast_overlay::TOAST_OVERLAY_WINDOW_LABEL, scale)?;
 

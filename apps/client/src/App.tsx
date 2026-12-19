@@ -197,16 +197,17 @@ function MainApp() {
   const presenceRef = useRef<ActivePresenceStatus>(presence);
   const audioRef = useRef({ volume, muted });
   const clockOffsetRef = useRef<number>(0);
-  const overlayHideTimerRef = useRef<number | null>(null);
-  const overlayHologramOutTimerRef = useRef<number | null>(null);
-  const hologramOutPlayedForEntryIdRef = useRef<string | null>(null);
+  const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
+  const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
+  const hologramOutPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
   const startupUpdateCheckedForUserRef = useRef<string | null>(null);
   const browserChatOverlayTimersRef = useRef<Map<string, number>>(new Map());
   const chatOverlayOutTimersRef = useRef<Map<string, number>>(new Map());
   const chatOverlayIdsRef = useRef<string[]>([]);
-  const activeOverlayEntryIdRef = useRef<string | null>(null);
+  const activeOverlayEntryIdsRef = useRef<Set<string>>(new Set());
+  const activePlaybacksRef = useRef<Map<string, PlaybackPayload>>(new Map());
   const overlayCommandChainRef = useRef<Promise<void>>(Promise.resolve());
 
   serverBaseUrlRef.current = serverBaseUrl;
@@ -224,22 +225,43 @@ function MainApp() {
       });
   }, []);
 
-  const clearOverlayHideTimer = useCallback(() => {
-    if (overlayHideTimerRef.current !== null) {
-      window.clearTimeout(overlayHideTimerRef.current);
-      overlayHideTimerRef.current = null;
+  const syncNowPlayingFromMap = useCallback(() => {
+    let latest: PlaybackPayload | null = null;
+    for (const clip of activePlaybacksRef.current.values()) {
+      latest = clip;
     }
-    if (overlayHologramOutTimerRef.current !== null) {
-      window.clearTimeout(overlayHologramOutTimerRef.current);
-      overlayHologramOutTimerRef.current = null;
+    setNowPlaying(latest);
+  }, []);
+
+  const clearOverlayTimersForEntry = useCallback((entryId: string) => {
+    const hideTimer = overlayHideTimersRef.current.get(entryId);
+    if (hideTimer !== undefined) {
+      window.clearTimeout(hideTimer);
+      overlayHideTimersRef.current.delete(entryId);
+    }
+    const outTimer = overlayHologramOutTimersRef.current.get(entryId);
+    if (outTimer !== undefined) {
+      window.clearTimeout(outTimer);
+      overlayHologramOutTimersRef.current.delete(entryId);
     }
   }, []);
 
+  const clearAllOverlayTimers = useCallback(() => {
+    for (const timerId of overlayHideTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    overlayHideTimersRef.current.clear();
+    for (const timerId of overlayHologramOutTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    overlayHologramOutTimersRef.current.clear();
+  }, []);
+
   const playHologramOutOnce = useCallback((entryId: string | null) => {
-    if (!entryId || hologramOutPlayedForEntryIdRef.current === entryId) {
+    if (!entryId || hologramOutPlayedEntryIdsRef.current.has(entryId)) {
       return;
     }
-    hologramOutPlayedForEntryIdRef.current = entryId;
+    hologramOutPlayedEntryIdsRef.current.add(entryId);
     retroSounds.playHologramOut();
   }, []);
 
@@ -323,23 +345,56 @@ function MainApp() {
     browserChatOverlayTimersRef.current.set(message.id, timerId);
   }, []);
 
+  const stopSingleOverlay = useCallback(
+    (queueEntryId: string) => {
+      clearOverlayTimersForEntry(queueEntryId);
+      activePlaybacksRef.current.delete(queueEntryId);
+      syncNowPlayingFromMap();
+      if (activeOverlayEntryIdsRef.current.delete(queueEntryId)) {
+        playHologramOutOnce(queueEntryId);
+        enqueueOverlayTask(async () => {
+          await nativeBridge.hideOverlay(queueEntryId);
+        });
+      }
+    },
+    [
+      clearOverlayTimersForEntry,
+      enqueueOverlayTask,
+      playHologramOutOnce,
+      syncNowPlayingFromMap,
+    ],
+  );
+
   const stopOverlayNow = useCallback(() => {
-    clearOverlayHideTimer();
-    const activeEntryId = activeOverlayEntryIdRef.current;
-    activeOverlayEntryIdRef.current = null;
-    playHologramOutOnce(activeEntryId);
+    clearAllOverlayTimers();
+    const hadActive = activeOverlayEntryIdsRef.current.size > 0;
+    const firstActiveId = hadActive
+      ? activeOverlayEntryIdsRef.current.values().next().value ?? null
+      : null;
+    activeOverlayEntryIdsRef.current.clear();
+    activePlaybacksRef.current.clear();
+    hologramOutPlayedEntryIdsRef.current.clear();
+    setNowPlaying(null);
+    if (firstActiveId) {
+      playHologramOutOnce(firstActiveId);
+    }
     enqueueOverlayTask(async () => {
       await nativeBridge.sendOverlayCommand({ type: "stop" });
       await nativeBridge.hideOverlay();
     });
-  }, [clearOverlayHideTimer, enqueueOverlayTask, playHologramOutOnce]);
+  }, [clearAllOverlayTimers, enqueueOverlayTask, playHologramOutOnce]);
 
   const scheduleOverlayCompletionCleanup = useCallback(
     (payload: PlaybackPayload, overlayVisible: boolean) => {
-      clearOverlayHideTimer();
+      const entryId = payload.queueEntryId;
+      clearOverlayTimersForEntry(entryId);
+      activePlaybacksRef.current.set(entryId, payload);
+      syncNowPlayingFromMap();
+
       if (overlayVisible) {
-        activeOverlayEntryIdRef.current = payload.queueEntryId;
+        activeOverlayEntryIdsRef.current.add(entryId);
       }
+
       const elapsedMs = computeTargetPositionMs(
         payload.startAtMs,
         clockOffsetRef.current,
@@ -349,35 +404,35 @@ function MainApp() {
 
       if (overlayVisible) {
         const outDelayMs = Math.max(0, remainingMs - HOLOGRAM_OUT_LEAD_MS);
-        overlayHologramOutTimerRef.current = window.setTimeout(() => {
-          overlayHologramOutTimerRef.current = null;
-          if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
-            playHologramOutOnce(payload.queueEntryId);
+        const outTimerId = window.setTimeout(() => {
+          overlayHologramOutTimersRef.current.delete(entryId);
+          if (activeOverlayEntryIdsRef.current.has(entryId)) {
+            playHologramOutOnce(entryId);
           }
         }, outDelayMs);
+        overlayHologramOutTimersRef.current.set(entryId, outTimerId);
       }
 
-      overlayHideTimerRef.current = window.setTimeout(() => {
-        overlayHideTimerRef.current = null;
-        if (
-          overlayVisible &&
-          activeOverlayEntryIdRef.current === payload.queueEntryId
-        ) {
-          activeOverlayEntryIdRef.current = null;
-          playHologramOutOnce(payload.queueEntryId);
+      const hideTimerId = window.setTimeout(() => {
+        overlayHideTimersRef.current.delete(entryId);
+        if (overlayVisible && activeOverlayEntryIdsRef.current.delete(entryId)) {
+          playHologramOutOnce(entryId);
           enqueueOverlayTask(async () => {
-            await nativeBridge.hideOverlay(payload.queueEntryId);
+            await nativeBridge.hideOverlay(entryId);
           });
         }
-        setNowPlaying((prev) =>
-          prev?.queueEntryId === payload.queueEntryId ? null : prev,
-        );
-        setVoteSkip((prev) =>
-          prev?.queueEntryId === payload.queueEntryId ? null : prev,
-        );
+        activePlaybacksRef.current.delete(entryId);
+        syncNowPlayingFromMap();
+        setVoteSkip((prev) => (prev?.queueEntryId === entryId ? null : prev));
       }, remainingMs + 250);
+      overlayHideTimersRef.current.set(entryId, hideTimerId);
     },
-    [clearOverlayHideTimer, enqueueOverlayTask, playHologramOutOnce],
+    [
+      clearOverlayTimersForEntry,
+      enqueueOverlayTask,
+      playHologramOutOnce,
+      syncNowPlayingFromMap,
+    ],
   );
 
   const buildAuthenticatedPayload = useCallback(
@@ -397,6 +452,10 @@ function MainApp() {
 
   const dispatchOverlayPrepare = useCallback(
     (payload: PlaybackPayload) => {
+      const entryId = payload.queueEntryId;
+      activePlaybacksRef.current.set(entryId, payload);
+      syncNowPlayingFromMap();
+
       if (
         !shouldPlayOverlayForEvent(
           presenceRef.current,
@@ -406,38 +465,39 @@ function MainApp() {
       ) {
         return;
       }
-      clearOverlayHideTimer();
+
+      clearOverlayTimersForEntry(entryId);
       const authedPayload = buildAuthenticatedPayload(payload);
-      const isNewOverlayClip =
-        activeOverlayEntryIdRef.current !== payload.queueEntryId;
-      activeOverlayEntryIdRef.current = payload.queueEntryId;
+      const isNewOverlayClip = !activeOverlayEntryIdsRef.current.has(entryId);
+      activeOverlayEntryIdsRef.current.add(entryId);
       if (isNewOverlayClip) {
-        hologramOutPlayedForEntryIdRef.current = null;
+        hologramOutPlayedEntryIdsRef.current.delete(entryId);
         retroSounds.playHologramIn();
       }
+
       const prepareFallbackMs = PREBUFFER_LEAD_MS + payload.durationMs + 2500;
-      overlayHologramOutTimerRef.current = window.setTimeout(() => {
-        overlayHologramOutTimerRef.current = null;
-        if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
-          playHologramOutOnce(payload.queueEntryId);
+      const outTimerId = window.setTimeout(() => {
+        overlayHologramOutTimersRef.current.delete(entryId);
+        if (activeOverlayEntryIdsRef.current.has(entryId)) {
+          playHologramOutOnce(entryId);
         }
       }, Math.max(0, PREBUFFER_LEAD_MS + payload.durationMs - HOLOGRAM_OUT_LEAD_MS));
-      overlayHideTimerRef.current = window.setTimeout(() => {
-        overlayHideTimerRef.current = null;
-        if (activeOverlayEntryIdRef.current === payload.queueEntryId) {
-          activeOverlayEntryIdRef.current = null;
-          playHologramOutOnce(payload.queueEntryId);
-          setNowPlaying((prev) =>
-            prev?.queueEntryId === payload.queueEntryId ? null : prev,
-          );
-          setVoteSkip((prev) =>
-            prev?.queueEntryId === payload.queueEntryId ? null : prev,
-          );
+      overlayHologramOutTimersRef.current.set(entryId, outTimerId);
+
+      const hideTimerId = window.setTimeout(() => {
+        overlayHideTimersRef.current.delete(entryId);
+        if (activeOverlayEntryIdsRef.current.delete(entryId)) {
+          playHologramOutOnce(entryId);
+          activePlaybacksRef.current.delete(entryId);
+          syncNowPlayingFromMap();
+          setVoteSkip((prev) => (prev?.queueEntryId === entryId ? null : prev));
           enqueueOverlayTask(async () => {
-            await nativeBridge.hideOverlay(payload.queueEntryId);
+            await nativeBridge.hideOverlay(entryId);
           });
         }
       }, prepareFallbackMs);
+      overlayHideTimersRef.current.set(entryId, hideTimerId);
+
       enqueueOverlayTask(async () => {
         await nativeBridge.showOverlay(authedPayload);
         await nativeBridge.sendOverlayCommand({
@@ -449,26 +509,28 @@ function MainApp() {
     },
     [
       buildAuthenticatedPayload,
-      clearOverlayHideTimer,
+      clearOverlayTimersForEntry,
       enqueueOverlayTask,
       playHologramOutOnce,
+      syncNowPlayingFromMap,
     ],
   );
 
   const dispatchOverlayStart = useCallback(
     (payload: PlaybackPayload) => {
+      const entryId = payload.queueEntryId;
       const canPlayOverlay = shouldPlayOverlayForEvent(
         presenceRef.current,
         activeRoomIdRef.current,
         payload.roomId,
       );
-      const alreadyPrepared = activeOverlayEntryIdRef.current === payload.queueEntryId;
+      const alreadyPrepared = activeOverlayEntryIdsRef.current.has(entryId);
       scheduleOverlayCompletionCleanup(payload, canPlayOverlay);
       if (!canPlayOverlay) {
         return;
       }
       if (!alreadyPrepared) {
-        hologramOutPlayedForEntryIdRef.current = null;
+        hologramOutPlayedEntryIdsRef.current.delete(entryId);
         retroSounds.playHologramIn();
       }
       const authedPayload = buildAuthenticatedPayload(payload);
@@ -489,7 +551,11 @@ function MainApp() {
         });
       });
     },
-    [buildAuthenticatedPayload, enqueueOverlayTask, scheduleOverlayCompletionCleanup],
+    [
+      buildAuthenticatedPayload,
+      enqueueOverlayTask,
+      scheduleOverlayCompletionCleanup,
+    ],
   );
 
   const pushPresenceToast = useCallback(
@@ -982,7 +1048,6 @@ function MainApp() {
           setActiveRoom(msg.room);
           setMembers(msg.members);
           setQueue(msg.queue);
-          setNowPlaying(msg.nowPlaying);
           setVoteSkip(msg.voteSkip ?? null);
           setChatMessages((msg.chatMessages ?? []).slice(-CHAT_ROOM_HISTORY_LIMIT));
           saveLastRoomId(msg.room.id);
@@ -993,19 +1058,42 @@ function MainApp() {
               : [...prev, msg.room];
           });
 
-          if (msg.nowPlaying) {
+          const activeList =
+            msg.activePlaybacks && msg.activePlaybacks.length > 0
+              ? msg.activePlaybacks
+              : msg.nowPlaying
+                ? [msg.nowPlaying]
+                : [];
+          const validActive = activeList.filter((clip) => {
             const elapsedMs = computeTargetPositionMs(
-              msg.nowPlaying.startAtMs,
+              clip.startAtMs,
               clockOffsetRef.current,
               Date.now(),
             );
-            if (elapsedMs < msg.nowPlaying.durationMs - 500) {
-              dispatchOverlayStart(msg.nowPlaying);
-            } else {
-              stopOverlayNow();
-            }
-          } else {
+            return elapsedMs < clip.durationMs - 500;
+          });
+
+          if (validActive.length === 0) {
             stopOverlayNow();
+          } else {
+            const validIds = new Set(validActive.map((c) => c.queueEntryId));
+            for (const existingId of [...activeOverlayEntryIdsRef.current]) {
+              if (!validIds.has(existingId)) {
+                stopSingleOverlay(existingId);
+              }
+            }
+            for (const existingId of [...activePlaybacksRef.current.keys()]) {
+              if (!validIds.has(existingId)) {
+                activePlaybacksRef.current.delete(existingId);
+              }
+            }
+            for (const clip of validActive) {
+              activePlaybacksRef.current.set(clip.queueEntryId, clip);
+              if (!activeOverlayEntryIdsRef.current.has(clip.queueEntryId)) {
+                dispatchOverlayStart(clip);
+              }
+            }
+            syncNowPlayingFromMap();
           }
           break;
         }
@@ -1050,7 +1138,6 @@ function MainApp() {
 
         case "playback:prepare": {
           if (msg.roomId === activeRoomIdRef.current) {
-            setNowPlaying(msg);
             setVoteSkip(null);
             dispatchOverlayPrepare(msg);
           }
@@ -1059,7 +1146,6 @@ function MainApp() {
 
         case "playback:start": {
           if (msg.roomId === activeRoomIdRef.current) {
-            setNowPlaying(msg);
             dispatchOverlayStart(msg);
           }
           break;
@@ -1067,14 +1153,10 @@ function MainApp() {
 
         case "playback:skip": {
           if (msg.roomId === activeRoomIdRef.current) {
-            setVoteSkip(null);
-            setNowPlaying((prev) => {
-              if (!prev || prev.queueEntryId === msg.queueEntryId) {
-                stopOverlayNow();
-                return null;
-              }
-              return prev;
-            });
+            setVoteSkip((prev) =>
+              prev?.queueEntryId === msg.queueEntryId ? null : prev,
+            );
+            stopSingleOverlay(msg.queueEntryId);
             void fetchRoomHistory(msg.roomId);
           }
           break;
@@ -1218,7 +1300,7 @@ function MainApp() {
       if (wsClientRef.current === client) {
         wsClientRef.current = null;
       }
-      clearOverlayHideTimer();
+      clearAllOverlayTimers();
     };
   }, [
     user?.id,
@@ -1226,7 +1308,7 @@ function MainApp() {
     serverBaseUrl,
     isTauri,
     clearAllChatOverlays,
-    clearOverlayHideTimer,
+    clearAllOverlayTimers,
     dispatchOverlayPrepare,
     dispatchOverlayStart,
     fetchRoomHistory,
@@ -1236,6 +1318,8 @@ function MainApp() {
     refreshRoomsList,
     scheduleChatOverlayExitSound,
     stopOverlayNow,
+    stopSingleOverlay,
+    syncNowPlayingFromMap,
     triggerNudgeShake,
   ]);
 

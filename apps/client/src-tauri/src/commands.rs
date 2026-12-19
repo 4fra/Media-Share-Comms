@@ -14,7 +14,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 use crate::chat_overlay;
 use crate::toast_overlay;
-use crate::overlay::{self, OverlayCommandEvent, OverlayPosition};
+use crate::overlay::{self, OverlayCommandEvent, OverlayPosition, OverlayWindowInitState};
 use crate::tray::{self, PresenceStatus};
 use crate::ui_scale;
 
@@ -94,8 +94,14 @@ pub fn set_ui_scale(app: AppHandle, scale: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn show_overlay(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
-    overlay::show_overlay(&app, payload)
+pub async fn show_overlay(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
+    // CRITICAL (Windows WebView2 + Linux GTK): Creating a new WebviewWindow via
+    // `WebviewWindowBuilder::build()` from a synchronous command runs on the main UI
+    // thread and deadlocks the event loop on Windows. Running inside an async command
+    // via `spawn_blocking` guarantees off-main-thread window creation on all platforms.
+    tauri::async_runtime::spawn_blocking(move || overlay::show_overlay(&app, payload))
+        .await
+        .map_err(|err| format!("Overlay task join error: {err}"))?
 }
 
 #[tauri::command]
@@ -122,10 +128,11 @@ pub fn save_overlay_position(
 #[tauri::command]
 pub fn resize_overlay_for_aspect(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    overlay::resize_overlay_for_aspect(&app, width, height)
+    overlay::resize_overlay_for_aspect(&app, &window, width, height)
 }
 
 #[tauri::command]
@@ -134,6 +141,14 @@ pub fn send_overlay_command(
     command: OverlayCommandEvent,
 ) -> Result<(), String> {
     overlay::send_overlay_command(&app, command)
+}
+
+#[tauri::command]
+pub fn get_overlay_window_state(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> OverlayWindowInitState {
+    overlay::get_overlay_window_state(&app, &window)
 }
 
 #[tauri::command]

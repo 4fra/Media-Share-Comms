@@ -139,6 +139,7 @@ pub fn run() {
             commands::save_overlay_position,
             commands::resize_overlay_for_aspect,
             commands::send_overlay_command,
+            commands::get_overlay_window_state,
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
             commands::push_toast_overlay,

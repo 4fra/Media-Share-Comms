@@ -170,7 +170,10 @@ export class WsHub implements WsHubCoordinator {
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
   private readonly userLastNudgeAtMs = new Map<string, number>();
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
-  private readonly roomPlayback = new Map<string, ActiveRoomPlayback>();
+  private readonly roomPlayback = new Map<
+    string,
+    Map<string, ActiveRoomPlayback>
+  >();
   private readonly roomLocks = new Map<string, Promise<void>>();
   private readonly roomChatHistory = new Map<string, ChatMessage[]>();
   private readonly userChatTimestamps = new Map<string, number[]>();
@@ -364,8 +367,31 @@ export class WsHub implements WsHubCoordinator {
     return this.userConnections.size;
   }
 
+  private getLatestRoomPlayback(roomId: string): ActiveRoomPlayback | null {
+    const roomMap = this.roomPlayback.get(roomId);
+    if (!roomMap || roomMap.size === 0) {
+      return null;
+    }
+    let latest: ActiveRoomPlayback | null = null;
+    for (const active of roomMap.values()) {
+      latest = active;
+    }
+    return latest;
+  }
+
+  private removeRoomPlayback(roomId: string, queueEntryId: string): void {
+    const roomMap = this.roomPlayback.get(roomId);
+    if (!roomMap) {
+      return;
+    }
+    roomMap.delete(queueEntryId);
+    if (roomMap.size === 0) {
+      this.roomPlayback.delete(roomId);
+    }
+  }
+
   getRoomVoteSkipState(roomId: string): VoteSkipState | null {
-    const active = this.roomPlayback.get(roomId);
+    const active = this.getLatestRoomPlayback(roomId);
     if (!active) {
       return null;
     }
@@ -386,8 +412,20 @@ export class WsHub implements WsHubCoordinator {
     return this.userPresence.get(userId) ?? "online";
   }
 
+  getRoomActivePlaybacks(roomId: string): PlaybackPayload[] {
+    const roomMap = this.roomPlayback.get(roomId);
+    if (!roomMap || roomMap.size === 0) {
+      return [];
+    }
+    const nowMs = this.now();
+    return [...roomMap.values()].map((active) => ({
+      ...active.payload,
+      serverTimeMs: nowMs,
+    }));
+  }
+
   getRoomNowPlaying(roomId: string): PlaybackPayload | null {
-    const active = this.roomPlayback.get(roomId);
+    const active = this.getLatestRoomPlayback(roomId);
     if (!active) {
       return null;
     }
@@ -409,11 +447,14 @@ export class WsHub implements WsHubCoordinator {
   ): Promise<SkipClipResult> {
     return this.withRoomLock(roomId, async () => {
       const nowMs = this.now();
-      const active = this.roomPlayback.get(roomId);
+      const roomMap = this.roomPlayback.get(roomId);
+      const active = queueEntryId
+        ? roomMap?.get(queueEntryId) ?? null
+        : this.getLatestRoomPlayback(roomId);
 
-      if (active && (!queueEntryId || active.queueEntryId === queueEntryId)) {
+      if (active) {
         this.clearRoomPlaybackTimers(active);
-        this.roomPlayback.delete(roomId);
+        this.removeRoomPlayback(roomId, active.queueEntryId);
         await this.repo.markQueueEntrySkipped(
           active.queueEntryId,
           roomId,
@@ -428,7 +469,7 @@ export class WsHub implements WsHubCoordinator {
           serverTimeMs: nowMs,
         });
 
-        await this.startNextClipLocked(roomId);
+        await this.startAllQueuedClipsLocked(roomId);
         return { skipped: true, found: true };
       }
 
@@ -468,9 +509,11 @@ export class WsHub implements WsHubCoordinator {
   async clearRoomQueue(roomId: string, actor: ModerationActor): Promise<void> {
     await this.withRoomLock(roomId, async () => {
       const nowMs = this.now();
-      const active = this.roomPlayback.get(roomId);
-      if (active) {
-        this.clearRoomPlaybackTimers(active);
+      const roomMap = this.roomPlayback.get(roomId);
+      if (roomMap) {
+        for (const active of roomMap.values()) {
+          this.clearRoomPlaybackTimers(active);
+        }
         this.roomPlayback.delete(roomId);
       }
 
@@ -598,8 +641,8 @@ export class WsHub implements WsHubCoordinator {
         };
       }
 
-      const active = this.roomPlayback.get(roomId);
-      if (!active) {
+      const roomMap = this.roomPlayback.get(roomId);
+      if (!roomMap || roomMap.size === 0) {
         return {
           ok: false,
           statusCode: 404,
@@ -608,7 +651,11 @@ export class WsHub implements WsHubCoordinator {
         };
       }
 
-      if (queueEntryId && active.queueEntryId !== queueEntryId) {
+      const active = queueEntryId
+        ? roomMap.get(queueEntryId)
+        : this.getLatestRoomPlayback(roomId);
+
+      if (!active) {
         return {
           ok: false,
           statusCode: 409,
@@ -640,7 +687,7 @@ export class WsHub implements WsHubCoordinator {
 
       if (votes >= required) {
         this.clearRoomPlaybackTimers(active);
-        this.roomPlayback.delete(roomId);
+        this.removeRoomPlayback(roomId, active.queueEntryId);
         await this.repo.markQueueEntrySkipped(
           active.queueEntryId,
           roomId,
@@ -655,7 +702,7 @@ export class WsHub implements WsHubCoordinator {
           serverTimeMs: nowMs,
         });
 
-        await this.startNextClipLocked(roomId);
+        await this.startAllQueuedClipsLocked(roomId);
         return {
           ok: true,
           queueEntryId: active.queueEntryId,
@@ -830,8 +877,10 @@ export class WsHub implements WsHubCoordinator {
     this.events.off("media:enqueued", this.onMediaEnqueuedListener);
     this.events.off("media:deleted", this.onMediaDeletedListener);
 
-    for (const active of this.roomPlayback.values()) {
-      this.clearRoomPlaybackTimers(active);
+    for (const roomMap of this.roomPlayback.values()) {
+      for (const active of roomMap.values()) {
+        this.clearRoomPlaybackTimers(active);
+      }
     }
     this.roomPlayback.clear();
 
@@ -1593,60 +1642,64 @@ export class WsHub implements WsHubCoordinator {
       if (this.shuttingDown) {
         return;
       }
-      const active = this.roomPlayback.get(roomId);
-      if (!active || active.voteSkipVoters.size === 0) {
+      const roomMap = this.roomPlayback.get(roomId);
+      if (!roomMap || roomMap.size === 0) {
         return;
-      }
-
-      if (inactiveUserId) {
-        active.voteSkipVoters.delete(inactiveUserId);
       }
 
       const required = computeVoteSkipThreshold(
         this.getRoomActiveNonAfkCount(roomId),
       );
-      const votes = active.voteSkipVoters.size;
       const nowMs = this.now();
 
-      if (votes >= required && votes > 0) {
-        const lastVoterId = [...active.voteSkipVoters].pop();
-        const lastVoter = lastVoterId
-          ? await this.repo.findUserById(lastVoterId)
-          : null;
-        const actor: ModerationActor = {
-          id: lastVoter?.id ?? active.payload.sender.id,
-          username: lastVoter?.username ?? active.payload.sender.username,
-        };
+      for (const active of [...roomMap.values()]) {
+        if (active.voteSkipVoters.size === 0) {
+          continue;
+        }
+        if (inactiveUserId) {
+          active.voteSkipVoters.delete(inactiveUserId);
+        }
 
-        this.clearRoomPlaybackTimers(active);
-        this.roomPlayback.delete(roomId);
-        await this.repo.markQueueEntrySkipped(
-          active.queueEntryId,
-          roomId,
-          new Date(nowMs),
-        );
+        const votes = active.voteSkipVoters.size;
+
+        if (votes >= required && votes > 0) {
+          const lastVoterId = [...active.voteSkipVoters].pop();
+          const lastVoter = lastVoterId
+            ? await this.repo.findUserById(lastVoterId)
+            : null;
+          const actor: ModerationActor = {
+            id: lastVoter?.id ?? active.payload.sender.id,
+            username: lastVoter?.username ?? active.payload.sender.username,
+          };
+
+          this.clearRoomPlaybackTimers(active);
+          this.removeRoomPlayback(roomId, active.queueEntryId);
+          await this.repo.markQueueEntrySkipped(
+            active.queueEntryId,
+            roomId,
+            new Date(nowMs),
+          );
+
+          this.broadcastToRoom(roomId, {
+            type: "playback:skip",
+            roomId,
+            queueEntryId: active.queueEntryId,
+            skippedBy: actor,
+            serverTimeMs: nowMs,
+          });
+          continue;
+        }
 
         this.broadcastToRoom(roomId, {
-          type: "playback:skip",
+          type: "playback:vote_skip_state",
           roomId,
           queueEntryId: active.queueEntryId,
-          skippedBy: actor,
+          votes,
+          required,
+          voterUserIds: [...active.voteSkipVoters],
           serverTimeMs: nowMs,
         });
-
-        await this.startNextClipLocked(roomId);
-        return;
       }
-
-      this.broadcastToRoom(roomId, {
-        type: "playback:vote_skip_state",
-        roomId,
-        queueEntryId: active.queueEntryId,
-        votes,
-        required,
-        voterUserIds: [...active.voteSkipVoters],
-        serverTimeMs: nowMs,
-      });
     });
   }
 
@@ -1678,58 +1731,47 @@ export class WsHub implements WsHubCoordinator {
       if (this.shuttingDown) {
         return;
       }
-
-      const active = this.roomPlayback.get(roomId);
-      if (active) {
-        const queue = await this.loadQueueEntries(roomId);
-        this.broadcastToRoom(roomId, {
-          type: "queue:state",
-          roomId,
-          queue,
-          serverTimeMs: this.now(),
-        });
-        return;
-      }
-
-      await this.startNextClipLocked(roomId);
+      // Immediate concurrent playback: start every newly queued clip right away
+      // alongside any already-playing clips instead of waiting in a FIFO queue.
+      await this.startAllQueuedClipsLocked(roomId);
     });
   }
 
   private async handleMediaDeleted(mediaItemId: string): Promise<void> {
-    const affectedRoomIds: string[] = [];
-    for (const [roomId, active] of this.roomPlayback.entries()) {
-      if (active.payload.clipId === mediaItemId) {
-        affectedRoomIds.push(roomId);
+    const affected: Array<{ roomId: string; queueEntryId: string }> = [];
+    for (const [roomId, roomMap] of this.roomPlayback.entries()) {
+      for (const active of roomMap.values()) {
+        if (active.payload.clipId === mediaItemId) {
+          affected.push({ roomId, queueEntryId: active.queueEntryId });
+        }
       }
     }
 
-    for (const roomId of affectedRoomIds) {
+    for (const { roomId, queueEntryId } of affected) {
       await this.withRoomLock(roomId, async () => {
-        const active = this.roomPlayback.get(roomId);
+        const roomMap = this.roomPlayback.get(roomId);
+        const active = roomMap?.get(queueEntryId);
         if (!active || active.payload.clipId !== mediaItemId) {
           return;
         }
         this.clearRoomPlaybackTimers(active);
-        this.roomPlayback.delete(roomId);
+        this.removeRoomPlayback(roomId, queueEntryId);
         await this.repo.markQueueEntrySkipped(
           active.queueEntryId,
           roomId,
           new Date(this.now()),
         );
-        await this.startNextClipLocked(roomId);
       });
     }
   }
 
-  private async startNextClipLocked(roomId: string): Promise<void> {
+  private async startAllQueuedClipsLocked(roomId: string): Promise<void> {
     if (this.shuttingDown) {
       return;
     }
 
     const queuedRecords = await this.repo.listQueuedEntries(roomId);
-    const nextRecord = queuedRecords[0];
-
-    if (!nextRecord) {
+    if (queuedRecords.length === 0) {
       this.broadcastToRoom(roomId, {
         type: "queue:state",
         roomId,
@@ -1739,92 +1781,100 @@ export class WsHub implements WsHubCoordinator {
       return;
     }
 
-    const startedAtMs = this.now();
-    const marked = await this.repo.markQueueEntryPlaying(
-      nextRecord.id,
-      new Date(startedAtMs),
-    );
-    if (!marked) {
-      const refreshedQueue = await this.loadQueueEntries(roomId);
-      this.broadcastToRoom(roomId, {
-        type: "queue:state",
-        roomId,
-        queue: refreshedQueue,
-        serverTimeMs: this.now(),
-      });
-      return;
+    let roomMap = this.roomPlayback.get(roomId);
+    if (!roomMap) {
+      roomMap = new Map<string, ActiveRoomPlayback>();
+      this.roomPlayback.set(roomId, roomMap);
     }
 
-    const remainingQueue = queuedRecords.slice(1).map(toQueueEntry);
-    const startAtMs = startedAtMs + PREBUFFER_LEAD_MS;
-    const durationMs = clampDurationMs(nextRecord.media.durationMs);
+    const preparedPayloads: PlaybackPayload[] = [];
+    const remainingRecords: WsQueueEntryRecord[] = [];
 
-    const payload: PlaybackPayload = {
-      roomId,
-      queueEntryId: nextRecord.id,
-      clipId: nextRecord.media.id,
-      mediaUrl: `/api/media/${nextRecord.media.id}`,
-      mediaType: nextRecord.media.kind,
-      title: nextRecord.media.title,
-      durationMs,
-      sender: nextRecord.sender,
-      serverTimeMs: startedAtMs,
-      startAtMs,
-    };
-
-    const activeState: ActiveRoomPlayback = {
-      queueEntryId: nextRecord.id,
-      payload,
-      voteSkipVoters: new Set<string>(),
-      startTimer: null,
-      endTimer: null,
-    };
-
-    activeState.startTimer = setTimeout(() => {
-      const current = this.roomPlayback.get(roomId);
-      if (
-        this.shuttingDown ||
-        !current ||
-        current.queueEntryId !== nextRecord.id
-      ) {
-        return;
-      }
-      current.startTimer = null;
-      const startPayload: PlaybackPayload = {
-        ...current.payload,
-        serverTimeMs: this.now(),
-      };
-      current.payload = startPayload;
-      this.broadcastToRoom(roomId, {
-        type: "playback:start",
-        ...startPayload,
-      });
-    }, PREBUFFER_LEAD_MS);
-
-    activeState.endTimer = setTimeout(() => {
-      void this.finishClipAndAdvance(roomId, nextRecord.id).catch(
-        (err: unknown) => {
-          this.logger?.error(
-            { err, roomId, queueEntryId: nextRecord.id },
-            "Failed to finish clip and advance FIFO queue",
-          );
-        },
+    for (const record of queuedRecords) {
+      const startedAtMs = this.now();
+      const marked = await this.repo.markQueueEntryPlaying(
+        record.id,
+        new Date(startedAtMs),
       );
-    }, PREBUFFER_LEAD_MS + durationMs);
+      if (!marked) {
+        remainingRecords.push(record);
+        continue;
+      }
 
-    this.roomPlayback.set(roomId, activeState);
+      const startAtMs = startedAtMs + PREBUFFER_LEAD_MS;
+      const durationMs = clampDurationMs(record.media.durationMs);
+
+      const payload: PlaybackPayload = {
+        roomId,
+        queueEntryId: record.id,
+        clipId: record.media.id,
+        mediaUrl: `/api/media/${record.media.id}`,
+        mediaType: record.media.kind,
+        title: record.media.title,
+        durationMs,
+        sender: record.sender,
+        serverTimeMs: startedAtMs,
+        startAtMs,
+      };
+
+      const activeState: ActiveRoomPlayback = {
+        queueEntryId: record.id,
+        payload,
+        voteSkipVoters: new Set<string>(),
+        startTimer: null,
+        endTimer: null,
+      };
+
+      activeState.startTimer = setTimeout(() => {
+        const currentMap = this.roomPlayback.get(roomId);
+        const current = currentMap?.get(record.id);
+        if (this.shuttingDown || !current) {
+          return;
+        }
+        current.startTimer = null;
+        const startPayload: PlaybackPayload = {
+          ...current.payload,
+          serverTimeMs: this.now(),
+        };
+        current.payload = startPayload;
+        this.broadcastToRoom(roomId, {
+          type: "playback:start",
+          ...startPayload,
+        });
+      }, PREBUFFER_LEAD_MS);
+
+      activeState.endTimer = setTimeout(() => {
+        void this.finishClipAndAdvance(roomId, record.id).catch(
+          (err: unknown) => {
+            this.logger?.error(
+              { err, roomId, queueEntryId: record.id },
+              "Failed to finish concurrent clip",
+            );
+          },
+        );
+      }, PREBUFFER_LEAD_MS + durationMs);
+
+      roomMap.set(record.id, activeState);
+      preparedPayloads.push(payload);
+    }
+
+    if (roomMap.size === 0) {
+      this.roomPlayback.delete(roomId);
+    }
 
     this.broadcastToRoom(roomId, {
       type: "queue:state",
       roomId,
-      queue: remainingQueue,
-      serverTimeMs: startedAtMs,
+      queue: remainingRecords.map(toQueueEntry),
+      serverTimeMs: this.now(),
     });
 
-    this.broadcastToRoom(roomId, {
-      type: "playback:prepare",
-      ...payload,
-    });
+    for (const payload of preparedPayloads) {
+      this.broadcastToRoom(roomId, {
+        type: "playback:prepare",
+        ...payload,
+      });
+    }
   }
 
   private async finishClipAndAdvance(
@@ -1836,20 +1886,21 @@ export class WsHub implements WsHubCoordinator {
         return;
       }
 
-      const active = this.roomPlayback.get(roomId);
-      if (!active || active.queueEntryId !== queueEntryId) {
+      const roomMap = this.roomPlayback.get(roomId);
+      const active = roomMap?.get(queueEntryId);
+      if (!active) {
         return;
       }
 
       this.clearRoomPlaybackTimers(active);
-      this.roomPlayback.delete(roomId);
+      this.removeRoomPlayback(roomId, queueEntryId);
 
       await this.repo.markQueueEntryPlayed(
         queueEntryId,
         new Date(this.now()),
       );
 
-      await this.startNextClipLocked(roomId);
+      await this.startAllQueuedClipsLocked(roomId);
     });
   }
 
@@ -1874,6 +1925,7 @@ export class WsHub implements WsHubCoordinator {
       ),
       queue,
       nowPlaying: this.getRoomNowPlaying(room.id),
+      activePlaybacks: this.getRoomActivePlaybacks(room.id),
       voteSkip: this.getRoomVoteSkipState(room.id),
       chatMessages: this.getRoomChatHistory(room.id),
       serverTimeMs: this.now(),

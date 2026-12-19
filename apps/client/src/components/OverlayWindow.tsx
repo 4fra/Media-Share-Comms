@@ -51,6 +51,7 @@ export function isAutoplayNotAllowedError(err: unknown): boolean {
 
 /**
  * Dedicated floating non-closable Tactical Phosphor HUD overlay player (`?window=overlay`).
+ * Supports concurrent pooled overlay windows (`overlay`, `overlay_1`, `overlay_2`, ...).
  * Has NO close (`X`) button; top drag bar supports moving via `data-tauri-drag-region`.
  */
 export function OverlayWindow() {
@@ -68,6 +69,7 @@ export function OverlayWindow() {
   const audioRef = useRef(initialAudio);
   const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
+  const startedEntryIdRef = useRef<string | null>(null);
   const lastReportedAspectRef = useRef<string | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
@@ -187,6 +189,7 @@ export function OverlayWindow() {
     clearPlaybackTimers();
     releaseVideoElement();
     clipRef.current = null;
+    startedEntryIdRef.current = null;
     lastReportedAspectRef.current = null;
     autoplayBlockedRef.current = false;
     setActiveClip(null);
@@ -366,7 +369,22 @@ export function OverlayWindow() {
   }
 
   useEffect(() => {
-    const handleCommand = (command: OverlayCommandEvent) => {
+    let disposed = false;
+    let receivedLifecycleEvent = false;
+
+    const handleCommand = (
+      command: OverlayCommandEvent,
+      fromInitHydration = false,
+    ) => {
+      if (
+        !fromInitHydration &&
+        (command.type === "prepare" ||
+          command.type === "start" ||
+          command.type === "stop")
+      ) {
+        receivedLifecycleEvent = true;
+      }
+
       switch (command.type) {
         case "set_audio": {
           const nextAudio = {
@@ -392,6 +410,7 @@ export function OverlayWindow() {
           activeRunIdRef.current += 1;
           const runId = activeRunIdRef.current;
           clearPlaybackTimers();
+          startedEntryIdRef.current = null;
           autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
 
@@ -424,6 +443,11 @@ export function OverlayWindow() {
         }
 
         case "start": {
+          if (startedEntryIdRef.current === command.payload.queueEntryId) {
+            break;
+          }
+          startedEntryIdRef.current = command.payload.queueEntryId;
+
           const wasSyncing =
             syncLockStateRef.current === "syncing" ||
             syncLockStateRef.current === "locking";
@@ -508,8 +532,56 @@ export function OverlayWindow() {
       }
     };
 
-    const unsubscribe = nativeBridge.onOverlayCommand(handleCommand);
+    const hydrateFromRustState = () => {
+      void nativeBridge.getOverlayWindowState().then((initState) => {
+        if (disposed || !initState) {
+          return;
+        }
+        if (initState.volume !== null && initState.muted !== null) {
+          handleCommand(
+            {
+              type: "set_audio",
+              volume: initState.volume,
+              muted: initState.muted,
+            },
+            true,
+          );
+        }
+        if (receivedLifecycleEvent) {
+          return;
+        }
+        if (initState.startPayload) {
+          handleCommand(
+            {
+              type: "start",
+              payload: initState.startPayload,
+              clockOffsetMs: initState.clockOffsetMs ?? 0,
+            },
+            true,
+          );
+        } else if (initState.preparePayload) {
+          handleCommand(
+            {
+              type: "prepare",
+              payload: initState.preparePayload,
+            },
+            true,
+          );
+        }
+      });
+    };
+
+    // Hydrate strictly AFTER the Tauri event listener is registered so there is
+    // zero race window between `listen()` completing and `getOverlayWindowState()`.
+    const unsubscribe = nativeBridge.onOverlayCommand(
+      (cmd) => {
+        handleCommand(cmd, false);
+      },
+      hydrateFromRustState,
+    );
+
     return () => {
+      disposed = true;
       activeRunIdRef.current += 1;
       unsubscribe();
       clearPlaybackTimers();
