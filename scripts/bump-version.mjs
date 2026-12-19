@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 
 const SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-const rawVersion = process.argv[2]?.trim() ?? "";
+const rawVersion = process.argv[2]?.trim().replace(/^v(?=\d)/, "") ?? "";
 
 if (!rawVersion || !SEMVER_REGEX.test(rawVersion)) {
   console.error(
-    "Usage: node scripts/bump-version.mjs <semver> (expected X.Y.Z or X.Y.Z-prerelease, e.g. 0.2.0)",
+    "Usage: node scripts/bump-version.mjs <semver> (expected [v]X.Y.Z or [v]X.Y.Z-prerelease, e.g. 0.2.0)",
   );
   process.exit(1);
 }
