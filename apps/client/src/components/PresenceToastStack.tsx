@@ -104,6 +104,8 @@ export function PresenceToastOverlayWindow() {
   const toastIdsRef = useRef<string[]>([]);
 
   useEffect(() => {
+    let disposed = false;
+
     const clearAllTimers = () => {
       for (const timerId of timersRef.current.values()) {
         window.clearTimeout(timerId);
@@ -112,7 +114,10 @@ export function PresenceToastOverlayWindow() {
       toastIdsRef.current = [];
     };
 
-    const unsubPush = nativeBridge.onPresenceToast((toast) => {
+    const handleIncomingToast = (toast: PresenceToastItem) => {
+      if (disposed) {
+        return;
+      }
       const prevIds = toastIdsRef.current;
       const nextIds = prevIds.includes(toast.id)
         ? prevIds.slice(-MAX_VISIBLE_TOASTS)
@@ -149,7 +154,23 @@ export function PresenceToastOverlayWindow() {
       }, TOAST_OVERLAY_TTL_MS);
 
       timersRef.current.set(toast.id, timerId);
-    });
+    };
+
+    const hydrateInitialToasts = () => {
+      void nativeBridge.getToastOverlayItems().then((initial) => {
+        if (disposed) {
+          return;
+        }
+        for (const item of initial) {
+          handleIncomingToast(item);
+        }
+      });
+    };
+
+    const unsubPush = nativeBridge.onPresenceToast(
+      handleIncomingToast,
+      hydrateInitialToasts,
+    );
 
     const unsubClear = nativeBridge.onPresenceToastClear(() => {
       clearAllTimers();
@@ -157,6 +178,7 @@ export function PresenceToastOverlayWindow() {
     });
 
     return () => {
+      disposed = true;
       unsubPush();
       unsubClear();
       clearAllTimers();

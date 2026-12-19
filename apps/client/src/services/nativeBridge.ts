@@ -99,17 +99,27 @@ export interface NativeBridge {
     handler: (command: OverlayCommandEvent) => void,
     onReady?: () => void,
   ): Unsubscribe;
+  notifyOverlayPresented(queueEntryId: string): Promise<void>;
+  onOverlayPresented(handler: (queueEntryId: string) => void): Unsubscribe;
 
   // Dedicated transparent click-through Walkie-Talkie chat overlay
   pushChatOverlayMessage(message: ChatMessage): Promise<void>;
   hideChatOverlay(): Promise<void>;
-  onChatOverlayMessage(handler: (message: ChatMessage) => void): Unsubscribe;
+  getChatOverlayMessages(): Promise<ChatMessage[]>;
+  onChatOverlayMessage(
+    handler: (message: ChatMessage) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
   onChatOverlayClear(handler: () => void): Unsubscribe;
 
   // Dedicated transparent click-through top-right presence toast overlay
   pushPresenceToast(toast: PresenceToastPayload): Promise<void>;
   hidePresenceToastOverlay(): Promise<void>;
-  onPresenceToast(handler: (toast: PresenceToastPayload) => void): Unsubscribe;
+  getToastOverlayItems(): Promise<PresenceToastPayload[]>;
+  onPresenceToast(
+    handler: (toast: PresenceToastPayload) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
   onPresenceToastClear(handler: () => void): Unsubscribe;
 
   // Theme sync between Main, Media Overlay, and Chat Overlay windows
@@ -145,6 +155,8 @@ const THEME_BROADCAST_CHANNEL = "media-share-comms:theme";
 const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
 const THEME_STORAGE_KEY = "msc:theme";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
+const OVERLAY_PRESENTED_EVENT = "overlay:presented";
+const OVERLAY_PRESENTED_BROADCAST_CHANNEL = "media-share-comms:overlay-presented";
 const CHAT_OVERLAY_MESSAGE_EVENT = "chat_overlay:message";
 const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
@@ -393,6 +405,50 @@ export const nativeBridge: NativeBridge = {
     };
   },
 
+  async notifyOverlayPresented(queueEntryId) {
+    if (isTauriEnvironment()) {
+      try {
+        await emitTo(MAIN_WINDOW_LABEL, OVERLAY_PRESENTED_EVENT, { queueEntryId });
+      } catch {
+        // Ignore if main webview is tearing down.
+      }
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(OVERLAY_PRESENTED_BROADCAST_CHANNEL);
+      channel.postMessage({ queueEntryId });
+      channel.close();
+    }
+  },
+
+  onOverlayPresented(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<{ queueEntryId?: unknown }>(
+        OVERLAY_PRESENTED_EVENT,
+        MAIN_WINDOW_LABEL,
+        (payload) => {
+          if (typeof payload?.queueEntryId === "string" && payload.queueEntryId.length > 0) {
+            handler(payload.queueEntryId);
+          }
+        },
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(OVERLAY_PRESENTED_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<{ queueEntryId?: unknown }>) => {
+      if (typeof event.data?.queueEntryId === "string" && event.data.queueEntryId.length > 0) {
+        handler(event.data.queueEntryId);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
   async pushChatOverlayMessage(message) {
     if (isTauriEnvironment()) {
       await invoke<void>("push_chat_overlay_message", { payload: message });
@@ -417,15 +473,25 @@ export const nativeBridge: NativeBridge = {
     }
   },
 
-  onChatOverlayMessage(handler) {
+  async getChatOverlayMessages() {
+    if (!isTauriEnvironment()) {
+      return [];
+    }
+    return invoke<ChatMessage[]>("get_chat_overlay_messages");
+  },
+
+  onChatOverlayMessage(handler, onReady) {
     if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? CHAT_OVERLAY_WINDOW_LABEL;
       return subscribeTauriEvent<ChatMessage>(
         CHAT_OVERLAY_MESSAGE_EVENT,
-        CHAT_OVERLAY_WINDOW_LABEL,
+        targetLabel,
         handler,
+        onReady,
       );
     }
     if (typeof BroadcastChannel === "undefined") {
+      onReady?.();
       return () => {};
     }
     const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
@@ -436,6 +502,7 @@ export const nativeBridge: NativeBridge = {
       }
     };
     channel.addEventListener("message", listener);
+    onReady?.();
     return () => {
       channel.removeEventListener("message", listener);
       channel.close();
@@ -444,9 +511,10 @@ export const nativeBridge: NativeBridge = {
 
   onChatOverlayClear(handler) {
     if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? CHAT_OVERLAY_WINDOW_LABEL;
       return subscribeTauriEvent<unknown>(
         CHAT_OVERLAY_CLEAR_EVENT,
-        CHAT_OVERLAY_WINDOW_LABEL,
+        targetLabel,
         () => {
           handler();
         },
@@ -493,15 +561,25 @@ export const nativeBridge: NativeBridge = {
     }
   },
 
-  onPresenceToast(handler) {
+  async getToastOverlayItems() {
+    if (!isTauriEnvironment()) {
+      return [];
+    }
+    return invoke<PresenceToastPayload[]>("get_toast_overlay_items");
+  },
+
+  onPresenceToast(handler, onReady) {
     if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? TOAST_OVERLAY_WINDOW_LABEL;
       return subscribeTauriEvent<PresenceToastPayload>(
         TOAST_OVERLAY_PUSH_EVENT,
-        TOAST_OVERLAY_WINDOW_LABEL,
+        targetLabel,
         handler,
+        onReady,
       );
     }
     if (typeof BroadcastChannel === "undefined") {
+      onReady?.();
       return () => {};
     }
     const channel = new BroadcastChannel(TOAST_OVERLAY_BROADCAST_CHANNEL);
@@ -512,6 +590,7 @@ export const nativeBridge: NativeBridge = {
       }
     };
     channel.addEventListener("message", listener);
+    onReady?.();
     return () => {
       channel.removeEventListener("message", listener);
       channel.close();
@@ -520,9 +599,10 @@ export const nativeBridge: NativeBridge = {
 
   onPresenceToastClear(handler) {
     if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? TOAST_OVERLAY_WINDOW_LABEL;
       return subscribeTauriEvent<unknown>(
         TOAST_OVERLAY_CLEAR_EVENT,
-        TOAST_OVERLAY_WINDOW_LABEL,
+        targetLabel,
         () => {
           handler();
         },

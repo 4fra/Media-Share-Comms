@@ -1,20 +1,42 @@
 //! Dedicated transparent click-through presence toast overlay window lifecycle
 //! and top-right monitor placement.
+//!
+//! Lazily creates the WebView window only when a toast arrives and destroys
+//! it cleanly once idle so zero background WebViews run when nothing is displayed.
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
+};
 
 use crate::overlay::{
     collect_monitors_from_webview, configure_overlay_no_focus_steal, hide_window_platform,
-    monitor_to_bounds, show_overlay_without_focus, MonitorBounds,
+    monitor_to_bounds, schedule_window_destroy, show_overlay_without_focus, MonitorBounds,
 };
 
 pub const TOAST_OVERLAY_WINDOW_LABEL: &str = "toast_overlay";
+pub const TOAST_OVERLAY_LABEL_PREFIX: &str = "toast_overlay_";
 pub const TOAST_OVERLAY_PUSH_EVENT: &str = "toast_overlay:push";
 pub const TOAST_OVERLAY_CLEAR_EVENT: &str = "toast_overlay:clear";
 
 pub const TOAST_OVERLAY_WIDTH_LOGICAL: u32 = 336;
 pub const TOAST_OVERLAY_HEIGHT_LOGICAL: u32 = 360;
 pub const TOAST_OVERLAY_MARGIN_LOGICAL: i32 = 12;
+const MAX_PENDING_TOASTS: usize = 4;
+
+pub fn is_toast_overlay_window_label(label: &str) -> bool {
+    label == TOAST_OVERLAY_WINDOW_LABEL || label.starts_with(TOAST_OVERLAY_LABEL_PREFIX)
+}
+
+#[derive(Default)]
+pub struct ToastOverlayState {
+    active_label: Mutex<Option<String>>,
+    next_seq: AtomicU64,
+    pending_toasts: Mutex<Vec<serde_json::Value>>,
+}
 
 /// Computes top-right screen coordinates for the presence toast overlay window
 /// inside the given monitor work area, clamped cleanly to monitor bounds.
@@ -89,59 +111,167 @@ fn place_toast_overlay_top_right(toast_window: &WebviewWindow, ui_scale: f64) {
     }
 }
 
-/// Initializes the hidden transparent click-through presence toast overlay window.
+fn create_toast_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::App("index.html?window=toast-overlay".into()),
+    )
+    .title("Presence Toast Overlay")
+    .inner_size(
+        f64::from(TOAST_OVERLAY_WIDTH_LOGICAL),
+        f64::from(TOAST_OVERLAY_HEIGHT_LOGICAL),
+    )
+    .resizable(false)
+    .visible(false)
+    .focused(false)
+    .always_on_top(true)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .closable(false)
+    .skip_taskbar(true)
+    .disable_drag_drop_handler();
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    }
+
+    let window = builder
+        .build()
+        .map_err(|err| format!("Failed to create toast overlay window '{label}': {err}"))?;
+
+    configure_overlay_no_focus_steal(&window);
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_skip_taskbar(true);
+    let ui_scale = crate::ui_scale::current_scale(app);
+    let _ = window.set_zoom(ui_scale);
+    place_toast_overlay_top_right(&window, ui_scale);
+
+    Ok(window)
+}
+
+/// No-op startup hook kept for compatibility — toast overlay windows are now created lazily.
 pub fn init_toast_overlay(app: &AppHandle) -> tauri::Result<()> {
     if let Some(toast_window) = app.get_webview_window(TOAST_OVERLAY_WINDOW_LABEL) {
         configure_overlay_no_focus_steal(&toast_window);
         let _ = toast_window.set_always_on_top(true);
         let _ = toast_window.set_skip_taskbar(true);
-        // Click-through cannot be applied on Linux before the hidden window has been
-        // realized; it is set in `push_toast_overlay` after showing it.
         let ui_scale = crate::ui_scale::current_scale(app);
         place_toast_overlay_top_right(&toast_window, ui_scale);
     }
     Ok(())
 }
 
-/// Repositions/resizes the presence toast overlay after a global UI scale change.
+/// Repositions/rescales the active toast overlay window (if any) after a global UI scale change.
 pub(crate) fn apply_ui_scale_to_window(app: &AppHandle, ui_scale: f64) {
-    if let Some(toast_window) = app.get_webview_window(TOAST_OVERLAY_WINDOW_LABEL) {
-        place_toast_overlay_top_right(&toast_window, ui_scale);
+    let active_label = app
+        .try_state::<ToastOverlayState>()
+        .and_then(|state| state.active_label.lock().ok().and_then(|g| g.clone()));
+    if let Some(label) = active_label {
+        if let Some(toast_window) = app.get_webview_window(&label) {
+            let _ = toast_window.set_zoom(ui_scale);
+            place_toast_overlay_top_right(&toast_window, ui_scale);
+        }
     }
 }
 
-/// Places and shows the transparent click-through presence toast overlay in the
-/// top-right corner of the primary monitor without stealing focus, and delivers
-/// the toast item to its webview.
+/// Returns buffered toasts for a freshly mounted toast overlay webview.
+pub fn get_toast_overlay_items(app: &AppHandle) -> Vec<serde_json::Value> {
+    let Some(state) = app.try_state::<ToastOverlayState>() else {
+        return Vec::new();
+    };
+    state
+        .pending_toasts
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Lazily creates or reuses the transparent click-through presence toast overlay
+/// without stealing focus, and delivers the toast item to its webview.
+/// MUST be invoked off the main UI thread (see `commands::push_toast_overlay`).
 pub fn push_toast_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), String> {
-    let toast_window = app
-        .get_webview_window(TOAST_OVERLAY_WINDOW_LABEL)
-        .ok_or_else(|| "Toast overlay window is not available".to_string())?;
+    let Some(state) = app.try_state::<ToastOverlayState>() else {
+        return Err("Toast overlay state is not initialized".to_string());
+    };
+
+    {
+        let mut pending = state
+            .pending_toasts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let new_id = payload.get("id").and_then(|v| v.as_str());
+        if let Some(id) = new_id {
+            pending.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id));
+        }
+        pending.push(payload.clone());
+        if pending.len() > MAX_PENDING_TOASTS {
+            let drain_count = pending.len() - MAX_PENDING_TOASTS;
+            pending.drain(0..drain_count);
+        }
+    }
+
+    let existing_label = state
+        .active_label
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let (label, toast_window) = if let Some(lbl) = existing_label {
+        if let Some(win) = app.get_webview_window(&lbl) {
+            (lbl, win)
+        } else {
+            let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let new_label = format!("{TOAST_OVERLAY_LABEL_PREFIX}{seq}");
+            let win = create_toast_overlay_window(app, &new_label)?;
+            *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(new_label.clone());
+            (new_label, win)
+        }
+    } else {
+        let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let new_label = format!("{TOAST_OVERLAY_LABEL_PREFIX}{seq}");
+        let win = create_toast_overlay_window(app, &new_label)?;
+        *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
+        (new_label, win)
+    };
 
     let ui_scale = crate::ui_scale::current_scale(app);
     place_toast_overlay_top_right(&toast_window, ui_scale);
     let _ = toast_window.set_always_on_top(true);
     let _ = toast_window.set_skip_taskbar(true);
     show_overlay_without_focus(&toast_window)?;
-    // Apply click-through only after the native window is visible/realized.
     let _ = toast_window.set_ignore_cursor_events(true);
 
-    app.emit_to(TOAST_OVERLAY_WINDOW_LABEL, TOAST_OVERLAY_PUSH_EVENT, &payload)
-        .map_err(|err| format!("Failed to emit toast overlay item: {err}"))?;
+    let _ = app.emit_to(&label, TOAST_OVERLAY_PUSH_EVENT, &payload);
 
     Ok(())
 }
 
-/// Clears active presence toast items and hides the toast overlay window.
+/// Clears active presence toast items, hides the toast overlay immediately,
+/// and destroys the WebView cleanly so zero idle memory is retained.
 pub fn hide_toast_overlay(app: &AppHandle) -> Result<(), String> {
-    let _ = app.emit_to(
-        TOAST_OVERLAY_WINDOW_LABEL,
-        TOAST_OVERLAY_CLEAR_EVENT,
-        &serde_json::json!({}),
-    );
+    let label_to_destroy = if let Some(state) = app.try_state::<ToastOverlayState>() {
+        if let Ok(mut pending) = state.pending_toasts.lock() {
+            pending.clear();
+        }
+        state
+            .active_label
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    } else {
+        None
+    };
 
-    if let Some(toast_window) = app.get_webview_window(TOAST_OVERLAY_WINDOW_LABEL) {
-        hide_window_platform(&toast_window)?;
+    if let Some(label) = label_to_destroy {
+        let _ = app.emit_to(&label, TOAST_OVERLAY_CLEAR_EVENT, &serde_json::json!({}));
+        if let Some(toast_window) = app.get_webview_window(&label) {
+            let _ = hide_window_platform(&toast_window);
+        }
+        schedule_window_destroy(app.clone(), label);
     }
 
     Ok(())

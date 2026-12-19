@@ -95,10 +95,6 @@ pub fn set_ui_scale(app: AppHandle, scale: f64) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn show_overlay(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
-    // CRITICAL (Windows WebView2 + Linux GTK): Creating a new WebviewWindow via
-    // `WebviewWindowBuilder::build()` from a synchronous command runs on the main UI
-    // thread and deadlocks the event loop on Windows. Running inside an async command
-    // via `spawn_blocking` guarantees off-main-thread window creation on all platforms.
     tauri::async_runtime::spawn_blocking(move || overlay::show_overlay(&app, payload))
         .await
         .map_err(|err| format!("Overlay task join error: {err}"))?
@@ -152,11 +148,15 @@ pub fn get_overlay_window_state(
 }
 
 #[tauri::command]
-pub fn push_chat_overlay_message(
+pub async fn push_chat_overlay_message(
     app: AppHandle,
     payload: serde_json::Value,
 ) -> Result<(), String> {
-    chat_overlay::push_chat_overlay_message(&app, payload)
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_overlay::push_chat_overlay_message(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Chat overlay task join error: {err}"))?
 }
 
 #[tauri::command]
@@ -165,16 +165,28 @@ pub fn hide_chat_overlay(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn push_toast_overlay(
+pub fn get_chat_overlay_messages(app: AppHandle) -> Vec<serde_json::Value> {
+    chat_overlay::get_chat_overlay_messages(&app)
+}
+
+#[tauri::command]
+pub async fn push_toast_overlay(
     app: AppHandle,
     payload: serde_json::Value,
 ) -> Result<(), String> {
-    toast_overlay::push_toast_overlay(&app, payload)
+    tauri::async_runtime::spawn_blocking(move || toast_overlay::push_toast_overlay(&app, payload))
+        .await
+        .map_err(|err| format!("Toast overlay task join error: {err}"))?
 }
 
 #[tauri::command]
 pub fn hide_toast_overlay(app: AppHandle) -> Result<(), String> {
     toast_overlay::hide_toast_overlay(&app)
+}
+
+#[tauri::command]
+pub fn get_toast_overlay_items(app: AppHandle) -> Vec<serde_json::Value> {
+    toast_overlay::get_toast_overlay_items(&app)
 }
 
 #[tauri::command]

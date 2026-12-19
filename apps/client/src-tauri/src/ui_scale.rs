@@ -118,18 +118,8 @@ pub fn get_ui_scale(app: &AppHandle) -> f64 {
     current_scale(app)
 }
 
-fn apply_zoom_to_window(app: &AppHandle, label: &str, scale: f64) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window(label) {
-        window
-            .set_zoom(scale)
-            .map_err(|err| format!("Failed to apply UI scale to '{label}' window: {err}"))?;
-    }
-    Ok(())
-}
-
 /// Applies the given UI scale to WebView zoom and window sizes/placements.
-/// The media overlay position is deliberately not rescaled here; transitions
-/// are handled by `set_ui_scale` using the previous scale.
+/// Media overlay slot geometries are rescaled by `set_ui_scale` using the previous scale.
 pub fn apply_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
     let scale = clamp_ui_scale(scale);
 
@@ -152,9 +142,6 @@ pub fn apply_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
     }
 
     overlay::apply_zoom_to_all_overlays(app, scale)?;
-    apply_zoom_to_window(app, chat_overlay::CHAT_OVERLAY_WINDOW_LABEL, scale)?;
-    apply_zoom_to_window(app, toast_overlay::TOAST_OVERLAY_WINDOW_LABEL, scale)?;
-
     chat_overlay::apply_ui_scale_to_window(app, scale);
     toast_overlay::apply_ui_scale_to_window(app, scale);
 

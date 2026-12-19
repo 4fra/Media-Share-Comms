@@ -199,6 +199,7 @@ function MainApp() {
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
+  const hologramInPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const hologramOutPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
@@ -255,6 +256,14 @@ function MainApp() {
       window.clearTimeout(timerId);
     }
     overlayHologramOutTimersRef.current.clear();
+  }, []);
+
+  const playHologramInOnce = useCallback((entryId: string | null) => {
+    if (!entryId || hologramInPlayedEntryIdsRef.current.has(entryId)) {
+      return;
+    }
+    hologramInPlayedEntryIdsRef.current.add(entryId);
+    retroSounds.playHologramIn();
   }, []);
 
   const playHologramOutOnce = useCallback((entryId: string | null) => {
@@ -349,6 +358,7 @@ function MainApp() {
     (queueEntryId: string) => {
       clearOverlayTimersForEntry(queueEntryId);
       activePlaybacksRef.current.delete(queueEntryId);
+      hologramInPlayedEntryIdsRef.current.delete(queueEntryId);
       syncNowPlayingFromMap();
       if (activeOverlayEntryIdsRef.current.delete(queueEntryId)) {
         playHologramOutOnce(queueEntryId);
@@ -373,6 +383,7 @@ function MainApp() {
       : null;
     activeOverlayEntryIdsRef.current.clear();
     activePlaybacksRef.current.clear();
+    hologramInPlayedEntryIdsRef.current.clear();
     hologramOutPlayedEntryIdsRef.current.clear();
     setNowPlaying(null);
     if (firstActiveId) {
@@ -421,6 +432,7 @@ function MainApp() {
             await nativeBridge.hideOverlay(entryId);
           });
         }
+        hologramInPlayedEntryIdsRef.current.delete(entryId);
         activePlaybacksRef.current.delete(entryId);
         syncNowPlayingFromMap();
         setVoteSkip((prev) => (prev?.queueEntryId === entryId ? null : prev));
@@ -471,8 +483,13 @@ function MainApp() {
       const isNewOverlayClip = !activeOverlayEntryIdsRef.current.has(entryId);
       activeOverlayEntryIdsRef.current.add(entryId);
       if (isNewOverlayClip) {
+        hologramInPlayedEntryIdsRef.current.delete(entryId);
         hologramOutPlayedEntryIdsRef.current.delete(entryId);
-        retroSounds.playHologramIn();
+        // In Tauri desktop mode, `hologram-in.mp3` is triggered frame-locked
+        // when the lazy overlay window emits `overlay:presented` on first paint.
+        if (!isTauri) {
+          playHologramInOnce(entryId);
+        }
       }
 
       const prepareFallbackMs = PREBUFFER_LEAD_MS + payload.durationMs + 2500;
@@ -488,6 +505,7 @@ function MainApp() {
         overlayHideTimersRef.current.delete(entryId);
         if (activeOverlayEntryIdsRef.current.delete(entryId)) {
           playHologramOutOnce(entryId);
+          hologramInPlayedEntryIdsRef.current.delete(entryId);
           activePlaybacksRef.current.delete(entryId);
           syncNowPlayingFromMap();
           setVoteSkip((prev) => (prev?.queueEntryId === entryId ? null : prev));
@@ -511,6 +529,8 @@ function MainApp() {
       buildAuthenticatedPayload,
       clearOverlayTimersForEntry,
       enqueueOverlayTask,
+      isTauri,
+      playHologramInOnce,
       playHologramOutOnce,
       syncNowPlayingFromMap,
     ],
@@ -530,8 +550,11 @@ function MainApp() {
         return;
       }
       if (!alreadyPrepared) {
+        hologramInPlayedEntryIdsRef.current.delete(entryId);
         hologramOutPlayedEntryIdsRef.current.delete(entryId);
-        retroSounds.playHologramIn();
+        if (!isTauri) {
+          playHologramInOnce(entryId);
+        }
       }
       const authedPayload = buildAuthenticatedPayload(payload);
       const offsetMs = clockOffsetRef.current;
@@ -554,6 +577,8 @@ function MainApp() {
     [
       buildAuthenticatedPayload,
       enqueueOverlayTask,
+      isTauri,
+      playHologramInOnce,
       scheduleOverlayCompletionCleanup,
     ],
   );
@@ -844,6 +869,21 @@ function MainApp() {
       });
     }
   }, [isTauri, token, serverBaseUrl, activeRoom?.id, activeRoom?.name]);
+
+  // --- Frame-locked hologram-in SFX when lazy overlay window renders ---
+  useEffect(() => {
+    if (!isTauri) {
+      return;
+    }
+    return nativeBridge.onOverlayPresented((queueEntryId) => {
+      if (
+        presenceRef.current !== "afk" &&
+        activeOverlayEntryIdsRef.current.has(queueEntryId)
+      ) {
+        playHologramInOnce(queueEntryId);
+      }
+    });
+  }, [isTauri, playHologramInOnce]);
 
   // --- Two-way system tray action listener ---
   useEffect(() => {

@@ -28,14 +28,18 @@
   --hud-font-content: "Chakra Petch", "Segoe UI", sans-serif;
 }
 
-/* Transparent root outside chamfered frame for standalone media overlay */
+/* Transparent root outside chamfered frame for standalone media & chat overlays */
 html:has(body.overlay-mode),
 body.overlay-mode,
-body.overlay-mode #root {
+body.overlay-mode #root,
+html:has(body.chat-overlay-mode),
+body.chat-overlay-mode,
+body.chat-overlay-mode #root {
   background: transparent !important;
   margin: 0;
   padding: 0;
   overflow: hidden;
+  user-select: none;
 }
 
 /* ============================================================================
@@ -51,7 +55,7 @@ body.overlay-mode #root {
   box-sizing: border-box;
   border-radius: 0;
   will-change: clip-path, opacity;
-  animation: hud-visor-snap 240ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+  animation: hud-visor-snap 240ms cubic-bezier(0.16, 1, 0.3, 1) 0ms both;
 }
 
 .hud-media-shell {
@@ -63,14 +67,14 @@ body.overlay-mode #root {
   border-radius: 0;
   background: var(--hud-border-strong);
   clip-path: polygon(
-    0 0,
-    calc(100% - 9px) 0,
-    100% 9px,
-    100% 100%,
-    9px 100%,
-    0 calc(100% - 9px)
+          0 0,
+          calc(100% - 9px) 0,
+          100% 9px,
+          100% 100%,
+          9px 100%,
+          0 calc(100% - 9px)
   );
-  animation: hud-visor-edge-flash 240ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+  animation: hud-visor-edge-flash 240ms cubic-bezier(0.16, 1, 0.3, 1) 0ms both;
 }
 
 .hud-media-inner {
@@ -84,12 +88,12 @@ body.overlay-mode #root {
   background: var(--hud-bg-solid);
   overflow: hidden;
   clip-path: polygon(
-    0 0,
-    calc(100% - 8.5px) 0,
-    100% 8.5px,
-    100% 100%,
-    8.5px 100%,
-    0 calc(100% - 8.5px)
+          0 0,
+          calc(100% - 8.5px) 0,
+          100% 8.5px,
+          100% 100%,
+          8.5px 100%,
+          0 calc(100% - 8.5px)
   );
 }
 
@@ -108,11 +112,11 @@ body.overlay-mode #root {
   border-radius: 0;
   background-color: var(--hud-bg-chrome);
   background-image: repeating-linear-gradient(
-    -45deg,
-    rgba(245, 166, 35, 0.055) 0px,
-    rgba(245, 166, 35, 0.055) 1px,
-    transparent 1px,
-    transparent 6px
+          -45deg,
+          rgba(245, 166, 35, 0.055) 0px,
+          rgba(245, 166, 35, 0.055) 1px,
+          transparent 1px,
+          transparent 6px
   );
   border-bottom: 1px solid var(--hud-border);
   user-select: none;
@@ -157,8 +161,8 @@ body.overlay-mode #root {
   white-space: nowrap;
   flex-shrink: 0;
   will-change: clip-path, transform, opacity;
-  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms
-    both;
+  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 120ms
+  both;
 }
 
 .hud-media-title {
@@ -172,8 +176,8 @@ body.overlay-mode #root {
   text-overflow: ellipsis;
   min-width: 0;
   will-change: clip-path, transform, opacity;
-  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms
-    both;
+  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 120ms
+  both;
 }
 
 .hud-media-dragbar-right {
@@ -212,8 +216,8 @@ body.overlay-mode #root {
   text-shadow: var(--hud-text-glow);
   white-space: nowrap;
   will-change: clip-path, transform, opacity;
-  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms
-    both;
+  animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 120ms
+  both;
 }
 
 /* Media stage — 100% opaque #0d110e, zero filters or scanlines over media */
@@ -240,7 +244,7 @@ body.overlay-mode #root {
 
 .hud-media-element.is-syncing {
   filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
-    contrast(1.08);
+  contrast(1.08);
   animation: hud-crt-hsync 2.4s steps(1) 80ms infinite;
 }
 
@@ -257,18 +261,18 @@ body.overlay-mode #root {
   z-index: 2;
   overflow: hidden;
   background-image:
-    repeating-linear-gradient(
-      0deg,
-      rgba(245, 166, 35, 0.065) 0px,
-      rgba(245, 166, 35, 0.065) 1px,
-      transparent 1px,
-      transparent 3px
-    ),
-    radial-gradient(
-      ellipse at center,
-      transparent 58%,
-      rgba(13, 17, 14, 0.58) 100%
-    );
+          repeating-linear-gradient(
+                  0deg,
+                  rgba(245, 166, 35, 0.065) 0px,
+                  rgba(245, 166, 35, 0.065) 1px,
+                  transparent 1px,
+                  transparent 3px
+          ),
+          radial-gradient(
+                  ellipse at center,
+                  transparent 58%,
+                  rgba(13, 17, 14, 0.58) 100%
+          );
   animation: hud-crt-layer-in 120ms ease-out 80ms both;
 }
 
@@ -283,10 +287,10 @@ body.overlay-mode #root {
   top: 0;
   height: 3px;
   background: linear-gradient(
-    90deg,
-    rgba(245, 166, 35, 0.25),
-    rgba(255, 210, 125, 0.85),
-    rgba(245, 166, 35, 0.25)
+          90deg,
+          rgba(245, 166, 35, 0.25),
+          rgba(255, 210, 125, 0.85),
+          rgba(245, 166, 35, 0.25)
   );
   box-shadow: 0 0 10px rgba(245, 166, 35, 0.55);
   will-change: transform;
@@ -307,7 +311,7 @@ body.overlay-mode #root {
   border-radius: 0;
   filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
   will-change: transform, opacity;
-  animation: hud-reticle-lock 220ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+  animation: hud-reticle-lock 220ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
 }
 
 .hud-reticle-tl {
@@ -357,8 +361,8 @@ body.overlay-mode #root {
   box-sizing: border-box;
   background-color: var(--hud-bg-solid);
   background-image:
-    linear-gradient(rgba(245, 166, 35, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(245, 166, 35, 0.05) 1px, transparent 1px);
+          linear-gradient(rgba(245, 166, 35, 0.05) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(245, 166, 35, 0.05) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 
@@ -448,11 +452,11 @@ body.overlay-mode #root {
   width: 14px;
   flex-shrink: 0;
   background-image: repeating-linear-gradient(
-    -45deg,
-    #0d110e 0px,
-    #0d110e 4px,
-    #ff453a 4px,
-    #ff453a 8px
+          -45deg,
+          #0d110e 0px,
+          #0d110e 4px,
+          #ff453a 4px,
+          #ff453a 8px
   );
   border-right: 1px solid #ff453a;
 }
@@ -484,11 +488,11 @@ body.overlay-mode #root {
   width: 8px;
   flex-shrink: 0;
   background-image: repeating-linear-gradient(
-    -45deg,
-    #ff2a3c 0px,
-    #ff2a3c 3px,
-    rgba(34, 7, 10, 0.96) 3px,
-    rgba(34, 7, 10, 0.96) 6px
+          -45deg,
+          #ff2a3c 0px,
+          #ff2a3c 3px,
+          rgba(34, 7, 10, 0.96) 3px,
+          rgba(34, 7, 10, 0.96) 6px
   );
 }
 
@@ -541,7 +545,7 @@ body.overlay-mode #root {
   border-radius: 0;
   will-change: clip-path, transform, opacity;
   animation: hud-chat-exit 320ms linear
-    calc(var(--hud-ttl-ms, 7000ms) - 320ms) forwards;
+  calc(var(--hud-ttl-ms, 7000ms) - 320ms) forwards;
 }
 
 /* Left 3px amber signal bar: 60ms-150ms 2-step binary flash */
@@ -571,15 +575,15 @@ body.overlay-mode #root {
   background: var(--hud-border);
   box-shadow: var(--hud-glow-soft);
   clip-path: polygon(
-    0 0,
-    calc(100% - 9px) 0,
-    100% 9px,
-    100% calc(100% - 9px),
-    calc(100% - 9px) 100%,
-    0 100%
+          0 0,
+          calc(100% - 9px) 0,
+          100% 9px,
+          100% calc(100% - 9px),
+          calc(100% - 9px) 100%,
+          0 100%
   );
   animation: hud-packet-border-flash 200ms cubic-bezier(0.16, 1, 0.3, 1) 80ms
-    both;
+  both;
 }
 
 .hud-packet-inner {
@@ -589,19 +593,19 @@ body.overlay-mode #root {
   border-radius: 0;
   background-color: var(--hud-bg-packet);
   background-image: repeating-linear-gradient(
-    0deg,
-    rgba(245, 166, 35, 0.035) 0px,
-    rgba(245, 166, 35, 0.035) 1px,
-    transparent 1px,
-    transparent 3px
+          0deg,
+          rgba(245, 166, 35, 0.035) 0px,
+          rgba(245, 166, 35, 0.035) 1px,
+          transparent 1px,
+          transparent 3px
   );
   clip-path: polygon(
-    0 0,
-    calc(100% - 8.5px) 0,
-    100% 8.5px,
-    100% calc(100% - 8.5px),
-    calc(100% - 8.5px) 100%,
-    0 100%
+          0 0,
+          calc(100% - 8.5px) 0,
+          100% 8.5px,
+          100% calc(100% - 8.5px),
+          calc(100% - 8.5px) 100%,
+          0 100%
   );
 }
 
@@ -625,7 +629,7 @@ body.overlay-mode #root {
   font-variant-numeric: tabular-nums;
   will-change: clip-path, transform, opacity;
   animation: hud-header-reveal-rtl 220ms cubic-bezier(0.22, 1, 0.36, 1) 160ms
-    both;
+  both;
 }
 
 .hud-rx-tag {
@@ -711,7 +715,7 @@ body.overlay-mode #root {
   background: var(--hud-amber);
   box-shadow: var(--hud-glow-soft);
   animation: hud-ttl-drain calc(var(--hud-ttl-ms, 7000ms) - 280ms) linear 280ms
-    both;
+  both;
 }
 
 /* ============================================================================
@@ -755,7 +759,7 @@ body.overlay-mode #root {
 @keyframes hud-crt-filter-release {
   from {
     filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
-      contrast(1.08);
+    contrast(1.08);
   }
   to {
     filter: none;

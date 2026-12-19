@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PlaybackPayload } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
@@ -51,7 +51,7 @@ export function isAutoplayNotAllowedError(err: unknown): boolean {
 
 /**
  * Dedicated floating non-closable Tactical Phosphor HUD overlay player (`?window=overlay`).
- * Supports concurrent pooled overlay windows (`overlay`, `overlay_1`, `overlay_2`, ...).
+ * Supports concurrent lazily-created overlay windows (`overlay_s0_1`, `overlay_s1_2`, ...).
  * Has NO close (`X`) button; top drag bar supports moving via `data-tauri-drag-region`.
  */
 export function OverlayWindow() {
@@ -70,6 +70,7 @@ export function OverlayWindow() {
   const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
   const startedEntryIdRef = useRef<string | null>(null);
+  const presentedEntryIdRef = useRef<string | null>(null);
   const lastReportedAspectRef = useRef<string | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
@@ -190,6 +191,7 @@ export function OverlayWindow() {
     releaseVideoElement();
     clipRef.current = null;
     startedEntryIdRef.current = null;
+    presentedEntryIdRef.current = null;
     lastReportedAspectRef.current = null;
     autoplayBlockedRef.current = false;
     setActiveClip(null);
@@ -368,21 +370,27 @@ export function OverlayWindow() {
     }, COUNTDOWN_TICK_MS);
   }
 
+  // Signal `main` on the exact paint frame the hologram frame mounts so
+  // `hologram-in.mp3` fires in lockstep with the `hud-visor-snap` animation.
+  useLayoutEffect(() => {
+    const entryId = activeClip?.payload.queueEntryId ?? null;
+    if (!entryId || presentedEntryIdRef.current === entryId) {
+      return;
+    }
+    presentedEntryIdRef.current = entryId;
+    void nativeBridge.notifyOverlayPresented(entryId);
+  }, [activeClip?.payload.queueEntryId]);
+
   useEffect(() => {
     let disposed = false;
-    let receivedLifecycleEvent = false;
+    let receivedStopEvent = false;
 
     const handleCommand = (
       command: OverlayCommandEvent,
       fromInitHydration = false,
     ) => {
-      if (
-        !fromInitHydration &&
-        (command.type === "prepare" ||
-          command.type === "start" ||
-          command.type === "stop")
-      ) {
-        receivedLifecycleEvent = true;
+      if (!fromInitHydration && command.type === "stop") {
+        receivedStopEvent = true;
       }
 
       switch (command.type) {
@@ -534,7 +542,7 @@ export function OverlayWindow() {
 
     const hydrateFromRustState = () => {
       void nativeBridge.getOverlayWindowState().then((initState) => {
-        if (disposed || !initState) {
+        if (disposed || receivedStopEvent || !initState) {
           return;
         }
         if (initState.volume !== null && initState.muted !== null) {
@@ -546,9 +554,6 @@ export function OverlayWindow() {
             },
             true,
           );
-        }
-        if (receivedLifecycleEvent) {
-          return;
         }
         if (initState.startPayload) {
           handleCommand(
@@ -571,13 +576,19 @@ export function OverlayWindow() {
       });
     };
 
-    // Hydrate strictly AFTER the Tauri event listener is registered so there is
-    // zero race window between `listen()` completing and `getOverlayWindowState()`.
+    // Hydrate immediately in parallel with registering the event listener to
+    // eliminate an extra IPC roundtrip, then re-check once `listen()` is active
+    // so a `start` event arriving mid-registration can never be missed.
+    hydrateFromRustState();
     const unsubscribe = nativeBridge.onOverlayCommand(
       (cmd) => {
         handleCommand(cmd, false);
       },
-      hydrateFromRustState,
+      () => {
+        if (!startedEntryIdRef.current) {
+          hydrateFromRustState();
+        }
+      },
     );
 
     return () => {

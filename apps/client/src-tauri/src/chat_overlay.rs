@@ -1,20 +1,42 @@
 //! Dedicated transparent click-through Walkie-Talkie chat overlay window lifecycle
 //! and bottom-right monitor placement.
+//!
+//! Lazily creates the WebView window only when a chat packet arrives and destroys
+//! it cleanly once idle so zero background WebViews run when nothing is displayed.
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
+};
 
 use crate::overlay::{
     self, collect_monitors_from_webview, configure_overlay_no_focus_steal, hide_window_platform,
-    monitor_to_bounds, show_overlay_without_focus, MonitorBounds,
+    monitor_to_bounds, schedule_window_destroy, show_overlay_without_focus, MonitorBounds,
 };
 
 pub const CHAT_OVERLAY_WINDOW_LABEL: &str = "chat_overlay";
+pub const CHAT_OVERLAY_LABEL_PREFIX: &str = "chat_overlay_";
 pub const CHAT_OVERLAY_MESSAGE_EVENT: &str = "chat_overlay:message";
 pub const CHAT_OVERLAY_CLEAR_EVENT: &str = "chat_overlay:clear";
 
 pub const CHAT_OVERLAY_WIDTH_LOGICAL: u32 = 380;
 pub const CHAT_OVERLAY_HEIGHT_LOGICAL: u32 = 340;
 pub const CHAT_OVERLAY_MARGIN_LOGICAL: i32 = 18;
+const MAX_PENDING_CHAT_MESSAGES: usize = 4;
+
+pub fn is_chat_overlay_window_label(label: &str) -> bool {
+    label == CHAT_OVERLAY_WINDOW_LABEL || label.starts_with(CHAT_OVERLAY_LABEL_PREFIX)
+}
+
+#[derive(Default)]
+pub struct ChatOverlayState {
+    active_label: Mutex<Option<String>>,
+    next_seq: AtomicU64,
+    pending_messages: Mutex<Vec<serde_json::Value>>,
+}
 
 /// Computes bottom-right screen coordinates for the chat overlay window inside
 /// the given monitor work area, clamped cleanly to monitor bounds.
@@ -91,62 +113,172 @@ fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow, ui_scale: f64) {
     }
 }
 
-/// Initializes the hidden transparent click-through Walkie-Talkie chat overlay window.
+fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::App("index.html?window=chat-overlay".into()),
+    )
+    .title("Walkie-Talkie Chat Overlay")
+    .inner_size(
+        f64::from(CHAT_OVERLAY_WIDTH_LOGICAL),
+        f64::from(CHAT_OVERLAY_HEIGHT_LOGICAL),
+    )
+    .resizable(false)
+    .visible(false)
+    .focused(false)
+    .always_on_top(true)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .closable(false)
+    .skip_taskbar(true)
+    .disable_drag_drop_handler();
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    }
+
+    let window = builder
+        .build()
+        .map_err(|err| format!("Failed to create chat overlay window '{label}': {err}"))?;
+
+    overlay::configure_webview_autoplay(&window);
+    configure_overlay_no_focus_steal(&window);
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_skip_taskbar(true);
+    let ui_scale = crate::ui_scale::current_scale(app);
+    let _ = window.set_zoom(ui_scale);
+    place_chat_overlay_bottom_right(&window, ui_scale);
+
+    Ok(window)
+}
+
+/// No-op startup hook kept for compatibility — chat overlay windows are now created lazily.
 pub fn init_chat_overlay(app: &AppHandle) -> tauri::Result<()> {
     if let Some(chat_window) = app.get_webview_window(CHAT_OVERLAY_WINDOW_LABEL) {
         overlay::configure_webview_autoplay(&chat_window);
         configure_overlay_no_focus_steal(&chat_window);
         let _ = chat_window.set_always_on_top(true);
         let _ = chat_window.set_skip_taskbar(true);
-        // Click-through cannot be applied on Linux before the hidden window has been
-        // realized; it is set in `push_chat_overlay_message` after showing it.
         let ui_scale = crate::ui_scale::current_scale(app);
         place_chat_overlay_bottom_right(&chat_window, ui_scale);
     }
     Ok(())
 }
 
-/// Repositions/resizes the chat overlay after a global UI scale change.
+/// Repositions/rescales the active chat overlay window (if any) after a global UI scale change.
 pub(crate) fn apply_ui_scale_to_window(app: &AppHandle, ui_scale: f64) {
-    if let Some(chat_window) = app.get_webview_window(CHAT_OVERLAY_WINDOW_LABEL) {
-        place_chat_overlay_bottom_right(&chat_window, ui_scale);
+    let active_label = app
+        .try_state::<ChatOverlayState>()
+        .and_then(|state| state.active_label.lock().ok().and_then(|g| g.clone()));
+    if let Some(label) = active_label {
+        if let Some(chat_window) = app.get_webview_window(&label) {
+            let _ = chat_window.set_zoom(ui_scale);
+            place_chat_overlay_bottom_right(&chat_window, ui_scale);
+        }
     }
 }
 
-/// Places and shows the transparent click-through Walkie-Talkie chat overlay without
-/// stealing focus, and delivers the incoming chat message to its webview.
+/// Returns buffered messages for a freshly mounted chat overlay webview.
+pub fn get_chat_overlay_messages(app: &AppHandle) -> Vec<serde_json::Value> {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return Vec::new();
+    };
+    state
+        .pending_messages
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Lazily creates or reuses the transparent click-through Walkie-Talkie chat overlay
+/// without stealing focus, and delivers the incoming chat message to its webview.
+/// MUST be invoked off the main UI thread (see `commands::push_chat_overlay_message`).
 pub fn push_chat_overlay_message(
     app: &AppHandle,
     payload: serde_json::Value,
 ) -> Result<(), String> {
-    let chat_window = app
-        .get_webview_window(CHAT_OVERLAY_WINDOW_LABEL)
-        .ok_or_else(|| "Chat overlay window is not available".to_string())?;
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return Err("Chat overlay state is not initialized".to_string());
+    };
+
+    {
+        let mut pending = state
+            .pending_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let new_id = payload.get("id").and_then(|v| v.as_str());
+        if let Some(id) = new_id {
+            pending.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id));
+        }
+        pending.push(payload.clone());
+        if pending.len() > MAX_PENDING_CHAT_MESSAGES {
+            let drain_count = pending.len() - MAX_PENDING_CHAT_MESSAGES;
+            pending.drain(0..drain_count);
+        }
+    }
+
+    let existing_label = state
+        .active_label
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let (label, chat_window) = if let Some(lbl) = existing_label {
+        if let Some(win) = app.get_webview_window(&lbl) {
+            (lbl, win)
+        } else {
+            let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
+            let win = create_chat_overlay_window(app, &new_label)?;
+            *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(new_label.clone());
+            (new_label, win)
+        }
+    } else {
+        let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
+        let win = create_chat_overlay_window(app, &new_label)?;
+        *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
+        (new_label, win)
+    };
 
     let ui_scale = crate::ui_scale::current_scale(app);
     place_chat_overlay_bottom_right(&chat_window, ui_scale);
     let _ = chat_window.set_always_on_top(true);
     let _ = chat_window.set_skip_taskbar(true);
     show_overlay_without_focus(&chat_window)?;
-    // Apply click-through only after the native window is visible/realized.
     let _ = chat_window.set_ignore_cursor_events(true);
 
-    app.emit_to(CHAT_OVERLAY_WINDOW_LABEL, CHAT_OVERLAY_MESSAGE_EVENT, &payload)
-        .map_err(|err| format!("Failed to emit chat overlay message: {err}"))?;
+    let _ = app.emit_to(&label, CHAT_OVERLAY_MESSAGE_EVENT, &payload);
 
     Ok(())
 }
 
-/// Clears active Walkie-Talkie overlay items and hides the chat overlay window.
+/// Clears active Walkie-Talkie overlay items, hides the chat overlay immediately,
+/// and destroys the WebView cleanly so zero idle memory is retained.
 pub fn hide_chat_overlay(app: &AppHandle) -> Result<(), String> {
-    let _ = app.emit_to(
-        CHAT_OVERLAY_WINDOW_LABEL,
-        CHAT_OVERLAY_CLEAR_EVENT,
-        &serde_json::json!({}),
-    );
+    let label_to_destroy = if let Some(state) = app.try_state::<ChatOverlayState>() {
+        if let Ok(mut pending) = state.pending_messages.lock() {
+            pending.clear();
+        }
+        state
+            .active_label
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    } else {
+        None
+    };
 
-    if let Some(chat_window) = app.get_webview_window(CHAT_OVERLAY_WINDOW_LABEL) {
-        hide_window_platform(&chat_window)?;
+    if let Some(label) = label_to_destroy {
+        let _ = app.emit_to(&label, CHAT_OVERLAY_CLEAR_EVENT, &serde_json::json!({}));
+        if let Some(chat_window) = app.get_webview_window(&label) {
+            let _ = hide_window_platform(&chat_window);
+        }
+        schedule_window_destroy(app.clone(), label);
     }
 
     Ok(())

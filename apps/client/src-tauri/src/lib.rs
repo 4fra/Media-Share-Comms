@@ -70,7 +70,9 @@ pub fn run() {
 
     let mut builder = builder
         .manage(tray::TrayState::default())
-        .manage(ui_scale::create_initial_ui_scale_state());
+        .manage(ui_scale::create_initial_ui_scale_state())
+        .manage(chat_overlay::ChatOverlayState::default())
+        .manage(toast_overlay::ToastOverlayState::default());
     if let Some(overlay_state) = overlay::create_initial_overlay_state() {
         builder = builder.manage(overlay_state);
     }
@@ -106,8 +108,8 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
-            overlay::OVERLAY_WINDOW_LABEL => match event {
-                // Core product invariant: the media overlay window can be moved/resized,
+            label if overlay::is_overlay_window_label(label) => match event {
+                // Core product invariant: media overlay windows can be moved/resized,
                 // never closed by the user.
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
@@ -117,12 +119,12 @@ pub fn run() {
                 }
                 _ => {}
             },
-            chat_overlay::CHAT_OVERLAY_WINDOW_LABEL => {
+            label if chat_overlay::is_chat_overlay_window_label(label) => {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                 }
             }
-            toast_overlay::TOAST_OVERLAY_WINDOW_LABEL => {
+            label if toast_overlay::is_toast_overlay_window_label(label) => {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                 }
@@ -142,8 +144,10 @@ pub fn run() {
             commands::get_overlay_window_state,
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
+            commands::get_chat_overlay_messages,
             commands::push_toast_overlay,
             commands::hide_toast_overlay,
+            commands::get_toast_overlay_items,
             commands::set_presence_in_tray,
             commands::set_volume_in_tray,
             commands::check_update,

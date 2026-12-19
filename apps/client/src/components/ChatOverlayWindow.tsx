@@ -144,9 +144,9 @@ interface WalkieTalkieOverlayStackProps {
  * Supports both standalone Tauri click-through window and browser fallback.
  */
 export function WalkieTalkieOverlayStack({
-  messages,
-  standalone = false,
-}: WalkieTalkieOverlayStackProps) {
+                                           messages,
+                                           standalone = false,
+                                         }: WalkieTalkieOverlayStackProps) {
   if (messages.length === 0) {
     return null;
   }
@@ -213,6 +213,8 @@ export function ChatOverlayWindow() {
   const hadMessagesRef = useRef(false);
 
   useEffect(() => {
+    let disposed = false;
+
     const clearAllTimers = () => {
       for (const timerId of timersRef.current.values()) {
         window.clearTimeout(timerId);
@@ -220,7 +222,10 @@ export function ChatOverlayWindow() {
       timersRef.current.clear();
     };
 
-    const unsubMessage = nativeBridge.onChatOverlayMessage((message) => {
+    const handleIncomingMessage = (message: ChatMessage) => {
+      if (disposed) {
+        return;
+      }
       hadMessagesRef.current = true;
       setMessages((prev) => {
         const next = pushWalkieTalkieOverlayItem(prev, message, 4);
@@ -252,7 +257,23 @@ export function ChatOverlayWindow() {
       }, OVERLAY_MESSAGE_TTL_MS);
 
       timersRef.current.set(message.id, timerId);
-    });
+    };
+
+    const hydrateInitialMessages = () => {
+      void nativeBridge.getChatOverlayMessages().then((initial) => {
+        if (disposed) {
+          return;
+        }
+        for (const msg of initial) {
+          handleIncomingMessage(msg);
+        }
+      });
+    };
+
+    const unsubMessage = nativeBridge.onChatOverlayMessage(
+      handleIncomingMessage,
+      hydrateInitialMessages,
+    );
 
     const unsubClear = nativeBridge.onChatOverlayClear(() => {
       clearAllTimers();
@@ -261,6 +282,7 @@ export function ChatOverlayWindow() {
     });
 
     return () => {
+      disposed = true;
       unsubMessage();
       unsubClear();
       clearAllTimers();
