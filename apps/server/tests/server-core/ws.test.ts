@@ -194,9 +194,11 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     bobSock1.receive({ type: "auth", token: bob.token });
     await flushMicrotasks();
 
-    const aliceNotif1 = aliceSock.messages();
-    expect(aliceNotif1).toHaveLength(1);
-    expect(aliceNotif1[0]).toMatchObject({
+    const alicePresenceMsgs = aliceSock
+      .messages()
+      .filter((m) => m.type === "presence:update");
+    expect(alicePresenceMsgs).toHaveLength(1);
+    expect(alicePresenceMsgs[0]).toMatchObject({
       type: "presence:update",
       userId: bob.id,
       username: "bob",
@@ -216,7 +218,9 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     bobSock2.receive({ type: "auth", token: bob.token });
     await flushMicrotasks();
 
-    expect(aliceSock.messages()[0]).toMatchObject({
+    expect(
+      aliceSock.messages().find((m) => m.type === "presence:update"),
+    ).toMatchObject({
       type: "presence:update",
       userId: bob.id,
       status: "online",
@@ -240,7 +244,9 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     bobSock1.receive({ type: "presence:set", status: "online" });
     await flushMicrotasks();
     expect(hub.getUserPresence(bob.id)).toBe("online");
-    expect(aliceSock.messages()[0]).toMatchObject({
+    expect(
+      aliceSock.messages().find((m) => m.type === "presence:update"),
+    ).toMatchObject({
       type: "presence:update",
       userId: bob.id,
       status: "online",
@@ -309,6 +315,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       hub.handleConnection(sock);
       sock.receive({ type: "auth", token: u.token });
     }
+    outsiderSock.receive({ type: "room:leave", roomId: defaultRoom.id });
     outsiderSock.receive({ type: "room:join", roomId: otherRoom.id });
     await flushMicrotasks();
 
@@ -440,7 +447,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
         .some((m) => m.type === "error" && m.code === "CANNOT_MODERATE_ADMIN"),
     ).toBe(true);
 
-    // Owner bans guest via WS -> guest ejected with ROOM_BANNED and cannot rejoin
+    // Owner bans guest via WS -> guest ejected from VIP room with ROOM_BANNED (WS stays open for multi-room)
     guestSock.clearMessages();
     ownerSock.receive({
       type: "mod:ban",
@@ -449,11 +456,17 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       reason: "No VIP invite",
     });
     await flushMicrotasks();
-    expect(guestSock.closed).toBe(true);
+    expect(guestSock.closed).toBe(false);
+    expect(hub.getRoomOnlineCount(vipRoom.id)).toBe(1);
     expect(
       guestSock
         .messages()
-        .some((m) => m.type === "error" && m.code === "ROOM_BANNED"),
+        .some(
+          (m) =>
+            m.type === "room:ejected" &&
+            m.roomId === vipRoom.id &&
+            m.action === "banned",
+        ),
     ).toBe(true);
     expect(await store.isUserBanned(vipRoom.id, guest.id)).toBe(true);
 
@@ -470,6 +483,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
 
     const { store, defaultRoom, events, hub, createUserWithToken } =
       await setupWsEnv();
+    defaultRoom.fifoQueue = true;
     const sender = await createUserWithToken("dj_sender", "admin");
     const listener = await createUserWithToken("listener", "user");
 
@@ -624,6 +638,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     hub.handleConnection(regularSock);
     adminSock.receive({ type: "auth", token: admin.token });
     regularSock.receive({ type: "auth", token: regular.token });
+    defaultRoom.fifoQueue = true;
     await flushMicrotasks(10);
 
     const clip1 = store.enqueueTestMedia({
@@ -708,11 +723,16 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       reason: "AFK spam",
     });
     await flushMicrotasks(10);
-    expect(regularSock.closed).toBe(true);
+    expect(regularSock.closed).toBe(false);
     expect(
       regularSock
         .messages()
-        .some((m) => m.type === "error" && m.code === "ROOM_KICKED"),
+        .some(
+          (m) =>
+            m.type === "room:ejected" &&
+            m.roomId === defaultRoom.id &&
+            m.action === "kicked",
+        ),
     ).toBe(true);
   });
 
@@ -803,6 +823,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     await flushMicrotasks(12);
 
     // Mark u4 as AFK -> active non-AFK count = 3 -> threshold ceil(3/2) = 2
+    defaultRoom.fifoQueue = true;
     s4Afk.receive({ type: "presence:set", status: "afk" });
     await flushMicrotasks(8);
 
@@ -967,6 +988,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       hub.handleConnection(sock);
       sock.receive({ type: "auth", token: u.token });
     }
+    outsiderSock.receive({ type: "room:leave", roomId: defaultRoom.id });
     outsiderSock.receive({ type: "room:join", roomId: otherRoom.id });
     await flushMicrotasks();
     expect(

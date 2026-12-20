@@ -547,6 +547,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "--no-playlist",
       "--no-warnings",
       "--skip-download",
+      "--no-check-formats",
       "--js-runtimes",
       "node",
       "--socket-timeout",
@@ -555,6 +556,8 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "2",
       "--use-extractors",
       "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo,instagram,instagram:story,-generic",
+      "--extractor-args",
+      "youtube:skip=translated_subs",
       "--",
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s",
     ]);
@@ -663,7 +666,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(ffmpegCall?.args).toContain("-t");
     expect(ffmpegCall?.args).toContain("30");
     expect(ffmpegCall?.args).toContain("-af");
-    expect(ffmpegCall?.args).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(ffmpegCall?.args).toContain("asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(ffmpegCall?.args).toContain("-map_metadata");
     expect(ffmpegCall?.args).toContain("-1");
     expect(ffmpegCall?.args).toContain("webm");
@@ -833,7 +836,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     const ffmpegCall = runnerCalls.find((c) => c.binary === "ffmpeg");
     expect(ffmpegCall).toBeDefined();
     expect(ffmpegCall?.args).toContain("-af");
-    expect(ffmpegCall?.args).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(ffmpegCall?.args).toContain("asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(ffmpegCall?.args).toContain("-map_metadata");
     expect(ffmpegCall?.args).toContain("-1");
     expect(ffmpegCall?.args).toContain("-t");
@@ -1031,7 +1034,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(noAudioCalls[0]).toContain("-row-mt");
     expect(noAudioCalls[0]).toContain("-an");
     expect(noAudioCalls[0]).not.toContain("-af");
-    expect(noAudioCalls[0]?.join(" ")).toContain("fps=fps=min(30\\,source_fps)");
+    expect(noAudioCalls[0]?.join(" ")).toContain("fps=fps=min(30\\,if(gt(source_fps\\,0)\\,source_fps\\,30))");
 
     // Loudnorm failure retries automatically with aresample=48000
     const retryCalls: Array<readonly string[]> = [];
@@ -1348,6 +1351,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "--no-playlist",
       "--no-warnings",
       "--skip-download",
+      "--no-check-formats",
       "--js-runtimes",
       "node",
       "--socket-timeout",
@@ -1381,9 +1385,10 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "15",
       "--retries",
       "2",
+      "--concurrent-fragments",
+      "4",
       "--download-sections",
       "*1.5-6.5",
-      "--force-keyframes-at-cuts",
       "--max-filesize",
       "50M",
       "-f",
@@ -1543,7 +1548,9 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
         expect(call.args[impIdx + 1]).toBe("chrome");
         expect(call.cookiePath).not.toBeNull();
         expect(call.cookiePath).not.toBe(sourceCookies);
-        expect(call.cookieMode).toBe(0o600);
+        if (process.platform !== "win32") {
+          expect(call.cookieMode).toBe(0o600);
+        }
         await expect(access(call.cookiePath!)).rejects.toThrow();
       }
 
@@ -1657,5 +1664,101 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     } finally {
       await chmod(sourceCookies, 0o644).catch(() => undefined);
     }
+  });
+
+  it("prefers <=480p VP9+Opus in yt-dlp selector, avoids --force-keyframes-at-cuts, and stream-copies compliant 480p VP9 video", async () => {
+    const { canStreamCopyVp9Video, probeMediaInfo, transcodeVideoToWebm } =
+      await import("../../src/modules/media/runner.js");
+
+    // 1. Format selector prefers <=480p VP9+Opus first and never uses unquoted https://
+    expect(HTTPS_YTDLP_FORMAT_SELECTOR.startsWith(
+      "bv*[url^='https://'][height<=480][fps<=30][vcodec^='vp9']+ba[url^='https://'][acodec^='opus']/",
+    )).toBe(true);
+    expect(HTTPS_YTDLP_FORMAT_SELECTOR.indexOf("height<=480")).toBeLessThan(
+      HTTPS_YTDLP_FORMAT_SELECTOR.indexOf("height<=720"),
+    );
+
+    // 2. YouTube download args omit --force-keyframes-at-cuts and include --concurrent-fragments 4 + youtube:skip=translated_subs
+    const ytArgs = buildYtDlpDownloadArgs(
+      {
+        href: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        hostname: "www.youtube.com",
+        provider: "youtube",
+      },
+      0,
+      15,
+      "/tmp/out/source.%(ext)s",
+    );
+    expect(ytArgs).not.toContain("--force-keyframes-at-cuts");
+    expect(ytArgs).toContain("--concurrent-fragments");
+    expect(ytArgs).toContain("4");
+    expect(ytArgs).toContain("--extractor-args");
+    expect(ytArgs).toContain("youtube:skip=translated_subs");
+
+    // 3. probeMediaInfo extracts video codec/dimensions/pix_fmt/fps
+    const probed = await probeMediaInfo(
+      {
+        async execFile() {
+          return {
+            stdout: JSON.stringify({
+              format: { duration: "15.0" },
+              streams: [
+                {
+                  codec_type: "video",
+                  codec_name: "vp9",
+                  width: 854,
+                  height: 480,
+                  pix_fmt: "yuv420p",
+                  avg_frame_rate: "30000/1001",
+                },
+                { codec_type: "audio", codec_name: "opus" },
+              ],
+            }),
+            stderr: "",
+          };
+        },
+      },
+      "/tmp/yt480.webm",
+    );
+    expect(probed.hasAudio).toBe(true);
+    expect(probed.video?.codecName).toBe("vp9");
+    expect(probed.video?.width).toBe(854);
+    expect(probed.video?.height).toBe(480);
+    expect(canStreamCopyVp9Video(probed.video)).toBe(true);
+    expect(canStreamCopyVp9Video(probed.video, 2)).toBe(false);
+    expect(
+      canStreamCopyVp9Video({ ...probed.video!, height: 720 }),
+    ).toBe(false);
+    expect(
+      canStreamCopyVp9Video({ ...probed.video!, codecName: "h264" }),
+    ).toBe(false);
+    expect(
+      canStreamCopyVp9Video({ ...probed.video!, pixFmt: "yuv420p10le" }),
+    ).toBe(false);
+    expect(
+      canStreamCopyVp9Video({ ...probed.video!, fps: 60 }),
+    ).toBe(false);
+
+    // 4. transcodeVideoToWebm uses -c:v copy when video is compliant 480p VP9
+    const copyCalls: Array<readonly string[]> = [];
+    await transcodeVideoToWebm(
+      {
+        async execFile(_binary, args) {
+          copyCalls.push(args);
+          return { stdout: "", stderr: "" };
+        },
+      },
+      "/tmp/yt480.webm",
+      "/tmp/out.webm",
+      { durationSec: 15, hasAudio: true, video: probed.video },
+    );
+    expect(copyCalls).toHaveLength(1);
+    const cvIdx = copyCalls[0]!.indexOf("-c:v");
+    expect(cvIdx).toBeGreaterThan(-1);
+    expect(copyCalls[0]![cvIdx + 1]).toBe("copy");
+    expect(copyCalls[0]).not.toContain("libvpx-vp9");
+    expect(copyCalls[0]).toContain("-map_metadata");
+    expect(copyCalls[0]).toContain("-1");
+    expect(copyCalls[0]).toContain("libopus");
   });
 });

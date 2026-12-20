@@ -79,6 +79,43 @@ describe("extractPastedMedia (Ctrl+V composer helper)", () => {
     }
   });
 
+  it("extracts a pasted audio file from clipboard.items and normalizes missing names", () => {
+    const mp3Blob = new File([new Uint8Array([0x49, 0x44, 0x33])], "", {
+      type: "audio/mpeg",
+    });
+    const clipboard: ClipboardDataLike = {
+      items: [
+        {
+          kind: "file",
+          type: "audio/mpeg",
+          getAsFile: () => mp3Blob,
+        },
+      ],
+    };
+
+    const result = extractPastedMedia(clipboard);
+    expect(result.kind).toBe("file");
+    if (result.kind === "file") {
+      expect(result.file.name).toBe("clipboard-audio.mp3");
+      expect(result.file.type).toBe("audio/mpeg");
+    }
+  });
+
+  it("extracts an audio file from clipboard.files by extension when MIME type is empty", () => {
+    const wavFile = new File([new Uint8Array([0x52, 0x49, 0x46, 0x46])], "sound.wav", {
+      type: "",
+    });
+    const clipboard: ClipboardDataLike = {
+      files: [wavFile],
+    };
+
+    const result = extractPastedMedia(clipboard);
+    expect(result.kind).toBe("file");
+    if (result.kind === "file") {
+      expect(result.file.name).toBe("sound.wav");
+    }
+  });
+
   it("ignores non-media files (e.g. text/plain or PDF) and falls back cleanly", () => {
     const pdfFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "doc.pdf", {
       type: "application/pdf",

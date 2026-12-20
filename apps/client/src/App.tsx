@@ -3878,6 +3878,10 @@ function MainApp() {
           onSendChatMessage={handleSendChatMessage}
           onSendVoiceMessage={handleSendVoiceMessage}
           liveBroadcastMode={liveBroadcastMode}
+          onLiveBroadcastModeChange={(enabled) => {
+            retroSounds.playClick();
+            applyLiveBroadcastMode(enabled);
+          }}
           onLiveStart={handleLiveStart}
           onLiveChunk={handleLiveChunk}
           onLiveStop={handleLiveStop}

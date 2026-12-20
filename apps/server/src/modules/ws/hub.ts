@@ -236,6 +236,7 @@ export class WsHub implements WsHubCoordinator {
   >();
   private readonly roomLocks = new Map<string, Promise<void>>();
   private readonly roomChatHistory = new Map<string, ChatMessage[]>();
+  private readonly loadedChatRooms = new Set<string>();
   private readonly userChatTimestamps = new Map<string, number[]>();
   private readonly activeLiveStreams = new Map<string, ActiveLiveStream>();
 
@@ -502,6 +503,70 @@ export class WsHub implements WsHubCoordinator {
   getRoomChatHistory(roomId: string): ChatMessage[] {
     const history = this.roomChatHistory.get(roomId);
     return history ? [...history] : [];
+  }
+
+  private appendRoomChatMessage(
+    roomId: string,
+    chatMessage: ChatMessage,
+  ): void {
+    const history = this.roomChatHistory.get(roomId) ?? [];
+    history.push(chatMessage);
+    if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
+      history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
+    }
+    this.roomChatHistory.set(roomId, history);
+
+    if (this.repo.saveChatMessage) {
+      void this.repo
+        .saveChatMessage({
+          id: chatMessage.id,
+          roomId: chatMessage.roomId,
+          senderUserId: chatMessage.sender.id,
+          text: chatMessage.text,
+          audio: chatMessage.audio ?? null,
+          createdAt: new Date(chatMessage.createdAt),
+        })
+        .catch((err: unknown) => {
+          this.logger?.warn(
+            { err, roomId, messageId: chatMessage.id },
+            "Failed to persist chat message",
+          );
+        });
+    }
+  }
+
+  private async loadRoomChatHistory(roomId: string): Promise<ChatMessage[]> {
+    if (!this.loadedChatRooms.has(roomId) && this.repo.listRecentChatMessages) {
+      try {
+        const persisted = await this.repo.listRecentChatMessages(
+          roomId,
+          CHAT_ROOM_HISTORY_LIMIT,
+        );
+        if (!this.loadedChatRooms.has(roomId)) {
+          const current = this.roomChatHistory.get(roomId) ?? [];
+          if (current.length === 0) {
+            this.roomChatHistory.set(roomId, persisted);
+          } else {
+            const seenIds = new Set(persisted.map((m) => m.id));
+            const merged = [
+              ...persisted,
+              ...current.filter((m) => !seenIds.has(m.id)),
+            ];
+            if (merged.length > CHAT_ROOM_HISTORY_LIMIT) {
+              merged.splice(0, merged.length - CHAT_ROOM_HISTORY_LIMIT);
+            }
+            this.roomChatHistory.set(roomId, merged);
+          }
+          this.loadedChatRooms.add(roomId);
+        }
+      } catch (err: unknown) {
+        this.logger?.warn(
+          { err, roomId },
+          "Failed to load room chat history from database",
+        );
+      }
+    }
+    return this.getRoomChatHistory(roomId);
   }
 
   async skipClip(
@@ -886,6 +951,7 @@ export class WsHub implements WsHubCoordinator {
       }
 
       this.roomChatHistory.delete(roomId);
+      this.loadedChatRooms.delete(roomId);
 
       const streamsToStop: string[] = [];
       for (const [id, stream] of this.activeLiveStreams.entries()) {
@@ -1025,12 +1091,7 @@ export class WsHub implements WsHubCoordinator {
       createdAt: new Date(nowMs).toISOString(),
     };
 
-    const history = this.roomChatHistory.get(input.roomId) ?? [];
-    history.push(chatMessage);
-    if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
-      history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
-    }
-    this.roomChatHistory.set(input.roomId, history);
+    this.appendRoomChatMessage(input.roomId, chatMessage);
 
     this.broadcastToRoom(input.roomId, {
       type: "chat:message",
@@ -1137,6 +1198,7 @@ export class WsHub implements WsHubCoordinator {
     this.roomConnections.clear();
     this.roomLocks.clear();
     this.roomChatHistory.clear();
+    this.loadedChatRooms.clear();
     this.userChatTimestamps.clear();
   }
 
@@ -1902,12 +1964,7 @@ export class WsHub implements WsHubCoordinator {
       createdAt: new Date(nowMs).toISOString(),
     };
 
-    const history = this.roomChatHistory.get(roomId) ?? [];
-    history.push(chatMessage);
-    if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
-      history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
-    }
-    this.roomChatHistory.set(roomId, history);
+    this.appendRoomChatMessage(roomId, chatMessage);
 
     this.broadcastToRoom(roomId, {
       type: "chat:message",
@@ -2212,9 +2269,10 @@ export class WsHub implements WsHubCoordinator {
       return null;
     }
 
-    const [memberRows, queue] = await Promise.all([
+    const [memberRows, queue, chatMessages] = await Promise.all([
       this.repo.listRoomMembers(room.id),
       this.loadQueueEntries(room.id),
+      this.loadRoomChatHistory(room.id),
     ]);
 
     return {
@@ -2229,7 +2287,7 @@ export class WsHub implements WsHubCoordinator {
       nowPlaying: this.getRoomNowPlaying(room.id),
       activePlaybacks: this.getRoomActivePlaybacks(room.id),
       voteSkip: this.getRoomVoteSkipState(room.id),
-      chatMessages: this.getRoomChatHistory(room.id),
+      chatMessages,
       serverTimeMs: this.now(),
     };
   }
@@ -2779,12 +2837,7 @@ export class WsHub implements WsHubCoordinator {
             audio: audioAttachment,
             createdAt: endedAt.toISOString(),
           };
-          const history = this.roomChatHistory.get(active.roomId) ?? [];
-          history.push(chatMessage);
-          if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
-            history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
-          }
-          this.roomChatHistory.set(active.roomId, history);
+          this.appendRoomChatMessage(active.roomId, chatMessage);
           this.broadcastToRoom(active.roomId, {
             type: "chat:message",
             message: chatMessage,
@@ -2812,12 +2865,7 @@ export class WsHub implements WsHubCoordinator {
         text: `● Głosówka na żywo (${mm}:${ss})`,
         createdAt: new Date(endedAtMs).toISOString(),
       };
-      const history = this.roomChatHistory.get(active.roomId) ?? [];
-      history.push(chatMessage);
-      if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
-        history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
-      }
-      this.roomChatHistory.set(active.roomId, history);
+      this.appendRoomChatMessage(active.roomId, chatMessage);
       this.broadcastToRoom(active.roomId, {
         type: "chat:message",
         message: chatMessage,

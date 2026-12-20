@@ -401,6 +401,8 @@ export class MediaPipelineService {
 
       let videoTrim: ReturnType<typeof clampVideoTrimRange> | null = null;
       let probedHasAudio: boolean | null = null;
+      let probedVideo: Awaited<ReturnType<typeof probeMediaInfo>>["video"] =
+        null;
       let imageDisplaySec: number | null = null;
 
       if (detected.kind === "video") {
@@ -409,6 +411,7 @@ export class MediaPipelineService {
           input.tempFilePath,
         );
         probedHasAudio = probedInfo.hasAudio;
+        probedVideo = probedInfo.video;
         videoTrim = clampVideoTrimRange({
           startSec: input.startSec,
           endSec: input.endSec,
@@ -501,6 +504,7 @@ export class MediaPipelineService {
             startSec: videoTrim.startSec,
             durationSec: videoTrim.durationSec,
             hasAudio: probedHasAudio,
+            video: probedVideo,
           },
         );
       } else {
@@ -1006,6 +1010,7 @@ export class MediaPipelineService {
       await transcodeVideoToWebm(this.runner, downloadedPath, outputFullPath, {
         durationSec: params.durationSec,
         hasAudio: downloadedInfo.hasAudio,
+        video: downloadedInfo.video,
       });
 
       const outStat = await stat(outputFullPath);

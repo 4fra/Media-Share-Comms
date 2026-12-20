@@ -1,13 +1,16 @@
 import { DEFAULT_ROOM_SLUG } from "@media-share/shared";
 import type {
+  ChatAudioAttachment,
+  ChatMessage,
   MediaKind,
   MediaSender,
   MediaSource,
   QueueEntryStatus,
 } from "@media-share/shared";
-import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
+  chatMessages,
   mediaItems,
   queueEntries,
   roomBans,
@@ -109,6 +112,18 @@ export interface WsRepository {
     endedAt: Date;
     expiresAt: Date;
   }): Promise<{ mediaItemId: string; queueEntryId?: string }>;
+  saveChatMessage?(params: {
+    id: string;
+    roomId: string;
+    senderUserId: string;
+    text: string;
+    audio?: ChatAudioAttachment | null;
+    createdAt: Date;
+  }): Promise<void>;
+  listRecentChatMessages?(
+    roomId: string,
+    limit: number,
+  ): Promise<ChatMessage[]>;
 }
 
 export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
@@ -537,6 +552,67 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
       }
 
       return { mediaItemId: params.id };
+    },
+
+    async saveChatMessage(params): Promise<void> {
+      await db
+        .insert(chatMessages)
+        .values({
+          id: params.id,
+          roomId: params.roomId,
+          senderUserId: params.senderUserId,
+          text: params.text,
+          audio: params.audio ?? null,
+          createdAt: params.createdAt,
+        })
+        .onConflictDoNothing({ target: chatMessages.id });
+    },
+
+    async listRecentChatMessages(
+      roomId: string,
+      limit: number,
+    ): Promise<ChatMessage[]> {
+      const rows = await db
+        .select({
+          id: chatMessages.id,
+          roomId: chatMessages.roomId,
+          text: chatMessages.text,
+          audio: chatMessages.audio,
+          createdAt: chatMessages.createdAt,
+          senderId: users.id,
+          senderUsername: users.username,
+          senderAvatarClosedPath: users.avatarClosedPath,
+          senderAvatarOpenPath: users.avatarOpenPath,
+          senderAvatarUpdatedAt: users.avatarUpdatedAt,
+        })
+        .from(chatMessages)
+        .leftJoin(users, eq(chatMessages.senderUserId, users.id))
+        .where(eq(chatMessages.roomId, roomId))
+        .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
+        .limit(limit);
+
+      rows.reverse();
+
+      return rows.map((row) => ({
+        id: row.id,
+        roomId: row.roomId,
+        sender:
+          row.senderId && row.senderUsername
+            ? {
+                id: row.senderId,
+                username: row.senderUsername,
+                ...buildUserAvatarUrls({
+                  id: row.senderId,
+                  avatarClosedPath: row.senderAvatarClosedPath,
+                  avatarOpenPath: row.senderAvatarOpenPath,
+                  avatarUpdatedAt: row.senderAvatarUpdatedAt,
+                }),
+              }
+            : DELETED_SENDER_FALLBACK,
+        text: row.text,
+        ...(row.audio ? { audio: row.audio } : {}),
+        createdAt: row.createdAt.toISOString(),
+      }));
     },
   };
 }

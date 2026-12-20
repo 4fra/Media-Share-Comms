@@ -41,12 +41,31 @@ export const ALLOWED_YTDLP_EXTRACTORS = `${BASE_YTDLP_EXTRACTORS},-generic`;
 export const ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC = `${BASE_YTDLP_EXTRACTORS},generic`;
 
 /**
- * Strictly requires HTTPS stream URLs (`url^='https://'`) and prefers <=720p <=30fps
- * streams directly at download time to avoid pulling 4K60 unnecessarily, with
- * video-only fallbacks for silent clips.
+ * Strictly requires HTTPS stream URLs (`url^='https://'`) and prefers <=480p <=30fps
+ * streams directly at download time (matching MAX_VIDEO_HEIGHT=480) to minimize
+ * download size and decode/encode work. Prefers VP9+Opus when available (e.g.
+ * YouTube 480p) so ffmpeg can stream-copy video without re-encoding, with clean
+ * fallbacks to <=480p, <=720p, and video-only silent clips.
  */
-export const HTTPS_YTDLP_FORMAT_SELECTOR =
-  "bv*[url^='https://'][height<=720][fps<=30]+ba[url^='https://']/bv*[url^='https://'][height<=720]+ba[url^='https://']/b[url^='https://'][height<=720]/bv*[url^='https://']+ba[url^='https://']/b[url^='https://']/bv*[url^='https://'][height<=720][fps<=30]/bv*[url^='https://'][height<=720]/bv*[url^='https://']";
+export const HTTPS_YTDLP_FORMAT_SELECTOR = [
+  "bv*[url^='https://'][height<=480][fps<=30][vcodec^='vp9']+ba[url^='https://'][acodec^='opus']",
+  "bv*[url^='https://'][height<=480][fps<=30][vcodec^='vp9']+ba[url^='https://']",
+  "bv*[url^='https://'][height<=480][fps<=30]+ba[url^='https://']",
+  "bv*[url^='https://'][height<=480]+ba[url^='https://']",
+  "b[url^='https://'][height<=480]",
+  "bv*[url^='https://'][height<=720][fps<=30]+ba[url^='https://']",
+  "bv*[url^='https://'][height<=720]+ba[url^='https://']",
+  "b[url^='https://'][height<=720]",
+  "bv*[url^='https://']+ba[url^='https://']",
+  "b[url^='https://']",
+  "bv*[url^='https://'][height<=480][fps<=30]",
+  "bv*[url^='https://'][height<=480]",
+  "bv*[url^='https://'][height<=720][fps<=30]",
+  "bv*[url^='https://'][height<=720]",
+  "bv*[url^='https://']",
+].join("/");
+
+export const YTDLP_CONCURRENT_FRAGMENTS = 4;
 
 const SHORTLINK_HOSTS = new Set([
   "redd.it",
@@ -300,6 +319,7 @@ export function buildYtDlpMetadataArgs(
     "--no-playlist",
     "--no-warnings",
     "--skip-download",
+    "--no-check-formats",
     "--js-runtimes",
     "node",
     "--socket-timeout",
@@ -309,6 +329,9 @@ export function buildYtDlpMetadataArgs(
     "--use-extractors",
     extractors,
   ];
+  if (safeUrl.provider === "youtube") {
+    args.push("--extractor-args", "youtube:skip=translated_subs");
+  }
   if (useImpersonate) {
     args.push("--impersonate", YTDLP_IMPERSONATE_TARGET);
   }
@@ -343,9 +366,10 @@ export function buildYtDlpDownloadArgs(
     "15",
     "--retries",
     "2",
+    "--concurrent-fragments",
+    String(YTDLP_CONCURRENT_FRAGMENTS),
     "--download-sections",
     sectionSpec,
-    "--force-keyframes-at-cuts",
     "--max-filesize",
     `${MAX_FILE_SIZE_MB}M`,
     "-f",
@@ -353,6 +377,9 @@ export function buildYtDlpDownloadArgs(
     "--use-extractors",
     extractors,
   ];
+  if (safeUrl.provider === "youtube") {
+    args.push("--extractor-args", "youtube:skip=translated_subs");
+  }
   if (useImpersonate) {
     args.push("--impersonate", YTDLP_IMPERSONATE_TARGET);
   }
@@ -543,6 +570,12 @@ const ffprobeJsonSchema = z
         z
           .object({
             codec_type: z.string().optional(),
+            codec_name: z.string().optional(),
+            width: z.union([z.number(), z.string()]).optional(),
+            height: z.union([z.number(), z.string()]).optional(),
+            pix_fmt: z.string().optional(),
+            avg_frame_rate: z.string().optional(),
+            r_frame_rate: z.string().optional(),
           })
           .passthrough(),
       )
@@ -550,9 +583,86 @@ const ffprobeJsonSchema = z
   })
   .passthrough();
 
+export interface ProbedVideoStreamInfo {
+  codecName: string | null;
+  width: number | null;
+  height: number | null;
+  pixFmt: string | null;
+  fps: number | null;
+}
+
 export interface ProbedMediaInfo {
   durationSec: number | null;
   hasAudio: boolean | null;
+  video: ProbedVideoStreamInfo | null;
+}
+
+function parseOptionalPositiveInt(value: unknown): number | null {
+  const num =
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? Number.parseInt(value, 10)
+        : Number.NaN;
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function parseFrameRate(raw: string | undefined): number | null {
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "0/0") {
+    return null;
+  }
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx === -1) {
+    const num = Number.parseFloat(trimmed);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  }
+  const numerator = Number.parseFloat(trimmed.slice(0, slashIdx));
+  const denominator = Number.parseFloat(trimmed.slice(slashIdx + 1));
+  if (
+    !Number.isFinite(numerator) ||
+    !Number.isFinite(denominator) ||
+    numerator <= 0 ||
+    denominator <= 0
+  ) {
+    return null;
+  }
+  return numerator / denominator;
+}
+
+export function canStreamCopyVp9Video(
+  video: ProbedVideoStreamInfo | null | undefined,
+  startSec?: number,
+): boolean {
+  if (!video) {
+    return false;
+  }
+  if (startSec !== undefined && startSec > 0) {
+    return false;
+  }
+  if (video.codecName?.toLowerCase() !== "vp9") {
+    return false;
+  }
+  if (video.pixFmt?.toLowerCase() !== "yuv420p") {
+    return false;
+  }
+  if (
+    video.width === null ||
+    video.height === null ||
+    video.width <= 0 ||
+    video.height <= 0 ||
+    video.width > MAX_VIDEO_WIDTH ||
+    video.height > MAX_VIDEO_HEIGHT
+  ) {
+    return false;
+  }
+  if (video.fps === null || video.fps <= 0 || video.fps > MAX_VIDEO_FPS + 0.5) {
+    return false;
+  }
+  return true;
 }
 
 export async function probeMediaInfo(
@@ -563,7 +673,7 @@ export async function probeMediaInfo(
     "-v",
     "error",
     "-show_entries",
-    "format=duration:stream=codec_type",
+    "format=duration:stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate",
     "-of",
     "json",
     filePath,
@@ -577,7 +687,7 @@ export async function probeMediaInfo(
 
     const trimmed = stdout.trim();
     if (!trimmed) {
-      return { durationSec: null, hasAudio: null };
+      return { durationSec: null, hasAudio: null, video: null };
     }
 
     // Backwards-compatible parse if a mocked ffprobe returns plain numeric duration
@@ -586,13 +696,14 @@ export async function probeMediaInfo(
       return {
         durationSec: Number.isFinite(numeric) && numeric > 0 ? numeric : null,
         hasAudio: null,
+        video: null,
       };
     }
 
     const rawJson: unknown = JSON.parse(trimmed);
     const parsed = ffprobeJsonSchema.safeParse(rawJson);
     if (!parsed.success) {
-      return { durationSec: null, hasAudio: null };
+      return { durationSec: null, hasAudio: null, video: null };
     }
 
     const rawDuration = parsed.data.format?.duration;
@@ -611,9 +722,30 @@ export async function probeMediaInfo(
         ? streams.some((stream) => stream.codec_type === "audio")
         : null;
 
-    return { durationSec, hasAudio };
+    const videoStream = streams?.find(
+      (stream) => stream.codec_type === "video",
+    );
+    const video: ProbedVideoStreamInfo | null = videoStream
+      ? {
+          codecName:
+            typeof videoStream.codec_name === "string"
+              ? videoStream.codec_name
+              : null,
+          width: parseOptionalPositiveInt(videoStream.width),
+          height: parseOptionalPositiveInt(videoStream.height),
+          pixFmt:
+            typeof videoStream.pix_fmt === "string"
+              ? videoStream.pix_fmt
+              : null,
+          fps:
+            parseFrameRate(videoStream.avg_frame_rate) ??
+            parseFrameRate(videoStream.r_frame_rate),
+        }
+      : null;
+
+    return { durationSec, hasAudio, video };
   } catch {
-    return { durationSec: null, hasAudio: null };
+    return { durationSec: null, hasAudio: null, video: null };
   }
 }
 
@@ -633,6 +765,13 @@ export interface TranscodeVideoOptions {
    * silent/video-only streams (e.g. 4K no-audio clips).
    */
   hasAudio?: boolean | null;
+  /**
+   * Optional probed video stream metadata. When the input is already
+   * compliant VP9 (`<=854x480`, `<=30fps`, `yuv420p`) and no startSec trim
+   * is required, ffmpeg stream-copies video (`-c:v copy`) instead of
+   * re-encoding, cutting processing time from seconds to milliseconds.
+   */
+  video?: ProbedVideoStreamInfo | null;
 }
 
 function buildTranscodeArgs(
@@ -654,7 +793,10 @@ function buildTranscodeArgs(
     args.push("-ss", formatSecondsArg(options.startSec));
   }
 
-  const videoFilter = `setpts=PTS-STARTPTS,fps=fps=min(${MAX_VIDEO_FPS}\\,if(gt(source_fps\\,0)\\,source_fps\\,${MAX_VIDEO_FPS})),scale='min(${MAX_VIDEO_WIDTH},iw)':'min(${MAX_VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`;
+  const streamCopyVideo = canStreamCopyVp9Video(
+    options.video,
+    options.startSec,
+  );
 
   args.push(
     "-i",
@@ -671,36 +813,41 @@ function buildTranscodeArgs(
     args.push("-map", "0:a:0?");
   }
 
-  args.push(
-    "-map_metadata",
-    "-1",
-    "-vf",
-    videoFilter,
-    "-pix_fmt",
-    "yuv420p",
-    "-c:v",
-    "libvpx-vp9",
-    "-b:v",
-    "1M",
-    "-maxrate",
-    "1500k",
-    "-bufsize",
-    "3000k",
-    "-crf",
-    "33",
-    "-deadline",
-    "realtime",
-    "-cpu-used",
-    "8",
-    "-row-mt",
-    "1",
-    "-tile-columns",
-    "2",
-    "-threads",
-    String(FFMPEG_THREADS),
-    "-lag-in-frames",
-    "0",
-  );
+  args.push("-map_metadata", "-1");
+
+  if (streamCopyVideo) {
+    args.push("-c:v", "copy");
+  } else {
+    const videoFilter = `setpts=PTS-STARTPTS,fps=fps=min(${MAX_VIDEO_FPS}\\,if(gt(source_fps\\,0)\\,source_fps\\,${MAX_VIDEO_FPS})),scale='min(${MAX_VIDEO_WIDTH},iw)':'min(${MAX_VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`;
+    args.push(
+      "-vf",
+      videoFilter,
+      "-pix_fmt",
+      "yuv420p",
+      "-c:v",
+      "libvpx-vp9",
+      "-b:v",
+      "1M",
+      "-maxrate",
+      "1500k",
+      "-bufsize",
+      "3000k",
+      "-crf",
+      "33",
+      "-deadline",
+      "realtime",
+      "-cpu-used",
+      "8",
+      "-row-mt",
+      "1",
+      "-tile-columns",
+      "2",
+      "-threads",
+      String(FFMPEG_THREADS),
+      "-lag-in-frames",
+      "0",
+    );
+  }
 
   if (options.hasAudio !== false) {
     args.push(

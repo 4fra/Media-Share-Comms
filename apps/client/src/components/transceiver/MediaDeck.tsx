@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   CHAT_MESSAGE_MAX_LENGTH,
@@ -6,7 +14,6 @@ import {
   MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
   MIN_VOICE_DURATION_SEC,
-  detectMediaProvider,
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
@@ -27,6 +34,7 @@ import {
   extractWaveformFromAudioFile,
   sliceWaveformForTrim,
 } from "../../utils/audioWaveform";
+import { extractPastedMedia } from "../../utils/clipboardMedia";
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
@@ -128,6 +136,7 @@ export interface MediaDeckProps {
   onSendChatMessage: (text: string) => boolean;
   onSendVoiceMessage: (payload: SubmitVoicePayload) => Promise<boolean>;
   liveBroadcastMode: boolean;
+  onLiveBroadcastModeChange: (enabled: boolean) => void;
   onLiveStart: (payload: {
     streamId: string;
     kind: LiveStreamKind;
@@ -343,6 +352,7 @@ export function MediaDeck({
   onSendChatMessage,
   onSendVoiceMessage,
   liveBroadcastMode,
+  onLiveBroadcastModeChange,
   onLiveStart,
   onLiveChunk,
   onLiveStop,
@@ -353,6 +363,14 @@ export function MediaDeck({
   const [stagedVoiceClip, setStagedVoiceClip] = useState<StagedVoiceClip | null>(
     null,
   );
+  const handleToggleLiveBroadcastMode = useCallback(
+    (e: MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      onLiveBroadcastModeChange(!liveBroadcastMode);
+    },
+    [liveBroadcastMode, onLiveBroadcastModeChange],
+  );
+
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewCurrentSec, setPreviewCurrentSec] = useState(0);
   const [voicePreviewPlaying, setVoicePreviewPlaying] = useState(false);
@@ -786,7 +804,7 @@ export function MediaDeck({
               : prev,
           );
         });
-        if (activeTab !== "chat") {
+        if (activeTab !== "chat" || channelsModeOpen) {
           onChangeTab("chat");
         }
         return;
@@ -808,12 +826,13 @@ export function MediaDeck({
         endSec: roomMaxClipSec,
         displaySec: clampImageDisplaySec(6),
       });
-      if (activeTab !== "media") {
+      if (activeTab !== "media" || channelsModeOpen) {
         onChangeTab("media");
       }
     },
     [
       activeTab,
+      channelsModeOpen,
       onChangeTab,
       roomMaxClipSec,
       roomMaxVoiceSec,
@@ -842,7 +861,7 @@ export function MediaDeck({
         startSec: 0,
         endSec: roomMaxClipSec,
       });
-      if (activeTab !== "media") {
+      if (activeTab !== "media" || channelsModeOpen) {
         onChangeTab("media");
       }
 
@@ -896,7 +915,7 @@ export function MediaDeck({
           });
         });
     },
-    [activeTab, onChangeTab, onPreviewLink, roomMaxClipSec],
+    [activeTab, channelsModeOpen, onChangeTab, onPreviewLink, roomMaxClipSec],
   );
 
   // Auto-stage supported links typed/pasted into the MED input, and revert to History when cleared or invalid
@@ -968,12 +987,28 @@ export function MediaDeck({
     prevMessageCountRef.current = chatMessages.length;
   }, [activeRoom?.id, activeTab, channelsModeOpen, chatMessages]);
 
-  // Global Ctrl+V paste handler when not typing in an input/textarea
+  // Global Ctrl+V paste handler: media files (image/video/audio) always redirect even when
+  // focused in chat or another input; supported links only redirect when not editing text.
   useEffect(() => {
     const handleGlobalPaste = (event: ClipboardEvent) => {
-      if (!activeRoom) {
+      if (!activeRoom || mediaSubmitting || voiceSubmitting) {
         return;
       }
+      if (document.querySelector(".aero-modal-backdrop")) {
+        return;
+      }
+
+      const pasted = extractPastedMedia(event.clipboardData);
+      if (pasted.kind === "none") {
+        return;
+      }
+
+      if (pasted.kind === "file") {
+        event.preventDefault();
+        stageLocalFile(pasted.file);
+        return;
+      }
+
       if (
         isEditableElement(event.target) ||
         isEditableElement(document.activeElement)
@@ -981,37 +1016,16 @@ export function MediaDeck({
         return;
       }
 
-      const clipboard = event.clipboardData;
-      if (!clipboard) {
-        return;
-      }
-
-      const files = Array.from(clipboard.files ?? []);
-      const mediaFile = files.find(
-        (file) =>
-          file.type.startsWith("video/") ||
-          file.type.startsWith("image/") ||
-          file.type.startsWith("audio/"),
-      );
-      if (mediaFile) {
-        event.preventDefault();
-        stageLocalFile(mediaFile);
-        return;
-      }
-
-      const text = clipboard.getData("text")?.trim() ?? "";
-      if (text.length > 0 && !/\s/.test(text) && detectMediaProvider(text) !== null) {
-        event.preventDefault();
-        setLinkInput(text);
-        stageLinkUrl(text);
-      }
+      event.preventDefault();
+      setLinkInput(pasted.url);
+      stageLinkUrl(pasted.url);
     };
 
     window.addEventListener("paste", handleGlobalPaste);
     return () => {
       window.removeEventListener("paste", handleGlobalPaste);
     };
-  }, [activeRoom, stageLinkUrl, stageLocalFile]);
+  }, [activeRoom, mediaSubmitting, stageLinkUrl, stageLocalFile, voiceSubmitting]);
 
   const handleUplinkBarSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1032,21 +1046,20 @@ export function MediaDeck({
     if (!activeRoom || mediaSubmitting) {
       return;
     }
-    const clipboard = e.clipboardData;
-    const files = Array.from(clipboard.files ?? []);
-    const mediaFile = files.find(
-      (file) =>
-        file.type.startsWith("video/") ||
-        file.type.startsWith("image/") ||
-        file.type.startsWith("audio/"),
-    );
-    if (mediaFile) {
+    const pasted = extractPastedMedia(e.clipboardData);
+    if (pasted.kind === "file") {
       e.preventDefault();
-      stageLocalFile(mediaFile);
+      stageLocalFile(pasted.file);
+      return;
+    }
+    if (pasted.kind === "link") {
+      e.preventDefault();
+      setLinkInput(pasted.url);
+      stageLinkUrl(pasted.url);
       return;
     }
 
-    const pastedText = clipboard.getData("text");
+    const pastedText = e.clipboardData.getData("text");
     const parsed = analyzeMediaLinkInput(pastedText);
     if (parsed.status === "detected") {
       e.preventDefault();
@@ -2722,10 +2735,11 @@ export function MediaDeck({
                   className={liveBroadcastMode ? "hw-key--danger" : undefined}
                   disabled={!activeRoom || mediaSubmitting}
                   onClick={handleStartVideoRecording}
+                  onContextMenu={handleToggleLiveBroadcastMode}
                   title={
                     liveBroadcastMode
-                      ? "Rozpocznij transmisję wideo NA ŻYWO"
-                      : "Otwórz kamerę i nagraj wiadomość wideo"
+                      ? "Rozpocznij transmisję wideo NA ŻYWO (PPM: przełącz tryb Live)"
+                      : "Otwórz kamerę i nagraj wiadomość wideo (PPM: przełącz tryb Live)"
                   }
                   style={{
                     width: "100%",
@@ -3830,6 +3844,7 @@ export function MediaDeck({
                     !activeRoom || wsStatus !== "connected" || voiceSubmitting
                   }
                   onClick={handleStartVoiceRecording}
+                  onContextMenu={handleToggleLiveBroadcastMode}
                   aria-label={
                     liveBroadcastMode
                       ? "Nadaj głosówkę na żywo"
@@ -3837,8 +3852,8 @@ export function MediaDeck({
                   }
                   title={
                     liveBroadcastMode
-                      ? `Nadawaj głosówkę NA ŻYWO (maks. ${roomMaxVoiceSec}s)`
-                      : `Nagraj głosówkę (maks. ${roomMaxVoiceSec}s)`
+                      ? `Nadawaj głosówkę NA ŻYWO (maks. ${roomMaxVoiceSec}s) — PPM: przełącz tryb Live`
+                      : `Nagraj głosówkę (maks. ${roomMaxVoiceSec}s) — PPM: przełącz tryb Live`
                   }
                   style={{
                     minHeight: 30,

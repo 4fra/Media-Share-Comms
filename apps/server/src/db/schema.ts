@@ -1,3 +1,4 @@
+import type { ChatAudioAttachment } from "@media-share/shared";
 import {
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
@@ -7,6 +8,7 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -208,6 +210,27 @@ export const queueEntries = pgTable(
   ],
 );
 
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    roomId: uuid("room_id")
+      .notNull()
+      .references(() => rooms.id, { onDelete: "cascade" }),
+    senderUserId: uuid("sender_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    text: text("text").notNull().default(""),
+    audio: jsonb("audio").$type<ChatAudioAttachment | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("chat_messages_room_created_idx").on(table.roomId, table.createdAt),
+  ],
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
 export type ServerSettingsRow = typeof serverSettings.$inferSelect;
@@ -216,3 +239,4 @@ export type RoomMemberRow = typeof roomMembers.$inferSelect;
 export type RoomBanRow = typeof roomBans.$inferSelect;
 export type MediaItemRow = typeof mediaItems.$inferSelect;
 export type QueueEntryRow = typeof queueEntries.$inferSelect;
+export type ChatMessageRow = typeof chatMessages.$inferSelect;

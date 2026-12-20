@@ -29,6 +29,13 @@
       "when": 1797801600000,
       "tag": "0003_user_avatars",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797805200000,
+      "tag": "0004_chat_messages",
+      "breakpoints": true
     }
   ]
 }

@@ -27,13 +27,29 @@ const MIME_TO_DEFAULT_NAME: Readonly<Record<string, string>> = {
   "video/webm": "clipboard-video.webm",
   "video/quicktime": "clipboard-video.mov",
   "video/x-matroska": "clipboard-video.mkv",
+  "audio/mpeg": "clipboard-audio.mp3",
+  "audio/mp3": "clipboard-audio.mp3",
+  "audio/wav": "clipboard-audio.wav",
+  "audio/x-wav": "clipboard-audio.wav",
+  "audio/ogg": "clipboard-audio.ogg",
+  "audio/opus": "clipboard-audio.opus",
+  "audio/mp4": "clipboard-audio.m4a",
+  "audio/x-m4a": "clipboard-audio.m4a",
+  "audio/aac": "clipboard-audio.aac",
+  "audio/flac": "clipboard-audio.flac",
+  "audio/webm": "clipboard-audio.webm",
 };
 
-const SUPPORTED_FILE_EXT_RE = /\.(mp4|webm|mov|mkv|jpe?g|png|webp|gif)$/i;
+const SUPPORTED_FILE_EXT_RE =
+  /\.(mp4|webm|mov|mkv|jpe?g|png|webp|gif|mp3|wav|ogg|opus|m4a|flac|aac)$/i;
 
 function isMediaFileCandidate(file: File): boolean {
   const mime = file.type.trim().toLowerCase();
-  if (mime.startsWith("image/") || mime.startsWith("video/")) {
+  if (
+    mime.startsWith("image/") ||
+    mime.startsWith("video/") ||
+    mime.startsWith("audio/")
+  ) {
     return true;
   }
   return SUPPORTED_FILE_EXT_RE.test(file.name);
@@ -55,7 +71,7 @@ function normalizeClipboardFile(file: File): File {
 }
 
 /**
- * Extracts either a pasted image/GIF/video file or a supported YouTube/TikTok/Reddit/Facebook/Instagram
+ * Extracts either a pasted image/GIF/video/audio file or a supported YouTube/TikTok/Reddit/Facebook/Instagram
  * URL from a DOM clipboard DataTransfer object.
  */
 export function extractPastedMedia(

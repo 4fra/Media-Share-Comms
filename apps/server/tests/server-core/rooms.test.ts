@@ -325,7 +325,7 @@ describe("Rooms & Moderation REST module", () => {
       method: "POST",
       url: "/api/rooms",
       headers: { authorization: `Bearer ${owner.token}` },
-      payload: { name: "Meme Arena" },
+      payload: { name: "Meme Arena", fifoQueue: true },
     });
     const room = createRoomResponseSchema.parse(roomRes.json()).room;
 
@@ -468,12 +468,16 @@ describe("Rooms & Moderation REST module", () => {
     });
     expect(kickRes.statusCode).toBe(200);
     expect(await store.isRoomMember(room.id, userB.user.id)).toBe(false);
-    expect(userBWs.closed).toBe(true);
-    expect(userBWs.closeCode).toBe(4003);
+    expect(userBWs.closed).toBe(false);
     expect(
       userBWs
         .messages()
-        .some((m) => m.type === "error" && m.code === "ROOM_KICKED"),
+        .some(
+          (m) =>
+            m.type === "room:ejected" &&
+            m.roomId === room.id &&
+            m.action === "kicked",
+        ),
     ).toBe(true);
 
     // Kicked user CAN still rejoin an open room
@@ -495,11 +499,16 @@ describe("Rooms & Moderation REST module", () => {
     expect(banRes.statusCode).toBe(200);
     expect(await store.isUserBanned(room.id, userA.user.id)).toBe(true);
     expect(await store.isRoomMember(room.id, userA.user.id)).toBe(false);
-    expect(userAWs.closed).toBe(true);
+    expect(userAWs.closed).toBe(false);
     expect(
       userAWs
         .messages()
-        .some((m) => m.type === "error" && m.code === "ROOM_BANNED"),
+        .some(
+          (m) =>
+            m.type === "room:ejected" &&
+            m.roomId === room.id &&
+            m.action === "banned",
+        ),
     ).toBe(true);
 
     // Banned user cannot rejoin room via REST (403)
@@ -524,7 +533,7 @@ describe("Rooms & Moderation REST module", () => {
       method: "POST",
       url: "/api/rooms",
       headers: { authorization: `Bearer ${owner.token}` },
-      payload: { name: "QoL Lounge" },
+      payload: { name: "QoL Lounge", fifoQueue: true },
     });
     const room = createRoomResponseSchema.parse(roomRes.json()).room;
 
