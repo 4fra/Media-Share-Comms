@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CHAT_ROOM_HISTORY_LIMIT,
   MAX_VIDEO_DURATION_SEC,
@@ -78,8 +78,10 @@ import {
   applyDocumentTheme,
   clampUiScale,
   clearAuthToken,
+  clearLastRoomId,
   loadAudioSettings,
   loadAuthToken,
+  loadJoinedRoomIds,
   loadLastRoomId,
   loadLiveBroadcastMode,
   loadPresenceStatus,
@@ -93,6 +95,7 @@ import {
   MIN_UI_SCALE,
   saveAudioSettings,
   saveAuthToken,
+  saveJoinedRoomIds,
   saveLastRoomId,
   saveLiveBroadcastMode,
   savePresenceStatus,
@@ -116,6 +119,26 @@ import { LiveMsePlayer } from "./utils/liveStreamPlayer";
 const CHAT_OVERLAY_TTL_MS = 7000;
 const CHAT_OVERLAY_EXIT_LEAD_MS = 320;
 const HOLOGRAM_OUT_LEAD_MS = 320;
+
+interface JoinedRoomState {
+  room: RoomSummary;
+  members: RoomMember[];
+  queue: QueueEntry[];
+  voteSkip: VoteSkipState | null;
+  chatMessages: ChatMessage[];
+  history: QueueEntry[];
+}
+
+function createEmptyRoomState(room: RoomSummary): JoinedRoomState {
+  return {
+    room,
+    members: [],
+    queue: [],
+    voteSkip: null,
+    chatMessages: [],
+    history: [],
+  };
+}
 
 function detectWindowMode():
   | "main"
@@ -182,22 +205,19 @@ function MainApp() {
   const [clockRttMs, setClockRttMs] = useState<number>(0);
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
-  const [activeRoom, setActiveRoom] = useState<RoomSummary | null>(null);
-  const [members, setMembers] = useState<RoomMember[]>([]);
-  const [queue, setQueue] = useState<QueueEntry[]>([]);
+  const [joinedRoomIds, setJoinedRoomIds] = useState<string[]>([]);
+  const [focusedRoomId, setFocusedRoomId] = useState<string | null>(null);
+  const [roomStates, setRoomStates] = useState<Record<string, JoinedRoomState>>({});
   const [nowPlaying, setNowPlaying] = useState<PlaybackPayload | null>(null);
-  const [voteSkip, setVoteSkip] = useState<VoteSkipState | null>(null);
   const [voteSkipSubmitting, setVoteSkipSubmitting] = useState<boolean>(false);
   const [cancellingEntryId, setCancellingEntryId] = useState<string | null>(null);
   const [nudgeCooldownSec, setNudgeCooldownSec] = useState<number>(0);
   const [nudgeBusy, setNudgeBusy] = useState<boolean>(false);
   const [isNudgeShaking, setIsNudgeShaking] = useState<boolean>(false);
-  const [history, setHistory] = useState<QueueEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [replayingId, setReplayingId] = useState<string | null>(null);
   const [activeJobs, setActiveJobs] = useState<ActiveMediaJob[]>([]);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [browserChatOverlayItems, setBrowserChatOverlayItems] = useState<
     ChatMessage[]
   >([]);
@@ -210,11 +230,13 @@ function MainApp() {
   // --- Modals & Updates ---
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [joinPasswordRoom, setJoinPasswordRoom] = useState<RoomSummary | null>(null);
+  const [joinPasswordFocus, setJoinPasswordFocus] = useState<boolean>(true);
   const [joinPasswordError, setJoinPasswordError] = useState<string | null>(null);
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
+  const [channelsModeOpen, setChannelsModeOpen] = useState(false);
   const [mediaSubmitting, setMediaSubmitting] = useState(false);
   const [voiceSubmitting, setVoiceSubmitting] = useState(false);
   const [transientNotice, setTransientNotice] = useState<string | null>(null);
@@ -236,6 +258,8 @@ function MainApp() {
   const tokenRef = useRef(token);
   const userRef = useRef(user);
   const activeRoomIdRef = useRef<string | null>(null);
+  const joinedRoomIdsRef = useRef<Set<string>>(new Set());
+  const roomsRef = useRef<RoomSummary[]>(rooms);
   const presenceRef = useRef<ActivePresenceStatus>(presence);
   const audioRef = useRef({ volume, muted });
   const clockOffsetRef = useRef<number>(0);
@@ -257,17 +281,92 @@ function MainApp() {
     Map<string, Array<{ seq: number; data: string }>>
   >(new Map());
   const liveVideoReadyIdsRef = useRef<Set<string>>(new Set());
+  const liveVideoRoomIdsRef = useRef<Map<string, string>>(new Map());
   const liveAudioReceiversRef = useRef<
-    Map<string, { player: LiveMsePlayer; audioEl: HTMLAudioElement }>
+    Map<string, { roomId: string; player: LiveMsePlayer; audioEl: HTMLAudioElement }>
   >(new Map());
   const ownLiveVoiceStreamIdsRef = useRef<Set<string>>(new Set());
+
+  const activeRoom = useMemo<RoomSummary | null>(() => {
+    if (!focusedRoomId) {
+      return null;
+    }
+    return (
+      roomStates[focusedRoomId]?.room ??
+      rooms.find((r) => r.id === focusedRoomId) ??
+      null
+    );
+  }, [focusedRoomId, roomStates, rooms]);
+
+  const members = useMemo<RoomMember[]>(() => {
+    if (!focusedRoomId) {
+      return [];
+    }
+    return roomStates[focusedRoomId]?.members ?? [];
+  }, [focusedRoomId, roomStates]);
+
+  const queue = useMemo<QueueEntry[]>(() => {
+    if (!focusedRoomId) {
+      return [];
+    }
+    return roomStates[focusedRoomId]?.queue ?? [];
+  }, [focusedRoomId, roomStates]);
+
+  const voteSkip = useMemo<VoteSkipState | null>(() => {
+    if (!focusedRoomId) {
+      return null;
+    }
+    return roomStates[focusedRoomId]?.voteSkip ?? null;
+  }, [focusedRoomId, roomStates]);
+
+  const history = useMemo<QueueEntry[]>(() => {
+    if (!focusedRoomId) {
+      return [];
+    }
+    return roomStates[focusedRoomId]?.history ?? [];
+  }, [focusedRoomId, roomStates]);
+
+  const chatMessages = useMemo<ChatMessage[]>(() => {
+    if (!focusedRoomId) {
+      return [];
+    }
+    return roomStates[focusedRoomId]?.chatMessages ?? [];
+  }, [focusedRoomId, roomStates]);
 
   serverBaseUrlRef.current = serverBaseUrl;
   tokenRef.current = token;
   userRef.current = user;
-  activeRoomIdRef.current = activeRoom?.id ?? null;
+  activeRoomIdRef.current = focusedRoomId;
+  joinedRoomIdsRef.current = new Set(joinedRoomIds);
+  roomsRef.current = rooms;
   presenceRef.current = presence;
   audioRef.current = { volume, muted };
+
+  const resolveRoomNameById = useCallback((roomId: string): string | undefined => {
+    return roomsRef.current.find((r) => r.id === roomId)?.name;
+  }, []);
+
+  const updateRoomState = useCallback(
+    (
+      roomId: string,
+      updater: (prev: JoinedRoomState) => JoinedRoomState,
+      fallbackRoom?: RoomSummary,
+    ) => {
+      setRoomStates((prev) => {
+        const existing = prev[roomId];
+        if (existing) {
+          return { ...prev, [roomId]: updater(existing) };
+        }
+        const baseRoom =
+          fallbackRoom ?? roomsRef.current.find((r) => r.id === roomId);
+        if (!baseRoom) {
+          return prev;
+        }
+        return { ...prev, [roomId]: updater(createEmptyRoomState(baseRoom)) };
+      });
+    },
+    [],
+  );
 
   const enqueueOverlayTask = useCallback((task: () => Promise<void>) => {
     overlayCommandChainRef.current = overlayCommandChainRef.current
@@ -278,12 +377,21 @@ function MainApp() {
   }, []);
 
   const syncNowPlayingFromMap = useCallback(() => {
-    let latest: PlaybackPayload | null = null;
+    const focused = activeRoomIdRef.current;
+    let latestFocused: PlaybackPayload | null = null;
+    let latestAny: PlaybackPayload | null = null;
     for (const clip of activePlaybacksRef.current.values()) {
-      latest = clip;
+      latestAny = clip;
+      if (focused && clip.roomId === focused) {
+        latestFocused = clip;
+      }
     }
-    setNowPlaying(latest);
+    setNowPlaying(latestFocused ?? latestAny);
   }, []);
+
+  useEffect(() => {
+    syncNowPlayingFromMap();
+  }, [focusedRoomId, syncNowPlayingFromMap]);
 
   const clearOverlayTimersForEntry = useCallback((entryId: string) => {
     const hideTimer = overlayHideTimersRef.current.get(entryId);
@@ -434,6 +542,50 @@ function MainApp() {
     ],
   );
 
+  const stopRoomOverlays = useCallback(
+    (roomId: string) => {
+      const entryIdsToStop: string[] = [];
+      for (const [entryId, clip] of activePlaybacksRef.current.entries()) {
+        if (clip.roomId === roomId) {
+          entryIdsToStop.push(entryId);
+        }
+      }
+      for (const entryId of entryIdsToStop) {
+        stopSingleOverlay(entryId);
+      }
+
+      for (const [streamId, entry] of [...liveAudioReceiversRef.current.entries()]) {
+        if (entry.roomId === roomId) {
+          liveAudioReceiversRef.current.delete(streamId);
+          entry.player.destroy();
+          entry.audioEl.remove();
+          if (isTauri) {
+            void nativeBridge.pushChatOverlayLiveVoice({ action: "stop", streamId });
+          } else {
+            setBrowserLiveVoices((prev) =>
+              prev.filter((item) => item.streamId !== streamId),
+            );
+          }
+        }
+      }
+
+      for (const [streamId, streamRoomId] of [...liveVideoRoomIdsRef.current.entries()]) {
+        if (streamRoomId === roomId) {
+          liveVideoRoomIdsRef.current.delete(streamId);
+          liveVideoPendingChunksRef.current.delete(streamId);
+          liveVideoReadyIdsRef.current.delete(streamId);
+          activeOverlayEntryIdsRef.current.delete(streamId);
+          playHologramOutOnce(streamId);
+          enqueueOverlayTask(async () => {
+            await nativeBridge.sendOverlayCommand({ type: "live_stop", streamId });
+            await nativeBridge.hideOverlay(streamId);
+          });
+        }
+      }
+    },
+    [enqueueOverlayTask, isTauri, playHologramOutOnce, stopSingleOverlay],
+  );
+
   const stopOverlayNow = useCallback(() => {
     clearAllOverlayTimers();
     const hadActive = activeOverlayEntryIdsRef.current.size > 0;
@@ -494,7 +646,10 @@ function MainApp() {
         hologramInPlayedEntryIdsRef.current.delete(entryId);
         activePlaybacksRef.current.delete(entryId);
         syncNowPlayingFromMap();
-        setVoteSkip((prev) => (prev?.queueEntryId === entryId ? null : prev));
+        updateRoomState(payload.roomId, (prev) => ({
+          ...prev,
+          voteSkip: prev.voteSkip?.queueEntryId === entryId ? null : prev.voteSkip,
+        }));
       }, remainingMs + 250);
       overlayHideTimersRef.current.set(entryId, hideTimerId);
     },
@@ -503,14 +658,21 @@ function MainApp() {
       enqueueOverlayTask,
       playHologramOutOnce,
       syncNowPlayingFromMap,
+      updateRoomState,
     ],
   );
 
   const buildAuthenticatedPayload = useCallback(
     (payload: PlaybackPayload): PlaybackPayload => {
       const currentToken = tokenRef.current ?? "";
+      const roomName =
+        payload.roomName ??
+        (joinedRoomIdsRef.current.size > 1
+          ? resolveRoomNameById(payload.roomId)
+          : undefined);
       return {
         ...payload,
+        ...(roomName ? { roomName } : {}),
         mediaUrl: resolveAuthenticatedMediaUrl(
           serverBaseUrlRef.current,
           payload.mediaUrl,
@@ -518,7 +680,7 @@ function MainApp() {
         ),
       };
     },
-    [],
+    [resolveRoomNameById],
   );
 
   const dispatchOverlayPrepare = useCallback(
@@ -530,7 +692,7 @@ function MainApp() {
       if (
         !shouldPlayOverlayForEvent(
           presenceRef.current,
-          activeRoomIdRef.current,
+          joinedRoomIdsRef.current,
           payload.roomId,
         )
       ) {
@@ -567,7 +729,10 @@ function MainApp() {
           hologramInPlayedEntryIdsRef.current.delete(entryId);
           activePlaybacksRef.current.delete(entryId);
           syncNowPlayingFromMap();
-          setVoteSkip((prev) => (prev?.queueEntryId === entryId ? null : prev));
+          updateRoomState(payload.roomId, (prev) => ({
+            ...prev,
+            voteSkip: prev.voteSkip?.queueEntryId === entryId ? null : prev.voteSkip,
+          }));
           enqueueOverlayTask(async () => {
             await nativeBridge.hideOverlay(entryId);
           });
@@ -592,6 +757,7 @@ function MainApp() {
       playHologramInOnce,
       playHologramOutOnce,
       syncNowPlayingFromMap,
+      updateRoomState,
     ],
   );
 
@@ -600,7 +766,7 @@ function MainApp() {
       const entryId = payload.queueEntryId;
       const canPlayOverlay = shouldPlayOverlayForEvent(
         presenceRef.current,
-        activeRoomIdRef.current,
+        joinedRoomIdsRef.current,
         payload.roomId,
       );
       const alreadyPrepared = activeOverlayEntryIdsRef.current.has(entryId);
@@ -697,6 +863,7 @@ function MainApp() {
     }
     liveVideoReadyIdsRef.current.clear();
     liveVideoPendingChunksRef.current.clear();
+    liveVideoRoomIdsRef.current.clear();
   }, []);
 
   const applyAudio = useCallback((nextVolume: number, nextMuted: boolean) => {
@@ -1349,12 +1516,15 @@ function MainApp() {
         roomId,
         30,
       );
-      setHistory(res.items);
+      updateRoomState(roomId, (prev) => ({
+        ...prev,
+        history: res.items,
+      }));
     } catch (err) {
       setHistoryError(
         err instanceof ApiClientError
           ? err.message
-          : "Nie udało się pobrać historii pokoju.",
+          : "Nie udało się pobrać historii kanału.",
       );
     } finally {
       setHistoryLoading(false);
@@ -1362,12 +1532,16 @@ function MainApp() {
   }, []);
 
   const performJoinRoom = useCallback(
-    async (roomId: string, password?: string) => {
+    async (
+      roomId: string,
+      password?: string,
+      options?: { focus?: boolean },
+    ) => {
       const currentToken = tokenRef.current;
       if (!currentToken) {
         return;
       }
-      const previousRoomId = activeRoomIdRef.current;
+      const shouldFocus = options?.focus !== false;
       const joined = await apiClient.joinRoom(
         serverBaseUrlRef.current,
         currentToken,
@@ -1375,26 +1549,36 @@ function MainApp() {
         password ? { password } : {},
       );
 
-      if (previousRoomId && previousRoomId !== roomId) {
-        wsClientRef.current?.send({
-          type: "room:leave",
-          roomId: previousRoomId,
-        });
-        stopOverlayNow();
-        clearAllChatOverlays();
-        clearAllLiveReceivers();
-        retroSounds.playRoomSwitch();
-      }
+      setJoinedRoomIds((prev) => {
+        const next = prev.includes(joined.room.id)
+          ? prev
+          : [...prev, joined.room.id];
+        joinedRoomIdsRef.current = new Set(next);
+        saveJoinedRoomIds(next);
+        return next;
+      });
 
-      setActiveRoom(joined.room);
-      setMembers(joined.members);
-      setQueue([]);
-      setNowPlaying(null);
-      setVoteSkip(null);
-      setNudgeCooldownSec(0);
-      setHistory([]);
-      setChatMessages([]);
-      saveLastRoomId(joined.room.id);
+      setRoomStates((prev) => {
+        const existing = prev[joined.room.id];
+        return {
+          ...prev,
+          [joined.room.id]: existing
+            ? { ...existing, room: joined.room, members: joined.members }
+            : {
+                ...createEmptyRoomState(joined.room),
+                members: joined.members,
+              },
+        };
+      });
+
+      if (shouldFocus || !activeRoomIdRef.current) {
+        if (activeRoomIdRef.current && activeRoomIdRef.current !== joined.room.id) {
+          retroSounds.playRoomSwitch();
+        }
+        setFocusedRoomId(joined.room.id);
+        setNudgeCooldownSec(0);
+        saveLastRoomId(joined.room.id);
+      }
 
       setRooms((prev) => {
         const exists = prev.some((r) => r.id === joined.room.id);
@@ -1411,7 +1595,56 @@ function MainApp() {
 
       void fetchRoomHistory(joined.room.id);
     },
-    [clearAllChatOverlays, fetchRoomHistory, stopOverlayNow],
+    [fetchRoomHistory],
+  );
+
+  const removeLocalRoomMembership = useCallback(
+    (roomId: string) => {
+      stopRoomOverlays(roomId);
+
+      setJoinedRoomIds((prev) => {
+        const next = prev.filter((id) => id !== roomId);
+        joinedRoomIdsRef.current = new Set(next);
+        saveJoinedRoomIds(next);
+
+        if (activeRoomIdRef.current === roomId) {
+          const fallbackId = next[0] ?? null;
+          setFocusedRoomId(fallbackId);
+          setNudgeCooldownSec(0);
+          if (fallbackId) {
+            saveLastRoomId(fallbackId);
+          } else {
+            clearLastRoomId();
+          }
+        }
+        return next;
+      });
+
+      setRoomStates((prev) => {
+        if (!(roomId in prev)) {
+          return prev;
+        }
+        const copy = { ...prev };
+        delete copy[roomId];
+        return copy;
+      });
+    },
+    [stopRoomOverlays],
+  );
+
+  const performLeaveRoom = useCallback(
+    (roomId: string) => {
+      if (!joinedRoomIdsRef.current.has(roomId)) {
+        return;
+      }
+      wsClientRef.current?.send({
+        type: "room:leave",
+        roomId,
+      });
+      removeLocalRoomMembership(roomId);
+      retroSounds.playRoomSwitch();
+    },
+    [removeLocalRoomMembership],
   );
 
   // --- Realtime WebSocket connection lifecycle ---
@@ -1437,16 +1670,44 @@ function MainApp() {
             status: presenceRef.current,
           });
           void refreshRoomsList()
-            .then((listed) => {
-              const savedRoomId = loadLastRoomId();
-              const savedRoom = savedRoomId
-                ? listed.find((r) => r.id === savedRoomId && !r.hasPassword)
-                : undefined;
-              const targetRoomId =
-                activeRoomIdRef.current ??
-                savedRoom?.id ??
-                msg.defaultRoomId;
-              return performJoinRoom(targetRoomId);
+            .then(async (listed) => {
+              const currentJoined = [...joinedRoomIdsRef.current];
+              const storedJoined = loadJoinedRoomIds();
+              const savedFocusedId = activeRoomIdRef.current ?? loadLastRoomId();
+
+              const candidateIds =
+                currentJoined.length > 0
+                  ? currentJoined
+                  : storedJoined.length > 0
+                    ? storedJoined
+                    : savedFocusedId
+                      ? [savedFocusedId]
+                      : [msg.defaultRoomId];
+
+              const validRoomIds = candidateIds.filter((id) => {
+                const found = listed.find((r) => r.id === id);
+                if (!found) {
+                  return false;
+                }
+                return !found.hasPassword || currentJoined.includes(id);
+              });
+
+              const roomsToJoin =
+                validRoomIds.length > 0 ? validRoomIds : [msg.defaultRoomId];
+              const focusTarget =
+                savedFocusedId && roomsToJoin.includes(savedFocusedId)
+                  ? savedFocusedId
+                  : roomsToJoin[0];
+
+              for (const rid of roomsToJoin) {
+                try {
+                  await performJoinRoom(rid, undefined, {
+                    focus: rid === focusTarget,
+                  });
+                } catch {
+                  // Continue joining remaining rooms if one fails
+                }
+              }
             })
             .catch((err: unknown) => {
               if (err instanceof ApiClientError) {
@@ -1457,16 +1718,42 @@ function MainApp() {
         }
 
         case "room:state": {
-          setActiveRoom(msg.room);
-          setMembers(msg.members);
-          setQueue(msg.queue);
-          setVoteSkip(msg.voteSkip ?? null);
-          setChatMessages((msg.chatMessages ?? []).slice(-CHAT_ROOM_HISTORY_LIMIT));
-          saveLastRoomId(msg.room.id);
+          const roomId = msg.room.id;
+          setJoinedRoomIds((prev) => {
+            if (prev.includes(roomId)) {
+              return prev;
+            }
+            const next = [...prev, roomId];
+            joinedRoomIdsRef.current = new Set(next);
+            saveJoinedRoomIds(next);
+            return next;
+          });
+          if (!activeRoomIdRef.current) {
+            setFocusedRoomId(roomId);
+            saveLastRoomId(roomId);
+          }
+
+          setRoomStates((prev) => {
+            const existing = prev[roomId];
+            return {
+              ...prev,
+              [roomId]: {
+                room: msg.room,
+                members: msg.members,
+                queue: msg.queue,
+                voteSkip: msg.voteSkip ?? null,
+                chatMessages: (msg.chatMessages ?? []).slice(
+                  -CHAT_ROOM_HISTORY_LIMIT,
+                ),
+                history: existing?.history ?? [],
+              },
+            };
+          });
+
           setRooms((prev) => {
-            const exists = prev.some((r) => r.id === msg.room.id);
+            const exists = prev.some((r) => r.id === roomId);
             return exists
-              ? prev.map((r) => (r.id === msg.room.id ? msg.room : r))
+              ? prev.map((r) => (r.id === roomId ? msg.room : r))
               : [...prev, msg.room];
           });
 
@@ -1485,46 +1772,97 @@ function MainApp() {
             return elapsedMs < clip.durationMs - 500;
           });
 
-          if (validActive.length === 0) {
-            stopOverlayNow();
-          } else {
-            const validIds = new Set(validActive.map((c) => c.queueEntryId));
-            for (const existingId of [...activeOverlayEntryIdsRef.current]) {
-              if (!validIds.has(existingId)) {
-                stopSingleOverlay(existingId);
-              }
+          const validIds = new Set(validActive.map((c) => c.queueEntryId));
+          for (const [existingId, existingClip] of [
+            ...activePlaybacksRef.current.entries(),
+          ]) {
+            if (existingClip.roomId === roomId && !validIds.has(existingId)) {
+              stopSingleOverlay(existingId);
             }
-            for (const existingId of [...activePlaybacksRef.current.keys()]) {
-              if (!validIds.has(existingId)) {
-                activePlaybacksRef.current.delete(existingId);
-              }
+          }
+          for (const clip of validActive) {
+            activePlaybacksRef.current.set(clip.queueEntryId, clip);
+            if (!activeOverlayEntryIdsRef.current.has(clip.queueEntryId)) {
+              dispatchOverlayStart(clip);
             }
-            for (const clip of validActive) {
-              activePlaybacksRef.current.set(clip.queueEntryId, clip);
-              if (!activeOverlayEntryIdsRef.current.has(clip.queueEntryId)) {
-                dispatchOverlayStart(clip);
-              }
-            }
-            syncNowPlayingFromMap();
+          }
+          syncNowPlayingFromMap();
+          break;
+        }
+
+        case "room:left": {
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
+            removeLocalRoomMembership(msg.roomId);
+          }
+          break;
+        }
+
+        case "room:ejected": {
+          const roomName = resolveRoomNameById(msg.roomId) ?? "kanału";
+          removeLocalRoomMembership(msg.roomId);
+          retroSounds.playErrorBonk();
+          const verb = msg.action === "banned" ? "Zostałeś zbanowany" : "Zostałeś wyrzucony";
+          setBannerError(
+            msg.reason
+              ? `${verb} z kanału ${roomName}: ${msg.reason}`
+              : `${verb} z kanału ${roomName}.`,
+          );
+          void refreshRoomsList().catch(() => {
+            // Ignore secondary refresh error.
+          });
+          break;
+        }
+
+        case "room:deleted": {
+          const deletedName = resolveRoomNameById(msg.roomId);
+          removeLocalRoomMembership(msg.roomId);
+          setRooms((prev) => prev.filter((r) => r.id !== msg.roomId));
+          if (deletedName) {
+            showTransientNotice(`Kanał "${deletedName}" został usunięty.`);
           }
           break;
         }
 
         case "queue:state": {
-          if (msg.roomId === activeRoomIdRef.current) {
-            setQueue(msg.queue);
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
+            updateRoomState(msg.roomId, (prev) => ({
+              ...prev,
+              queue: msg.queue,
+            }));
           }
           break;
         }
 
         case "presence:update": {
-          setMembers((prev) =>
-            prev.map((member) =>
-              member.userId === msg.userId
-                ? { ...member, status: msg.status }
-                : member,
-            ),
-          );
+          setRoomStates((prev) => {
+            let changed = false;
+            const next: Record<string, JoinedRoomState> = {};
+            for (const [rid, state] of Object.entries(prev)) {
+              const hasMember = state.members.some(
+                (member) => member.userId === msg.userId,
+              );
+              if (hasMember) {
+                const isInThisRoom =
+                  msg.status !== "offline" &&
+                  (msg.roomIds !== undefined
+                    ? msg.roomIds.includes(rid)
+                    : msg.roomId === rid);
+                const nextStatus = isInThisRoom ? msg.status : "offline";
+                changed = true;
+                next[rid] = {
+                  ...state,
+                  members: state.members.map((member) =>
+                    member.userId === msg.userId
+                      ? { ...member, status: nextStatus }
+                      : member,
+                  ),
+                };
+              } else {
+                next[rid] = state;
+              }
+            }
+            return changed ? next : prev;
+          });
           if (
             msg.notifyToast &&
             userRef.current &&
@@ -1556,25 +1894,32 @@ function MainApp() {
         }
 
         case "playback:prepare": {
-          if (msg.roomId === activeRoomIdRef.current) {
-            setVoteSkip(null);
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
+            updateRoomState(msg.roomId, (prev) => ({
+              ...prev,
+              voteSkip: null,
+            }));
             dispatchOverlayPrepare(msg);
           }
           break;
         }
 
         case "playback:start": {
-          if (msg.roomId === activeRoomIdRef.current) {
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
             dispatchOverlayStart(msg);
           }
           break;
         }
 
         case "playback:skip": {
-          if (msg.roomId === activeRoomIdRef.current) {
-            setVoteSkip((prev) =>
-              prev?.queueEntryId === msg.queueEntryId ? null : prev,
-            );
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
+            updateRoomState(msg.roomId, (prev) => ({
+              ...prev,
+              voteSkip:
+                prev.voteSkip?.queueEntryId === msg.queueEntryId
+                  ? null
+                  : prev.voteSkip,
+            }));
             stopSingleOverlay(msg.queueEntryId);
             void fetchRoomHistory(msg.roomId);
           }
@@ -1582,49 +1927,59 @@ function MainApp() {
         }
 
         case "playback:clear": {
-          if (msg.roomId === activeRoomIdRef.current) {
-            setNowPlaying(null);
-            setVoteSkip(null);
-            setQueue([]);
-            stopOverlayNow();
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
+            updateRoomState(msg.roomId, (prev) => ({
+              ...prev,
+              voteSkip: null,
+              queue: [],
+            }));
+            stopRoomOverlays(msg.roomId);
             void fetchRoomHistory(msg.roomId);
           }
           break;
         }
 
         case "playback:vote_skip_state": {
-          if (msg.roomId === activeRoomIdRef.current) {
-            setVoteSkip({
-              roomId: msg.roomId,
-              queueEntryId: msg.queueEntryId,
-              votes: msg.votes,
-              required: msg.required,
-              voterUserIds: msg.voterUserIds,
-            });
+          if (joinedRoomIdsRef.current.has(msg.roomId)) {
+            updateRoomState(msg.roomId, (prev) => ({
+              ...prev,
+              voteSkip: {
+                roomId: msg.roomId,
+                queueEntryId: msg.queueEntryId,
+                votes: msg.votes,
+                required: msg.required,
+                voterUserIds: msg.voterUserIds,
+              },
+            }));
           }
           break;
         }
 
         case "room:nudge": {
           if (
-            msg.roomId === activeRoomIdRef.current &&
+            joinedRoomIdsRef.current.has(msg.roomId) &&
             presenceRef.current !== "afk"
           ) {
             triggerNudgeShake();
             const sfxDone = retroSounds.playPtt();
             ttsPlayer.enqueue("ptt", msg.from.username, sfxDone);
-            pushPresenceToast(msg.from.username, "szturchnął(a) pokój!", "nudge");
+            pushPresenceToast(msg.from.username, "szturchnął(a) kanał!", "nudge");
           }
           break;
         }
 
         case "chat:message": {
-          if (msg.message.roomId === activeRoomIdRef.current) {
-            setChatMessages((prev) => {
-              if (prev.some((existing) => existing.id === msg.message.id)) {
+          if (joinedRoomIdsRef.current.has(msg.message.roomId)) {
+            updateRoomState(msg.message.roomId, (prev) => {
+              if (prev.chatMessages.some((existing) => existing.id === msg.message.id)) {
                 return prev;
               }
-              return [...prev, msg.message].slice(-CHAT_ROOM_HISTORY_LIMIT);
+              return {
+                ...prev,
+                chatMessages: [...prev.chatMessages, msg.message].slice(
+                  -CHAT_ROOM_HISTORY_LIMIT,
+                ),
+              };
             });
             const isLiveVoiceArchive =
               msg.message.audio?.title === "Głosówka na żywo" ||
@@ -1648,15 +2003,20 @@ function MainApp() {
 
         case "live:start": {
           if (
-            msg.roomId !== activeRoomIdRef.current ||
+            !joinedRoomIdsRef.current.has(msg.roomId) ||
             presenceRef.current === "afk"
           ) {
             break;
           }
           const isOwnStream = msg.sender.id === userRef.current?.id;
           if (msg.kind === "video") {
+            const roomName =
+              joinedRoomIdsRef.current.size > 1
+                ? resolveRoomNameById(msg.roomId)
+                : undefined;
             const payload: PlaybackPayload = {
               roomId: msg.roomId,
+              ...(roomName ? { roomName } : {}),
               queueEntryId: msg.streamId,
               clipId: msg.streamId,
               mediaUrl: `live://${encodeURIComponent(msg.mimeType)}${isOwnStream ? "?muted=1" : ""}`,
@@ -1668,6 +2028,7 @@ function MainApp() {
               startAtMs: msg.startedAtMs,
             };
             liveVideoPendingChunksRef.current.set(msg.streamId, []);
+            liveVideoRoomIdsRef.current.set(msg.streamId, msg.roomId);
             activeOverlayEntryIdsRef.current.add(msg.streamId);
             playHologramInOnce(msg.streamId);
             enqueueOverlayTask(async () => {
@@ -1685,7 +2046,11 @@ function MainApp() {
             document.body.appendChild(audioEl);
             const player = new LiveMsePlayer(msg.mimeType);
             player.attach(audioEl, audioRef.current);
-            liveAudioReceiversRef.current.set(msg.streamId, { player, audioEl });
+            liveAudioReceiversRef.current.set(msg.streamId, {
+              roomId: msg.roomId,
+              player,
+              audioEl,
+            });
             if (isTauri) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "start",
@@ -1710,7 +2075,7 @@ function MainApp() {
         }
 
         case "live:chunk": {
-          if (msg.roomId !== activeRoomIdRef.current || presenceRef.current === "afk") {
+          if (!joinedRoomIdsRef.current.has(msg.roomId) || presenceRef.current === "afk") {
             break;
           }
           const audioEntry = liveAudioReceiversRef.current.get(msg.streamId);
@@ -1774,6 +2139,8 @@ function MainApp() {
           }
           const hadPending = liveVideoPendingChunksRef.current.delete(msg.streamId);
           const hadReady = liveVideoReadyIdsRef.current.delete(msg.streamId);
+          const streamRoomId = liveVideoRoomIdsRef.current.get(msg.streamId);
+          liveVideoRoomIdsRef.current.delete(msg.streamId);
           if (hadPending || hadReady) {
             activeOverlayEntryIdsRef.current.delete(msg.streamId);
             playHologramOutOnce(msg.streamId);
@@ -1784,11 +2151,11 @@ function MainApp() {
             window.setTimeout(() => {
               void nativeBridge.hideOverlay(msg.streamId);
             }, 250);
-            const roomId = activeRoomIdRef.current;
-            if (roomId) {
+            const targetHistoryRoomId = streamRoomId ?? msg.roomId;
+            if (targetHistoryRoomId) {
               window.setTimeout(() => {
-                if (activeRoomIdRef.current === roomId) {
-                  void fetchRoomHistory(roomId);
+                if (joinedRoomIdsRef.current.has(targetHistoryRoomId)) {
+                  void fetchRoomHistory(targetHistoryRoomId);
                 }
               }, 450);
             }
@@ -1987,15 +2354,13 @@ function MainApp() {
     setToken(null);
     setUser(null);
     setRooms([]);
-    setActiveRoom(null);
-    setMembers([]);
-    setQueue([]);
+    setJoinedRoomIds([]);
+    joinedRoomIdsRef.current = new Set();
+    setFocusedRoomId(null);
+    setRoomStates({});
     setNowPlaying(null);
-    setVoteSkip(null);
     setNudgeCooldownSec(0);
     setClockOffsetMs(0);
-    setHistory([]);
-    setChatMessages([]);
     setActiveJobs([]);
     setBannerError(null);
   }
@@ -2014,21 +2379,38 @@ function MainApp() {
   }
 
   function handleSelectRoom(room: RoomSummary) {
-    if (activeRoom?.id === room.id) {
+    setBannerError(null);
+    if (!joinedRoomIdsRef.current.has(room.id)) {
       return;
     }
+    if (focusedRoomId !== room.id) {
+      setFocusedRoomId(room.id);
+      setNudgeCooldownSec(0);
+      saveLastRoomId(room.id);
+      retroSounds.playRoomSwitch();
+    }
+  }
+
+  function handleToggleJoinRoom(room: RoomSummary) {
     setBannerError(null);
+    if (joinedRoomIdsRef.current.has(room.id)) {
+      performLeaveRoom(room.id);
+      return;
+    }
     if (room.hasPassword) {
       setJoinPasswordRoom(room);
+      setJoinPasswordFocus(joinedRoomIdsRef.current.size === 0);
       setJoinPasswordError(null);
       return;
     }
-    void performJoinRoom(room.id).catch((err: unknown) => {
+    void performJoinRoom(room.id, undefined, {
+      focus: joinedRoomIdsRef.current.size === 0,
+    }).catch((err: unknown) => {
       retroSounds.playErrorBonk();
       setBannerError(
         err instanceof ApiClientError
           ? err.message
-          : "Nie udało się dołączyć do pokoju.",
+          : "Nie udało się dołączyć do kanału.",
       );
     });
   }
@@ -2040,17 +2422,40 @@ function MainApp() {
     setJoinPasswordSubmitting(true);
     setJoinPasswordError(null);
     try {
-      await performJoinRoom(joinPasswordRoom.id, password);
+      await performJoinRoom(joinPasswordRoom.id, password, {
+        focus: joinPasswordFocus,
+      });
       setJoinPasswordRoom(null);
     } catch (err) {
       retroSounds.playErrorBonk();
       setJoinPasswordError(
         err instanceof ApiClientError
           ? err.message
-          : "Nieprawidłowe hasło pokoju.",
+          : "Nieprawidłowe hasło kanału.",
       );
     } finally {
       setJoinPasswordSubmitting(false);
+    }
+  }
+
+  async function handleDeleteRoom(room: RoomSummary) {
+    if (!token) {
+      return;
+    }
+    setBannerError(null);
+    try {
+      await apiClient.deleteRoom(serverBaseUrl, token, room.id);
+      retroSounds.playSuccess();
+      removeLocalRoomMembership(room.id);
+      setRooms((prev) => prev.filter((r) => r.id !== room.id));
+      showTransientNotice(`Usunięto kanał "${room.name}".`);
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się usunąć kanału.",
+      );
     }
   }
 
@@ -2099,7 +2504,10 @@ function MainApp() {
         userId: member.userId,
       });
       retroSounds.playSuccess();
-      setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
+      updateRoomState(activeRoom.id, (prev) => ({
+        ...prev,
+        members: prev.members.filter((m) => m.userId !== member.userId),
+      }));
     } catch (err) {
       retroSounds.playErrorBonk();
       setBannerError(
@@ -2118,7 +2526,10 @@ function MainApp() {
         userId: member.userId,
       });
       retroSounds.playSuccess();
-      setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
+      updateRoomState(activeRoom.id, (prev) => ({
+        ...prev,
+        members: prev.members.filter((m) => m.userId !== member.userId),
+      }));
     } catch (err) {
       retroSounds.playErrorBonk();
       setBannerError(
@@ -2215,7 +2626,10 @@ function MainApp() {
         activeRoom.id,
         queueEntryId,
       );
-      setQueue((prev) => prev.filter((item) => item.id !== queueEntryId));
+      updateRoomState(activeRoom.id, (prev) => ({
+        ...prev,
+        queue: prev.queue.filter((item) => item.id !== queueEntryId),
+      }));
     } catch (err) {
       retroSounds.playErrorBonk();
       setBannerError(
@@ -2242,22 +2656,25 @@ function MainApp() {
         { queueEntryId: nowPlaying.queueEntryId },
       );
       if (result.skipped) {
-        setVoteSkip(null);
+        updateRoomState(result.roomId, (prev) => ({ ...prev, voteSkip: null }));
       } else {
-        setVoteSkip((prev) => {
+        updateRoomState(result.roomId, (prev) => {
           const baseVoters =
-            prev && prev.queueEntryId === result.queueEntryId
-              ? prev.voterUserIds
+            prev.voteSkip && prev.voteSkip.queueEntryId === result.queueEntryId
+              ? prev.voteSkip.voterUserIds
               : [];
           const nextVoters = baseVoters.includes(user.id)
             ? baseVoters
             : [...baseVoters, user.id];
           return {
-            roomId: result.roomId,
-            queueEntryId: result.queueEntryId,
-            votes: result.votes,
-            required: result.required,
-            voterUserIds: nextVoters,
+            ...prev,
+            voteSkip: {
+              roomId: result.roomId,
+              queueEntryId: result.queueEntryId,
+              votes: result.votes,
+              required: result.required,
+              voterUserIds: nextVoters,
+            },
           };
         });
       }
@@ -2811,7 +3228,7 @@ function MainApp() {
                         </TactileKey>
                       </div>
                       <span style={{ fontSize: 9.5, color: "#8b939c", lineHeight: 1.3 }}>
-                        Głosówki i wideo są od razu streamowane live do pokoju bez edycji i bez audio feedback.
+                        Głosówki i wideo są od razu streamowane live na kanał bez edycji i bez audio feedback.
                       </span>
                     </div>
                   </div>
@@ -2839,7 +3256,7 @@ function MainApp() {
                         }}
                       >
                         <span style={{ fontSize: 10.5, color: "#d6dce2" }}>
-                          Lektor TTS (Google US)
+                          Lektor TTS (JennyNeural)
                         </span>
                         <TactileKey
                           active={ttsEnabled}
@@ -3007,7 +3424,7 @@ function MainApp() {
                           }}
                           style={{ minHeight: 24, padding: "2px 10px", fontSize: 10 }}
                         >
-                          Ustawienia pokoju
+                          Ustawienia kanału
                         </TactileKey>
                       </div>
                     </>
@@ -3028,7 +3445,7 @@ function MainApp() {
                     setBannerError(
                       err instanceof ApiClientError
                         ? err.message
-                        : "Utworzono pokój, ale nie udało się do niego dołączyć.",
+                        : "Utworzono kanał, ale nie udało się do niego dołączyć.",
                     );
                   });
                 }}
@@ -3056,10 +3473,15 @@ function MainApp() {
                 isAdmin={isAdmin}
                 onClose={() => setRoomSettingsOpen(false)}
                 onRoomUpdated={(updated) => {
-                  setActiveRoom(updated);
+                  updateRoomState(updated.id, (prev) => ({ ...prev, room: updated }), updated);
                   setRooms((prev) =>
                     prev.map((room) => (room.id === updated.id ? updated : room)),
                   );
+                }}
+                onRoomDeleted={(deletedRoomId) => {
+                  setRoomSettingsOpen(false);
+                  removeLocalRoomMembership(deletedRoomId);
+                  setRooms((prev) => prev.filter((r) => r.id !== deletedRoomId));
                 }}
               />
             )}
@@ -3108,34 +3530,59 @@ function MainApp() {
         }
       >
         <TopFaceplate
-          currentUser={user}
-          presence={presence}
           rooms={rooms}
+          joinedRoomIds={joinedRoomIds}
           activeRoom={activeRoom}
           members={members}
-          canModerate={canModerate}
+          channelsModeOpen={channelsModeOpen}
+          onToggleChannelsMode={() => {
+            retroSounds.playClick();
+            setChannelsModeOpen((prev) => !prev);
+          }}
           onSelectRoom={handleSelectRoom}
+          onOpenCreateRoom={() => {
+            retroSounds.playClick();
+            setCreateRoomOpen(true);
+          }}
+        />
+
+        <MediaDeck
+          activeTab={activeTab}
+          onChangeTab={(nextTab) => {
+            if (channelsModeOpen) {
+              setChannelsModeOpen(false);
+            }
+            if (nextTab !== activeTab) {
+              retroSounds.playClick();
+              setActiveTab(nextTab);
+            }
+          }}
+          channelsModeOpen={channelsModeOpen}
+          onCloseChannelsMode={() => {
+            retroSounds.playClick();
+            setChannelsModeOpen(false);
+          }}
+          currentUser={user}
+          presence={presence}
+          wsStatus={wsStatus}
+          canModerate={canModerate}
+          rooms={rooms}
+          joinedRoomIds={joinedRoomIds}
+          activeRoom={activeRoom}
+          members={members}
+          onSelectRoom={handleSelectRoom}
+          onToggleJoinRoom={handleToggleJoinRoom}
+          onDeleteRoom={(room) => void handleDeleteRoom(room)}
           onOpenCreateRoom={() => {
             retroSounds.playClick();
             setCreateRoomOpen(true);
           }}
           onKickMember={(member) => void handleKickMember(member)}
           onBanMember={(member) => void handleBanMember(member)}
-          onLogout={() => void handleLogout()}
-        />
-
-        <MediaDeck
-          activeTab={activeTab}
-          onChangeTab={(nextTab) => {
-            if (nextTab !== activeTab) {
-              retroSounds.playClick();
-              setActiveTab(nextTab);
-            }
+          onLogout={() => {
+            setChannelsModeOpen(false);
+            void handleLogout();
           }}
-          currentUser={user}
-          wsStatus={wsStatus}
-          canModerate={canModerate}
-          activeRoom={activeRoom}
           queue={queue}
           nowPlaying={nowPlaying}
           voteSkip={voteSkip}

@@ -3,6 +3,7 @@ import {
   cancelQueueEntryResponseSchema,
   createRoomRequestSchema,
   createRoomResponseSchema,
+  deleteRoomResponseSchema,
   joinRoomRequestSchema,
   joinRoomResponseSchema,
   kickUserRequestSchema,
@@ -169,6 +170,34 @@ export function registerRoomsRoutes(
       return reply
         .code(200)
         .send(updateRoomSettingsResponseSchema.parse(response));
+    } catch (err: unknown) {
+      return handleRoomsError(reply, err);
+    }
+  });
+
+  app.delete("/api/rooms/:roomId", async (request, reply) => {
+    const auth = await authBridge.authenticateRequest(request);
+    if (!auth) {
+      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
+    }
+
+    const params = roomIdParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        "Invalid roomId parameter",
+        params.error.flatten(),
+      );
+    }
+
+    try {
+      const response = await roomsService.deleteRoom(
+        auth.user,
+        params.data.roomId,
+      );
+      return reply.code(200).send(deleteRoomResponseSchema.parse(response));
     } catch (err: unknown) {
       return handleRoomsError(reply, err);
     }

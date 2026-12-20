@@ -28,6 +28,7 @@ export const chatMessageSchema = z
   .object({
     id: uuidSchema,
     roomId: uuidSchema,
+    roomName: z.string().min(1).max(64).optional(),
     sender: mediaSenderSchema,
     text: z.string().trim().max(CHAT_MESSAGE_MAX_LENGTH),
     audio: chatAudioAttachmentSchema.optional(),

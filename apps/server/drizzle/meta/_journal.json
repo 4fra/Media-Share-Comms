@@ -15,6 +15,13 @@
       "when": 1797788350545,
       "tag": "0001_colorful_morlocks",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797798848093,
+      "tag": "0002_lame_maelstrom",
+      "breakpoints": true
     }
   ]
 }

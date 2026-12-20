@@ -93,7 +93,7 @@ interface ClientConnection {
   user: UserPublic | null;
   sessionId: string | null;
   clientVersion: string | null;
-  activeRoomId: string | null;
+  roomIds: Set<string>;
   authTimer: ReturnType<typeof setTimeout> | null;
   closed: boolean;
   messageChain: Promise<void>;
@@ -293,7 +293,7 @@ export class WsHub implements WsHubCoordinator {
       user: null,
       sessionId: null,
       clientVersion: null,
-      activeRoomId: null,
+      roomIds: new Set<string>(),
       authTimer: null,
       closed: false,
       messageChain: Promise.resolve(),
@@ -532,7 +532,7 @@ export class WsHub implements WsHubCoordinator {
           serverTimeMs: nowMs,
         });
 
-        await this.startAllQueuedClipsLocked(roomId);
+        await this.advanceRoomPlaybackLocked(roomId);
         return { skipped: true, found: true };
       }
 
@@ -765,7 +765,7 @@ export class WsHub implements WsHubCoordinator {
           serverTimeMs: nowMs,
         });
 
-        await this.startAllQueuedClipsLocked(roomId);
+        await this.advanceRoomPlaybackLocked(roomId);
         return {
           ok: true,
           queueEntryId: active.queueEntryId,
@@ -839,31 +839,81 @@ export class WsHub implements WsHubCoordinator {
       return;
     }
 
-    const targets = [...conns].filter((conn) => conn.activeRoomId === roomId);
+    const targets = [...conns].filter((conn) => conn.roomIds.has(roomId));
     if (targets.length === 0) {
       return;
     }
 
     this.stopLiveStreamsForUser(userId, "moderated", roomId);
 
-    const code = action === "banned" ? "ROOM_BANNED" : "ROOM_KICKED";
-    const baseMessage =
-      action === "banned"
-        ? "You have been banned from this room"
-        : "You have been kicked from this room";
-    const message = reason ? `${baseMessage}: ${reason}` : baseMessage;
-    const closeReason =
-      action === "banned" ? "Banned from room" : "Kicked from room";
-
+    const nowMs = this.now();
     for (const conn of targets) {
-      this.detachFromRoom(conn);
+      this.detachFromRoom(conn, roomId);
       this.send(conn, {
-        type: "error",
-        code,
-        message,
+        type: "room:ejected",
+        roomId,
+        action,
+        ...(reason ? { reason } : {}),
+        serverTimeMs: nowMs,
       });
-      this.closeConnection(conn, 4003, closeReason);
     }
+
+    if (!this.shuttingDown) {
+      void this.reconcileVoteSkipForRoom(roomId, userId).catch(() => {
+        // Ignore secondary cleanup errors
+      });
+      void this.broadcastRoomState(roomId).catch(() => {
+        // Ignore secondary room state refresh errors
+      });
+    }
+  }
+
+  async advanceRoomPlayback(roomId: string): Promise<void> {
+    await this.withRoomLock(roomId, async () => {
+      await this.advanceRoomPlaybackLocked(roomId);
+    });
+  }
+
+  async handleRoomDeleted(roomId: string): Promise<void> {
+    await this.withRoomLock(roomId, async () => {
+      const roomMap = this.roomPlayback.get(roomId);
+      if (roomMap) {
+        for (const active of roomMap.values()) {
+          this.clearRoomPlaybackTimers(active);
+        }
+        this.roomPlayback.delete(roomId);
+      }
+
+      this.roomChatHistory.delete(roomId);
+
+      const streamsToStop: string[] = [];
+      for (const [id, stream] of this.activeLiveStreams.entries()) {
+        if (stream.roomId === roomId) {
+          streamsToStop.push(id);
+        }
+      }
+      for (const id of streamsToStop) {
+        this.stopLiveStream(id, "ended");
+      }
+
+      const roomConns = this.roomConnections.get(roomId);
+      if (roomConns) {
+        for (const conn of [...roomConns]) {
+          this.detachFromRoom(conn, roomId);
+        }
+      }
+
+      const encoded = JSON.stringify({
+        type: "room:deleted",
+        roomId,
+        serverTimeMs: this.now(),
+      } satisfies ServerWsMessage);
+      for (const conns of this.userConnections.values()) {
+        for (const conn of conns) {
+          this.sendRaw(conn, encoded);
+        }
+      }
+    });
   }
 
   async broadcastRoomState(roomId: string): Promise<void> {
@@ -1163,7 +1213,7 @@ export class WsHub implements WsHubCoordinator {
 
     // If re-authenticating an already authenticated socket, detach previous registration first
     if (conn.user) {
-      this.detachFromRoom(conn);
+      this.detachFromAllRooms(conn);
       const prevSet = this.userConnections.get(conn.user.id);
       prevSet?.delete(conn);
       if (prevSet && prevSet.size === 0) {
@@ -1236,6 +1286,7 @@ export class WsHub implements WsHubCoordinator {
       const roomState = await this.buildRoomStateMessage(defaultRoom.id);
       if (roomState && !conn.closed) {
         this.send(conn, roomState);
+        this.broadcastToRoom(defaultRoom.id, roomState, conn);
         this.replayActiveLiveStreams(conn, defaultRoom.id);
       }
     }
@@ -1244,12 +1295,14 @@ export class WsHub implements WsHubCoordinator {
       ? this.presenceFlapGuard.shouldMuteSound(user.id)
       : false;
 
+    const joinedRoomIds = this.getUserJoinedRoomIds(user.id);
     this.broadcastPresenceUpdate(
       {
         userId: user.id,
         username: user.username,
         status: this.getUserPresence(user.id),
-        roomId: conn.activeRoomId,
+        roomId: joinedRoomIds[0] ?? null,
+        roomIds: joinedRoomIds,
         notifyToast: wasOffline,
         muteSound,
       },
@@ -1334,6 +1387,7 @@ export class WsHub implements WsHubCoordinator {
     const roomState = await this.buildRoomStateMessage(room.id);
     if (roomState && !conn.closed) {
       this.send(conn, roomState);
+      this.broadcastToRoom(room.id, roomState, conn);
       this.replayActiveLiveStreams(conn, room.id);
     }
 
@@ -1343,6 +1397,7 @@ export class WsHub implements WsHubCoordinator {
         username: user.username,
         status: this.getUserPresence(user.id),
         roomId: room.id,
+        roomIds: this.getUserJoinedRoomIds(user.id),
         notifyToast: false,
       },
       user.id,
@@ -1351,30 +1406,41 @@ export class WsHub implements WsHubCoordinator {
 
   private handleRoomLeave(conn: ClientConnection, roomId: string): void {
     const user = conn.user;
-    if (!user || conn.activeRoomId !== roomId) {
+    if (!user || !conn.roomIds.has(roomId)) {
       return;
     }
 
-    this.stopLiveStreamsForConnection(conn, "ended");
-    this.detachFromRoom(conn);
+    this.stopLiveStreamsForConnection(conn, "ended", roomId);
+    this.detachFromRoom(conn, roomId);
+
+    this.send(conn, {
+      type: "room:left",
+      roomId,
+      serverTimeMs: this.now(),
+    });
 
     if (!this.shuttingDown) {
       const stillInRoom = [...(this.userConnections.get(user.id) ?? [])].some(
-        (other) => other.activeRoomId === roomId,
+        (other) => other.roomIds.has(roomId),
       );
       if (!stillInRoom) {
         void this.reconcileVoteSkipForRoom(roomId, user.id).catch(() => {
           // Ignore secondary cleanup errors
         });
+        void this.broadcastRoomState(roomId).catch(() => {
+          // Ignore secondary room state refresh errors
+        });
       }
     }
 
+    const remainingRoomIds = this.getUserJoinedRoomIds(user.id);
     this.broadcastPresenceUpdate(
       {
         userId: user.id,
         username: user.username,
         status: this.getUserPresence(user.id),
-        roomId: null,
+        roomId: remainingRoomIds[0] ?? null,
+        roomIds: remainingRoomIds,
         notifyToast: false,
       },
       user.id,
@@ -1392,20 +1458,24 @@ export class WsHub implements WsHubCoordinator {
 
     this.userPresence.set(user.id, status);
 
-    if (conn.activeRoomId && !this.shuttingDown) {
-      void this.reconcileVoteSkipForRoom(
-        conn.activeRoomId,
-        status === "afk" ? user.id : undefined,
-      ).catch(() => {
-        // Ignore secondary cleanup errors
-      });
+    if (!this.shuttingDown) {
+      for (const roomId of conn.roomIds) {
+        void this.reconcileVoteSkipForRoom(
+          roomId,
+          status === "afk" ? user.id : undefined,
+        ).catch(() => {
+          // Ignore secondary cleanup errors
+        });
+      }
     }
 
+    const joinedRoomIds = this.getUserJoinedRoomIds(user.id);
     this.broadcastPresenceUpdate({
       userId: user.id,
       username: user.username,
       status,
-      roomId: conn.activeRoomId,
+      roomId: joinedRoomIds[0] ?? null,
+      roomIds: joinedRoomIds,
       notifyToast: false,
     });
   }
@@ -1630,7 +1700,7 @@ export class WsHub implements WsHubCoordinator {
     if (!actor) {
       return;
     }
-    if (conn.activeRoomId !== roomId) {
+    if (!conn.roomIds.has(roomId)) {
       this.send(conn, {
         type: "error",
         code: "NOT_IN_ROOM",
@@ -1661,7 +1731,7 @@ export class WsHub implements WsHubCoordinator {
     if (!actor) {
       return;
     }
-    if (conn.activeRoomId !== roomId) {
+    if (!conn.roomIds.has(roomId)) {
       this.send(conn, {
         type: "error",
         code: "NOT_IN_ROOM",
@@ -1702,7 +1772,7 @@ export class WsHub implements WsHubCoordinator {
     if (!actor) {
       return;
     }
-    if (conn.activeRoomId !== roomId) {
+    if (!conn.roomIds.has(roomId)) {
       this.send(conn, {
         type: "error",
         code: "NOT_IN_ROOM",
@@ -1715,7 +1785,7 @@ export class WsHub implements WsHubCoordinator {
     if (conn.closed) {
       return;
     }
-    if (conn.activeRoomId !== roomId) {
+    if (!conn.roomIds.has(roomId)) {
       this.send(conn, {
         type: "error",
         code: "NOT_IN_ROOM",
@@ -1873,9 +1943,7 @@ export class WsHub implements WsHubCoordinator {
       if (this.shuttingDown) {
         return;
       }
-      // Immediate concurrent playback: start every newly queued clip right away
-      // alongside any already-playing clips instead of waiting in a FIFO queue.
-      await this.startAllQueuedClipsLocked(roomId);
+      await this.advanceRoomPlaybackLocked(roomId);
     });
   }
 
@@ -1903,16 +1971,34 @@ export class WsHub implements WsHubCoordinator {
           roomId,
           new Date(this.now()),
         );
+        await this.advanceRoomPlaybackLocked(roomId);
       });
     }
   }
 
-  private async startAllQueuedClipsLocked(roomId: string): Promise<void> {
+  private async advanceRoomPlaybackLocked(roomId: string): Promise<void> {
     if (this.shuttingDown) {
       return;
     }
 
+    const room = await this.repo.findRoomById(roomId);
+    const fifoMode = room?.fifoQueue ?? false;
+
     const queuedRecords = await this.repo.listQueuedEntries(roomId);
+    let roomMap = this.roomPlayback.get(roomId);
+
+    // Per-room FIFO mode: allow only one active clip at a time in this room.
+    // Other rooms remain completely independent.
+    if (fifoMode && roomMap && roomMap.size > 0) {
+      this.broadcastToRoom(roomId, {
+        type: "queue:state",
+        roomId,
+        queue: queuedRecords.map(toQueueEntry),
+        serverTimeMs: this.now(),
+      });
+      return;
+    }
+
     if (queuedRecords.length === 0) {
       this.broadcastToRoom(roomId, {
         type: "queue:state",
@@ -1923,23 +2009,25 @@ export class WsHub implements WsHubCoordinator {
       return;
     }
 
-    let roomMap = this.roomPlayback.get(roomId);
     if (!roomMap) {
       roomMap = new Map<string, ActiveRoomPlayback>();
       this.roomPlayback.set(roomId, roomMap);
     }
 
+    const candidates = fifoMode ? queuedRecords.slice(0, 1) : queuedRecords;
     const preparedPayloads: PlaybackPayload[] = [];
-    const remainingRecords: WsQueueEntryRecord[] = [];
+    const remainingRecords: WsQueueEntryRecord[] = fifoMode
+      ? queuedRecords.slice(1)
+      : [];
 
-    for (const record of queuedRecords) {
+    for (const record of candidates) {
       const startedAtMs = this.now();
       const marked = await this.repo.markQueueEntryPlaying(
         record.id,
         new Date(startedAtMs),
       );
       if (!marked) {
-        remainingRecords.push(record);
+        remainingRecords.unshift(record);
         continue;
       }
 
@@ -1990,7 +2078,7 @@ export class WsHub implements WsHubCoordinator {
           (err: unknown) => {
             this.logger?.error(
               { err, roomId, queueEntryId: record.id },
-              "Failed to finish concurrent clip",
+              "Failed to finish clip",
             );
           },
         );
@@ -2042,7 +2130,7 @@ export class WsHub implements WsHubCoordinator {
         new Date(this.now()),
       );
 
-      await this.startAllQueuedClipsLocked(roomId);
+      await this.advanceRoomPlaybackLocked(roomId);
     });
   }
 
@@ -2063,7 +2151,9 @@ export class WsHub implements WsHubCoordinator {
       type: "room:state",
       room: toRoomSummary(room, this.getRoomOnlineCount(room.id)),
       members: toRoomMembers(memberRows, room.ownerId, (userId) =>
-        this.getUserPresence(userId),
+        this.isUserInRoom(room.id, userId)
+          ? this.getUserPresence(userId)
+          : "offline",
       ),
       queue,
       nowPlaying: this.getRoomNowPlaying(room.id),
@@ -2074,37 +2164,71 @@ export class WsHub implements WsHubCoordinator {
     };
   }
 
+  private isUserInRoom(roomId: string, userId: string): boolean {
+    const conns = this.roomConnections.get(roomId);
+    if (!conns || conns.size === 0) {
+      return false;
+    }
+    for (const conn of conns) {
+      if (conn.user?.id === userId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async loadQueueEntries(roomId: string): Promise<QueueEntry[]> {
     const records = await this.repo.listQueuedEntries(roomId);
     return records.map(toQueueEntry);
   }
 
+  private getUserJoinedRoomIds(userId: string): string[] {
+    const conns = this.userConnections.get(userId);
+    if (!conns || conns.size === 0) {
+      return [];
+    }
+    const ids = new Set<string>();
+    for (const conn of conns) {
+      for (const roomId of conn.roomIds) {
+        ids.add(roomId);
+      }
+    }
+    return [...ids];
+  }
+
   private attachToRoom(conn: ClientConnection, roomId: string): void {
-    if (conn.activeRoomId === roomId) {
+    if (conn.roomIds.has(roomId)) {
       return;
     }
-    this.detachFromRoom(conn);
     let roomSet = this.roomConnections.get(roomId);
     if (!roomSet) {
       roomSet = new Set();
       this.roomConnections.set(roomId, roomSet);
     }
     roomSet.add(conn);
-    conn.activeRoomId = roomId;
+    conn.roomIds.add(roomId);
   }
 
-  private detachFromRoom(conn: ClientConnection): void {
-    if (!conn.activeRoomId) {
+  private detachFromRoom(conn: ClientConnection, roomId: string): void {
+    if (!conn.roomIds.has(roomId)) {
       return;
     }
-    const roomSet = this.roomConnections.get(conn.activeRoomId);
+    const roomSet = this.roomConnections.get(roomId);
     if (roomSet) {
       roomSet.delete(conn);
       if (roomSet.size === 0) {
-        this.roomConnections.delete(conn.activeRoomId);
+        this.roomConnections.delete(roomId);
       }
     }
-    conn.activeRoomId = null;
+    conn.roomIds.delete(roomId);
+  }
+
+  private detachFromAllRooms(conn: ClientConnection): string[] {
+    const previousRoomIds = [...conn.roomIds];
+    for (const roomId of previousRoomIds) {
+      this.detachFromRoom(conn, roomId);
+    }
+    return previousRoomIds;
   }
 
   private closeConnection(
@@ -2133,8 +2257,7 @@ export class WsHub implements WsHubCoordinator {
 
     this.allConnections.delete(conn);
     this.stopLiveStreamsForConnection(conn, "disconnected");
-    const previousRoomId = conn.activeRoomId;
-    this.detachFromRoom(conn);
+    const previousRoomIds = this.detachFromAllRooms(conn);
 
     const user = conn.user;
     if (!user) {
@@ -2148,12 +2271,15 @@ export class WsHub implements WsHubCoordinator {
         this.userConnections.delete(user.id);
         this.userPresence.delete(user.id);
         if (!this.shuttingDown) {
-          if (previousRoomId) {
+          for (const previousRoomId of previousRoomIds) {
             void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
               () => {
                 // Ignore secondary cleanup errors
               },
             );
+            void this.broadcastRoomState(previousRoomId).catch(() => {
+              // Ignore secondary room state refresh errors
+            });
           }
           const muteSound = this.presenceFlapGuard.shouldMuteSound(user.id);
           this.broadcastPresenceUpdate(
@@ -2162,31 +2288,40 @@ export class WsHub implements WsHubCoordinator {
               username: user.username,
               status: "offline",
               roomId: null,
+              roomIds: [],
               notifyToast: true,
               muteSound,
             },
             user.id,
           );
         }
-      } else if (previousRoomId && !this.shuttingDown) {
-        const stillInPrevRoom = [...userSet].some(
-          (other) => other.activeRoomId === previousRoomId,
-        );
-        if (!stillInPrevRoom) {
-          void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
-            () => {
-              // Ignore secondary cleanup errors
-            },
+      } else if (previousRoomIds.length > 0 && !this.shuttingDown) {
+        let leftAnyRoomCompletely = false;
+        for (const previousRoomId of previousRoomIds) {
+          const stillInPrevRoom = [...userSet].some((other) =>
+            other.roomIds.has(previousRoomId),
           );
-          const fallbackRoomId =
-            [...userSet].find((other) => other.activeRoomId !== null)
-              ?.activeRoomId ?? null;
+          if (!stillInPrevRoom) {
+            leftAnyRoomCompletely = true;
+            void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
+              () => {
+                // Ignore secondary cleanup errors
+              },
+            );
+            void this.broadcastRoomState(previousRoomId).catch(() => {
+              // Ignore secondary room state refresh errors
+            });
+          }
+        }
+        if (leftAnyRoomCompletely) {
+          const remainingRoomIds = this.getUserJoinedRoomIds(user.id);
           this.broadcastPresenceUpdate(
             {
               userId: user.id,
               username: user.username,
               status: this.getUserPresence(user.id),
-              roomId: fallbackRoomId,
+              roomId: remainingRoomIds[0] ?? null,
+              roomIds: remainingRoomIds,
               notifyToast: false,
             },
             user.id,
@@ -2213,6 +2348,7 @@ export class WsHub implements WsHubCoordinator {
       username: string;
       status: PresenceStatus;
       roomId: string | null;
+      roomIds?: string[];
       notifyToast: boolean;
       muteSound?: boolean;
     },
@@ -2224,6 +2360,7 @@ export class WsHub implements WsHubCoordinator {
       username: payload.username,
       status: payload.status,
       roomId: payload.roomId,
+      ...(payload.roomIds !== undefined ? { roomIds: payload.roomIds } : {}),
       notifyToast: payload.notifyToast,
       ...(payload.muteSound ? { muteSound: true } : {}),
       serverTimeMs: this.now(),
@@ -2287,7 +2424,7 @@ export class WsHub implements WsHubCoordinator {
     message: Extract<ClientWsMessage, { type: "live:start" }>,
   ): Promise<void> {
     const user = conn.user;
-    if (!user || conn.activeRoomId !== message.roomId) {
+    if (!user || !conn.roomIds.has(message.roomId)) {
       this.send(conn, {
         type: "error",
         code: "NOT_IN_ROOM",
@@ -2310,7 +2447,7 @@ export class WsHub implements WsHubCoordinator {
     this.stopLiveStreamsForUser(user.id, "ended");
 
     const room = await this.repo.findRoomById(message.roomId);
-    if (conn.closed || conn.activeRoomId !== message.roomId) {
+    if (conn.closed || !conn.roomIds.has(message.roomId)) {
       return;
     }
 
@@ -2617,10 +2754,14 @@ export class WsHub implements WsHubCoordinator {
   private stopLiveStreamsForConnection(
     conn: ClientConnection,
     reason: LiveStreamStopReason,
+    roomId?: string,
   ): void {
     const toStop: string[] = [];
     for (const [id, stream] of this.activeLiveStreams.entries()) {
-      if (stream.conn === conn) {
+      if (
+        stream.conn === conn &&
+        (roomId === undefined || stream.roomId === roomId)
+      ) {
         toStop.push(id);
       }
     }

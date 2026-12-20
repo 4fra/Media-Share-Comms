@@ -166,6 +166,7 @@ export type ClientWsMessage = z.infer<typeof clientWsMessageSchema>;
 
 export const playbackPayloadFieldsSchema = z.object({
   roomId: uuidSchema,
+  roomName: z.string().min(1).max(64).optional(),
   queueEntryId: uuidSchema,
   clipId: uuidSchema,
   mediaUrl: z.string().min(1),
@@ -201,10 +202,31 @@ export const wsServerPresenceUpdateSchema = z.object({
   username: usernameSchema,
   status: presenceStatusSchema,
   roomId: uuidSchema.nullable(),
+  roomIds: z.array(uuidSchema).optional(),
   /** True when clients should display the retro MSN/GG online toast notification. */
   notifyToast: z.boolean(),
   /** True when the user's presence audio (SFX + TTS) is flap-muted, while still showing the toast. */
   muteSound: z.boolean().optional(),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerRoomLeftSchema = z.object({
+  type: z.literal("room:left"),
+  roomId: uuidSchema,
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerRoomEjectedSchema = z.object({
+  type: z.literal("room:ejected"),
+  roomId: uuidSchema,
+  action: z.enum(["kicked", "banned"]),
+  reason: z.string().max(240).optional(),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerRoomDeletedSchema = z.object({
+  type: z.literal("room:deleted"),
+  roomId: uuidSchema,
   serverTimeMs: epochMsSchema,
 });
 
@@ -338,6 +360,9 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerErrorSchema,
   wsServerPresenceUpdateSchema,
   wsServerRoomStateSchema,
+  wsServerRoomLeftSchema,
+  wsServerRoomEjectedSchema,
+  wsServerRoomDeletedSchema,
   wsServerQueueStateSchema,
   wsServerPlaybackPrepareSchema,
   wsServerPlaybackStartSchema,

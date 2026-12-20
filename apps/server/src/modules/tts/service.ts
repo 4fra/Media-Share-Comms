@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TtsAnnouncementKind } from "@media-share/shared";
+import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
-export const TTS_VOICE = "google-translate-en-US";
+export const TTS_VOICE = "en-US-JennyNeural";
 export const TTS_SYNTHESIS_TIMEOUT_MS = 8_000;
 const MAX_MEMORY_CACHE_ENTRIES = 128;
-const GOOGLE_TRANSLATE_TTS_URL = "https://translate.google.com/translate_tts";
 
 export type TtsSynthesizer = (text: string, voice: string) => Promise<Buffer>;
 
@@ -36,44 +36,46 @@ export function buildAnnouncementText(
   }
 }
 
-export async function synthesizeWithGoogleTranslateTts(
+export async function synthesizeWithEdgeTts(
   text: string,
-  _voice: string = TTS_VOICE,
+  voice: string = TTS_VOICE,
   timeoutMs: number = TTS_SYNTHESIS_TIMEOUT_MS,
 ): Promise<Buffer> {
-  const url = new URL(GOOGLE_TRANSLATE_TTS_URL);
-  url.searchParams.set("ie", "UTF-8");
-  url.searchParams.set("client", "tw-ob");
-  url.searchParams.set("tl", "en-US");
-  url.searchParams.set("q", text);
+  const tts = new MsEdgeTTS();
+  let timer: NodeJS.Timeout | null = null;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref();
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        "User-Agent": "Mozilla/5.0",
-        Accept: "audio/mpeg, audio/*;q=0.9",
-      },
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `Google Translate TTS returned HTTP ${response.status}`,
-      );
+  const synthesisPromise = (async (): Promise<Buffer> => {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(text);
+    const chunks: Buffer[] = [];
+    for await (const chunk of audioStream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-
-    const audio = Buffer.from(await response.arrayBuffer());
+    const audio = Buffer.concat(chunks);
     if (audio.length === 0) {
-      throw new Error("Google Translate TTS returned empty audio buffer");
+      throw new Error("Edge TTS returned empty audio buffer");
     }
     return audio;
+  })();
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Edge TTS synthesis timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref();
+  });
+
+  try {
+    return await Promise.race([synthesisPromise, timeoutPromise]);
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    try {
+      tts.close();
+    } catch {
+      // Ignore socket close errors after timeout/failure.
+    }
   }
 }
 
@@ -93,7 +95,7 @@ export interface TtsService {
 
 export function createTtsService(options: TtsServiceOptions): TtsService {
   const voice = options.voice ?? TTS_VOICE;
-  const synthesizer = options.synthesizer ?? synthesizeWithGoogleTranslateTts;
+  const synthesizer = options.synthesizer ?? synthesizeWithEdgeTts;
   const maxMemoryEntries = options.maxMemoryEntries ?? MAX_MEMORY_CACHE_ENTRIES;
   const memoryCache = new Map<string, Buffer>();
   const inFlight = new Map<string, Promise<Buffer>>();

@@ -10,6 +10,7 @@ const STORAGE_KEYS = {
   theme: "msc:theme",
   presence: "msc:presence",
   lastRoomId: "msc:lastRoomId",
+  joinedRoomIds: "msc:joinedRoomIds",
   uiScale: "msc:uiScale",
   liveBroadcastMode: "msc:liveBroadcastMode",
   ttsEnabled: "msc:ttsEnabled",
@@ -336,6 +337,39 @@ export function loadLastRoomId(): string | null {
 
 export function saveLastRoomId(roomId: string): void {
   safeSetItem(STORAGE_KEYS.lastRoomId, roomId);
+}
+
+export function clearLastRoomId(): void {
+  safeRemoveItem(STORAGE_KEYS.lastRoomId);
+}
+
+export function loadJoinedRoomIds(): string[] {
+  const raw = safeGetItem(STORAGE_KEYS.joinedRoomIds);
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === "string" && item.trim().length > 0 && !seen.has(item)) {
+        seen.add(item);
+        result.push(item);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function saveJoinedRoomIds(roomIds: readonly string[]): void {
+  const unique = [...new Set(roomIds.filter((id) => id.trim().length > 0))];
+  safeSetItem(STORAGE_KEYS.joinedRoomIds, JSON.stringify(unique));
 }
 
 export function loadLiveBroadcastMode(): boolean {

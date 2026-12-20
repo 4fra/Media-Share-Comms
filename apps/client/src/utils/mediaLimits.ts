@@ -191,17 +191,26 @@ export function shouldSuppressOverlay(presence: ActivePresenceStatus): boolean {
 
 /**
  * Determines whether an incoming playback event for `eventRoomId` should trigger
- * the overlay window based on user presence and currently joined room.
+ * the overlay window based on user presence and currently joined room(s).
  */
 export function shouldPlayOverlayForEvent(
   presence: ActivePresenceStatus,
-  activeRoomId: string | null,
+  joinedRooms: string | readonly string[] | ReadonlySet<string> | null,
   eventRoomId: string,
 ): boolean {
   if (shouldSuppressOverlay(presence)) {
     return false;
   }
-  return activeRoomId !== null && activeRoomId === eventRoomId;
+  if (joinedRooms === null) {
+    return false;
+  }
+  if (typeof joinedRooms === "string") {
+    return joinedRooms === eventRoomId;
+  }
+  if (Array.isArray(joinedRooms)) {
+    return joinedRooms.includes(eventRoomId);
+  }
+  return (joinedRooms as ReadonlySet<string>).has(eventRoomId);
 }
 
 /**

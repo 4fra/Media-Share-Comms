@@ -8,10 +8,12 @@ import {
   detectMediaProvider,
 } from "@media-share/shared";
 import type {
+  ActivePresenceStatus,
   ChatMessage,
   LinkPreviewResponse,
   PlaybackPayload,
   QueueEntry,
+  RoomMember,
   RoomSummary,
   UserPublic,
   VoteSkipState,
@@ -30,6 +32,10 @@ import type { ActiveMediaJob } from "../MediaComposer";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
+import {
+  ChannelListLcdPanel,
+  ChannelMembersLcdPanel,
+} from "./ChannelSidebar";
 import { CommsTerminal } from "./CommsTerminal";
 import { MicLevelMeter } from "./MicLevelMeter";
 
@@ -73,10 +79,23 @@ export interface IncomingDropFile {
 export interface MediaDeckProps {
   activeTab: HandheldLcdTab;
   onChangeTab: (tab: HandheldLcdTab) => void;
+  channelsModeOpen: boolean;
+  onCloseChannelsMode: () => void;
   currentUser: UserPublic;
+  presence: ActivePresenceStatus;
   wsStatus: WsConnectionStatus;
   canModerate: boolean;
+  rooms: RoomSummary[];
+  joinedRoomIds: string[];
   activeRoom: RoomSummary | null;
+  members: RoomMember[];
+  onSelectRoom: (room: RoomSummary) => void;
+  onToggleJoinRoom: (room: RoomSummary) => void;
+  onDeleteRoom: (room: RoomSummary) => void;
+  onOpenCreateRoom: () => void;
+  onKickMember: (member: RoomMember) => void;
+  onBanMember: (member: RoomMember) => void;
+  onLogout: () => void;
   queue: QueueEntry[];
   nowPlaying: PlaybackPayload | null;
   voteSkip: VoteSkipState | null;
@@ -274,10 +293,23 @@ function isEditableElement(target: EventTarget | null): boolean {
 export function MediaDeck({
   activeTab,
   onChangeTab,
+  channelsModeOpen,
+  onCloseChannelsMode,
   currentUser,
+  presence,
   wsStatus,
   canModerate,
+  rooms,
+  joinedRoomIds,
   activeRoom,
+  members,
+  onSelectRoom,
+  onToggleJoinRoom,
+  onDeleteRoom,
+  onOpenCreateRoom,
+  onKickMember,
+  onBanMember,
+  onLogout,
   queue,
   nowPlaying,
   voteSkip,
@@ -816,7 +848,7 @@ export function MediaDeck({
       return;
     }
 
-    if (activeTab === "chat") {
+    if (activeTab === "chat" && !channelsModeOpen) {
       lastSeenChatIdRef.current = latestId;
       prevMessageCountRef.current = chatMessages.length;
       setHasUnreadChat(false);
@@ -831,7 +863,7 @@ export function MediaDeck({
       setHasUnreadChat(true);
     }
     prevMessageCountRef.current = chatMessages.length;
-  }, [activeRoom?.id, activeTab, chatMessages]);
+  }, [activeRoom?.id, activeTab, channelsModeOpen, chatMessages]);
 
   // Global Ctrl+V paste handler when not typing in an input/textarea
   useEffect(() => {
@@ -1314,7 +1346,18 @@ export function MediaDeck({
               padding: "8px 9px",
             }}
           >
-            {activeTab === "chat" ? (
+            {channelsModeOpen ? (
+              <ChannelMembersLcdPanel
+                currentUser={currentUser}
+                presence={presence}
+                activeRoom={activeRoom}
+                members={members}
+                canModerate={canModerate}
+                onKickMember={onKickMember}
+                onBanMember={onBanMember}
+                onLogout={onLogout}
+              />
+            ) : activeTab === "chat" ? (
               <CommsTerminal messages={chatMessages} />
             ) : isVideoRecordingActive ? (
               /* Live Camera Preview on Top LCD while Recording Video */
@@ -2100,7 +2143,18 @@ export function MediaDeck({
             padding: "8px 9px",
           }}
         >
-          {activeTab === "media" ? (
+          {channelsModeOpen ? (
+            <ChannelListLcdPanel
+              currentUser={currentUser}
+              rooms={rooms}
+              joinedRoomIds={joinedRoomIds}
+              activeRoom={activeRoom}
+              onSelectRoom={onSelectRoom}
+              onToggleJoinRoom={onToggleJoinRoom}
+              onDeleteRoom={onDeleteRoom}
+              onOpenCreateRoom={onOpenCreateRoom}
+            />
+          ) : activeTab === "media" ? (
             isVideoRecordingActive || videoRecorder.status === "error" ? (
               /* MED Bottom LCD: Active Video Recording Controls + Vertical Mic VU Meter */
               <div
@@ -3586,11 +3640,15 @@ export function MediaDeck({
       <div className="hw-mode-row">
         <div
           className={`hw-mode-indicator${
-            activeTab === "media" ? " hw-mode-indicator--active" : ""
+            !channelsModeOpen && activeTab === "media"
+              ? " hw-mode-indicator--active"
+              : ""
           }`}
         >
           <span>MED</span>
-          <LedPip state={activeTab === "media" ? "amber" : "off"} />
+          <LedPip
+            state={!channelsModeOpen && activeTab === "media" ? "amber" : "off"}
+          />
         </div>
 
         <div className="hw-deck-well hw-deck-well--mode">
@@ -3598,6 +3656,10 @@ export function MediaDeck({
             type="button"
             className="hw-vfo-key"
             onClick={() => {
+              if (channelsModeOpen) {
+                onCloseChannelsMode();
+                return;
+              }
               if (stagedClip) {
                 handleCancelStaged();
               }
@@ -3609,8 +3671,18 @@ export function MediaDeck({
               }
               onChangeTab(activeTab === "media" ? "chat" : "media");
             }}
-            aria-label="Przełącz widok Media / Czat"
-            title="Przełącz między Media (MED) i Czatem (MSG)"
+            aria-label={
+              channelsModeOpen
+                ? "Wróć do poprzedniego widoku"
+                : "Przełącz widok Media / Czat"
+            }
+            title={
+              channelsModeOpen
+                ? activeTab === "media"
+                  ? "Wróć do widoku Media (MED)"
+                  : "Wróć do widoku Czatu (MSG)"
+                : "Przełącz między Media (MED) i Czatem (MSG)"
+            }
           >
             <span>{queue.length > 0 ? `MED·${queue.length}` : "MED"}</span>
             <span style={{ color: "#525a63", fontWeight: 400 }}>/</span>
@@ -3620,10 +3692,22 @@ export function MediaDeck({
 
         <div
           className={`hw-mode-indicator${
-            activeTab === "chat" ? " hw-mode-indicator--active" : ""
-          }${hasUnreadChat && activeTab !== "chat" ? " hw-unread-tab" : ""}`}
+            !channelsModeOpen && activeTab === "chat"
+              ? " hw-mode-indicator--active"
+              : ""
+          }${
+            hasUnreadChat && (channelsModeOpen || activeTab !== "chat")
+              ? " hw-unread-tab"
+              : ""
+          }`}
         >
-          <LedPip state={activeTab === "chat" || hasUnreadChat ? "amber" : "off"} />
+          <LedPip
+            state={
+              (!channelsModeOpen && activeTab === "chat") || hasUnreadChat
+                ? "amber"
+                : "off"
+            }
+          />
           <span>MSG</span>
         </div>
       </div>

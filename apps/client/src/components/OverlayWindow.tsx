@@ -758,6 +758,15 @@ export function OverlayWindow() {
             <div className="hud-media-dragbar-left" data-tauri-drag-region>
               {activeClip ? (
                 <>
+                  {activeClip.payload.roomName && (
+                    <span
+                      className="hud-sender-tag"
+                      data-tauri-drag-region
+                      style={{ opacity: 0.85 }}
+                    >
+                      [{activeClip.payload.roomName}]
+                    </span>
+                  )}
                   <span className="hud-sender-tag" data-tauri-drag-region>
                     {activeClip.payload.sender.username}
                   </span>

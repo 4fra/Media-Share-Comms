@@ -136,7 +136,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
         }}
       >
         {messages.length === 0 ? (
-          <span className="hw-lcd-dim">Brak wiadomości w pokoju.</span>
+          <span className="hw-lcd-dim">Brak wiadomości na kanale.</span>
         ) : (
           messages.map((msg) => {
             if (msg.audio) {

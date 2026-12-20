@@ -107,12 +107,20 @@ describe("Rooms & Moderation REST schemas", () => {
       password: "tajne",
     });
     expect(created.maxClipSec).toBe(60);
+    expect(created.fifoQueue).toBe(false);
+
+    const createdFifo = createRoomRequestSchema.parse({
+      name: "Kolejka FIFO",
+      maxClipSec: 30,
+      fifoQueue: true,
+    });
+    expect(createdFifo.fifoQueue).toBe(true);
 
     expect(
-      createRoomRequestSchema.safeParse({
-        name: "Krótkie memy",
-        maxClipSec: 30,
-      }).success,
+      updateRoomSettingsRequestSchema.safeParse({ fifoQueue: true }).success,
+    ).toBe(true);
+    expect(
+      updateRoomSettingsRequestSchema.safeParse({ fifoQueue: false }).success,
     ).toBe(true);
 
     expect(joinRoomRequestSchema.safeParse({}).success).toBe(true);

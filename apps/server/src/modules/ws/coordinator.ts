@@ -87,6 +87,8 @@ export interface WsHubCoordinator {
     reason?: string,
   ): Promise<void>;
   broadcastRoomState(roomId: string): Promise<void>;
+  advanceRoomPlayback(roomId: string): Promise<void>;
+  handleRoomDeleted(roomId: string): Promise<void>;
   broadcastClientUpdate(
     input: BroadcastClientUpdateInput,
   ): BroadcastClientUpdateResult;

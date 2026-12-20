@@ -42,6 +42,7 @@ export function CreateRoomModal({
   const [password, setPassword] = useState("");
   const [maxClipSec, setMaxClipSec] = useState(MAX_VIDEO_DURATION_SEC);
   const [maxVoiceSec, setMaxVoiceSec] = useState(MAX_VOICE_DURATION_SEC);
+  const [fifoQueue, setFifoQueue] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,13 +54,14 @@ export function CreateRoomModal({
       name: name.trim(),
       maxClipSec,
       maxVoiceSec,
+      fifoQueue,
       password: isPrivate ? password : undefined,
     };
 
     const parsed = createRoomRequestSchema.safeParse(payload);
     if (!parsed.success) {
       retroSounds.playErrorBonk();
-      setError(parsed.error.issues[0]?.message ?? "Sprawdź dane pokoju.");
+      setError(parsed.error.issues[0]?.message ?? "Sprawdź dane kanału.");
       return;
     }
 
@@ -73,7 +75,7 @@ export function CreateRoomModal({
       setError(
         err instanceof ApiClientError
           ? err.message
-          : "Nie udało się utworzyć pokoju.",
+          : "Nie udało się utworzyć kanału.",
       );
     } finally {
       setSubmitting(false);
@@ -81,13 +83,13 @@ export function CreateRoomModal({
   }
 
   return (
-    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Nowy pokój">
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Nowy kanał">
       <div className="hw-modal-card hw-lcd-scroll">
         <div className="hw-modal-header">
           <span className="hw-modal-title">
             <LedPip state="amber" />
             <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
-              Utwórz nowy pokój
+              Utwórz nowy kanał
             </span>
           </span>
           <TactileKey
@@ -103,7 +105,7 @@ export function CreateRoomModal({
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="hw-modal-body">
             <label className="hw-field-label">
-              Nazwa pokoju (2–48 znaków)
+              Nazwa kanału (2–48 znaków)
               <input
                 type="text"
                 className="hw-input"
@@ -157,21 +159,30 @@ export function CreateRoomModal({
             <label className="hw-check-row">
               <input
                 type="checkbox"
+                checked={fifoQueue}
+                onChange={(e) => setFifoQueue(e.target.checked)}
+              />
+              <span>Kolejka FIFO (tylko 1 filmik naraz na tym kanale)</span>
+            </label>
+
+            <label className="hw-check-row">
+              <input
+                type="checkbox"
                 checked={isPrivate}
                 onChange={(e) => setIsPrivate(e.target.checked)}
               />
-              <span>Pokój chroniony hasłem</span>
+              <span>Kanał chroniony hasłem</span>
             </label>
 
             {isPrivate && (
               <label className="hw-field-label">
-                Hasło pokoju
+                Hasło kanału
                 <input
                   type="password"
                   className="hw-input"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Wpisz hasło pokoju"
+                  placeholder="Wpisz hasło kanału"
                   minLength={1}
                   maxLength={128}
                   required
@@ -187,7 +198,7 @@ export function CreateRoomModal({
               Anuluj
             </TactileKey>
             <TactileKey type="submit" variant="primary" disabled={submitting}>
-              {submitting ? "Tworzenie..." : "Utwórz pokój"}
+              {submitting ? "Tworzenie..." : "Utwórz kanał"}
             </TactileKey>
           </div>
         </form>
@@ -226,13 +237,13 @@ export function JoinPasswordModal({
   }
 
   return (
-    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Hasło pokoju">
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Hasło kanału">
       <div className="hw-modal-card">
         <div className="hw-modal-header">
           <span className="hw-modal-title">
             <LedPip state="amber" />
             <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
-              Pokój chroniony hasłem
+              Kanał chroniony hasłem
             </span>
           </span>
           <TactileKey
@@ -248,7 +259,7 @@ export function JoinPasswordModal({
         <form onSubmit={handleSubmit}>
           <div className="hw-modal-body">
             <p style={{ margin: 0, fontSize: 11.5, color: "#c8d0d8", lineHeight: 1.4 }}>
-              Podaj hasło, aby dołączyć do pokoju{" "}
+              Podaj hasło, aby dołączyć do kanału{" "}
               <strong style={{ color: "#f5a623" }}>{room.name}</strong>:
             </p>
             <input
@@ -256,7 +267,7 @@ export function JoinPasswordModal({
               className="hw-input"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Hasło pokoju"
+              placeholder="Hasło kanału"
               autoFocus
               required
             />
@@ -287,6 +298,7 @@ interface RoomSettingsModalProps {
   isAdmin: boolean;
   onClose: () => void;
   onRoomUpdated: (updated: RoomSummary) => void;
+  onRoomDeleted?: (roomId: string) => void;
 }
 
 type PasswordChangeMode = "keep" | "set" | "remove";
@@ -298,15 +310,19 @@ export function RoomSettingsModal({
   isAdmin,
   onClose,
   onRoomUpdated,
+  onRoomDeleted,
 }: RoomSettingsModalProps) {
   const [name, setName] = useState(room.name);
   const [maxClipSec, setMaxClipSec] = useState(room.maxClipSec);
   const [maxVoiceSec, setMaxVoiceSec] = useState(
     room.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
   );
+  const [fifoQueue, setFifoQueue] = useState(Boolean(room.fifoQueue));
   const [passwordMode, setPasswordMode] = useState<PasswordChangeMode>("keep");
   const [roomPassword, setRoomPassword] = useState("");
   const [roomSaving, setRoomSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [roomDeleting, setRoomDeleting] = useState(false);
   const [roomMessage, setRoomMessage] = useState<string | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
 
@@ -331,6 +347,9 @@ export function RoomSettingsModal({
     }
     if (maxVoiceSec !== (room.maxVoiceSec ?? MAX_VOICE_DURATION_SEC)) {
       payload.maxVoiceSec = maxVoiceSec;
+    }
+    if (fifoQueue !== Boolean(room.fifoQueue)) {
+      payload.fifoQueue = fifoQueue;
     }
     if (passwordMode === "set") {
       payload.password = roomPassword;
@@ -357,7 +376,7 @@ export function RoomSettingsModal({
       );
       retroSounds.playSuccess();
       onRoomUpdated(response.room);
-      setRoomMessage("Zapisano ustawienia pokoju.");
+      setRoomMessage("Zapisano ustawienia kanału.");
       setPasswordMode("keep");
       setRoomPassword("");
     } catch (err) {
@@ -365,10 +384,31 @@ export function RoomSettingsModal({
       setRoomError(
         err instanceof ApiClientError
           ? err.message
-          : "Nie udało się zapisać ustawień pokoju.",
+          : "Nie udało się zapisać ustawień kanału.",
       );
     } finally {
       setRoomSaving(false);
+    }
+  }
+
+  async function handleDeleteRoom() {
+    setRoomError(null);
+    setRoomMessage(null);
+    setRoomDeleting(true);
+    try {
+      await apiClient.deleteRoom(serverBaseUrl, token, room.id);
+      retroSounds.playSuccess();
+      onRoomDeleted?.(room.id);
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setRoomError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się usunąć kanału.",
+      );
+      setConfirmDelete(false);
+    } finally {
+      setRoomDeleting(false);
     }
   }
 
@@ -407,13 +447,13 @@ export function RoomSettingsModal({
   }
 
   return (
-    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ustawienia pokoju">
+    <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ustawienia kanału">
       <div className="hw-modal-card hw-lcd-scroll">
         <div className="hw-modal-header">
           <span className="hw-modal-title">
             <LedPip state="amber" />
             <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
-              Ustawienia pokoju: {room.name}
+              Ustawienia kanału: {room.name}
             </span>
           </span>
           <TactileKey
@@ -429,7 +469,7 @@ export function RoomSettingsModal({
         <div className="hw-modal-body">
           <form onSubmit={(e) => void handleSaveRoom(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <label className="hw-field-label">
-              Nazwa pokoju
+              Nazwa kanału
               <input
                 type="text"
                 className="hw-input"
@@ -474,9 +514,21 @@ export function RoomSettingsModal({
               />
             </label>
 
+            <label className="hw-check-row">
+              <input
+                type="checkbox"
+                checked={fifoQueue}
+                onChange={(e) => setFifoQueue(e.target.checked)}
+              />
+              <span>Kolejka FIFO (1 filmik naraz na tym kanale)</span>
+            </label>
+            <span className="hw-field-hint" style={{ marginTop: -6 }}>
+              Ogranicza odtwarzanie do 1 klipu naraz wyłącznie na tym kanale (nie blokuje innych kanałów).
+            </span>
+
             {!room.isDefault && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span className="hw-field-label">Hasło pokoju</span>
+                <span className="hw-field-label">Hasło kanału</span>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                   <label className="hw-check-row">
                     <input
@@ -515,7 +567,7 @@ export function RoomSettingsModal({
                     className="hw-input"
                     value={roomPassword}
                     onChange={(e) => setRoomPassword(e.target.value)}
-                    placeholder="Nowe hasło pokoju"
+                    placeholder="Nowe hasło kanału"
                     minLength={1}
                     maxLength={128}
                     required
@@ -527,9 +579,47 @@ export function RoomSettingsModal({
             {roomError && <div className="hw-error-box">{roomError}</div>}
             {roomMessage && <div className="hw-success-box">{roomMessage}</div>}
 
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <TactileKey type="submit" variant="primary" disabled={roomSaving}>
-                {roomSaving ? "Zapisywanie..." : "Zapisz ustawienia pokoju"}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: !room.isDefault ? "space-between" : "flex-end",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              {!room.isDefault && (
+                confirmDelete ? (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <TactileKey
+                      type="button"
+                      variant="danger"
+                      disabled={roomDeleting}
+                      onClick={() => void handleDeleteRoom()}
+                    >
+                      {roomDeleting ? "Usuwanie..." : "Potwierdź usunięcie"}
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      disabled={roomDeleting}
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      Anuluj
+                    </TactileKey>
+                  </div>
+                ) : (
+                  <TactileKey
+                    type="button"
+                    variant="danger"
+                    disabled={roomSaving}
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    Usuń kanał
+                  </TactileKey>
+                )
+              )}
+              <TactileKey type="submit" variant="primary" disabled={roomSaving || roomDeleting}>
+                {roomSaving ? "Zapisywanie..." : "Zapisz ustawienia kanału"}
               </TactileKey>
             </div>
           </form>

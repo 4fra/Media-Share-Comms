@@ -226,4 +226,17 @@ describe("media URL resolution, file validation & server URLs", () => {
       "ws://127.0.0.1:3000/ws",
     );
   });
+
+  it("supports multi-room joined Sets and arrays in shouldPlayOverlayForEvent", () => {
+    const joinedSet = new Set(["room-a", "room-b"]);
+    expect(shouldPlayOverlayForEvent("online", joinedSet, "room-a")).toBe(true);
+    expect(shouldPlayOverlayForEvent("online", joinedSet, "room-b")).toBe(true);
+    expect(shouldPlayOverlayForEvent("online", joinedSet, "room-c")).toBe(false);
+    expect(shouldPlayOverlayForEvent("afk", joinedSet, "room-a")).toBe(false);
+
+    expect(shouldPlayOverlayForEvent("online", ["room-a", "room-b"], "room-b")).toBe(
+      true,
+    );
+    expect(shouldPlayOverlayForEvent("online", [], "room-a")).toBe(false);
+  });
 });

@@ -1,0 +1,1 @@
+ALTER TABLE "rooms" ADD COLUMN "fifo_queue" boolean DEFAULT false NOT NULL;

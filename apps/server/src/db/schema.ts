@@ -93,6 +93,7 @@ export const rooms = pgTable("rooms", {
   }),
   maxClipSec: integer("max_clip_sec").notNull().default(MAX_VIDEO_DURATION_SEC),
   maxVoiceSec: integer("max_voice_sec").notNull().default(MAX_VOICE_DURATION_SEC),
+  fifoQueue: boolean("fifo_queue").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

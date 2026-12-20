@@ -11,6 +11,7 @@ import {
   changeServerPasswordResponseSchema,
   createRoomRequestSchema,
   createRoomResponseSchema,
+  deleteRoomResponseSchema,
   enqueueImageMediaRequestSchema,
   enqueueJobResponseSchema,
   enqueueMediaResponseSchema,
@@ -50,6 +51,7 @@ import type {
   ChangeServerPasswordResponse,
   CreateRoomRequest,
   CreateRoomResponse,
+  DeleteRoomResponse,
   EnqueueImageMediaRequest,
   EnqueueMediaResponse,
   EnqueueVideoLinkRequest,
@@ -396,6 +398,18 @@ export const apiClient = {
         schema: updateRoomSettingsResponseSchema,
       },
     );
+  },
+
+  async deleteRoom(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+  ): Promise<DeleteRoomResponse> {
+    return requestJson(baseUrl, `/api/rooms/${encodeURIComponent(roomId)}`, {
+      method: "DELETE",
+      token,
+      schema: deleteRoomResponseSchema,
+    });
   },
 
   async modSkip(

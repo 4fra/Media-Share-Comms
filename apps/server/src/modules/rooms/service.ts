@@ -3,6 +3,7 @@ import type {
   CancelQueueEntryResponse,
   CreateRoomRequest,
   CreateRoomResponse,
+  DeleteRoomResponse,
   JoinRoomRequest,
   JoinRoomResponse,
   KickUserRequest,
@@ -90,6 +91,7 @@ export interface RoomsService {
     roomId: string,
     input: UpdateRoomSettingsRequest,
   ): Promise<UpdateRoomSettingsResponse>;
+  deleteRoom(actor: UserPublic, roomId: string): Promise<DeleteRoomResponse>;
   skipClip(
     actor: UserPublic,
     roomId: string,
@@ -147,6 +149,7 @@ export function toRoomSummary(
     ownerId: room.ownerId,
     maxClipSec: clampRoomMaxClipSec(room.maxClipSec),
     maxVoiceSec: clampRoomMaxVoiceSec(room.maxVoiceSec),
+    fifoQueue: room.fifoQueue,
     memberCount,
     createdAt: room.createdAt.toISOString(),
   };
@@ -247,6 +250,7 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
             ownerId: actor.id,
             maxClipSec,
             maxVoiceSec,
+            fifoQueue: input.fifoQueue ?? false,
           });
           return {
             room: toRoomSummary(created, getOnlineCount(created.id)),
@@ -344,6 +348,7 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
           input.maxVoiceSec !== undefined
             ? clampRoomMaxVoiceSec(input.maxVoiceSec)
             : undefined,
+        fifoQueue: input.fifoQueue,
         passwordHash,
         updatedAt: new Date(getNowMs()),
       });
@@ -354,11 +359,52 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
 
       const coordinator = getCoordinator();
       if (coordinator) {
+        if (room.fifoQueue && !updated.fifoQueue) {
+          await coordinator.advanceRoomPlayback(updated.id);
+        }
         await coordinator.broadcastRoomState(updated.id);
       }
 
       return {
         room: toRoomSummary(updated, getOnlineCount(updated.id)),
+      };
+    },
+
+    async deleteRoom(
+      actor: UserPublic,
+      roomId: string,
+    ): Promise<DeleteRoomResponse> {
+      const room = await requireRoom(roomId);
+
+      if (room.isDefault) {
+        throw new RoomsServiceError(
+          400,
+          "CANNOT_DELETE_DEFAULT_ROOM",
+          "Nie można usunąć domyślnego kanału.",
+        );
+      }
+
+      if (!canModerateRoom(actor, room)) {
+        throw new RoomsServiceError(
+          403,
+          "FORBIDDEN",
+          "Tylko założyciel kanału lub administrator serwera może go usunąć.",
+        );
+      }
+
+      const coordinator = getCoordinator();
+      if (coordinator) {
+        await coordinator.handleRoomDeleted(room.id);
+      }
+
+      const deleted = await repo.deleteRoom(room.id);
+      if (!deleted) {
+        throw new RoomsServiceError(404, "ROOM_NOT_FOUND", "Room not found");
+      }
+
+      return {
+        ok: true,
+        roomId: room.id,
       };
     },
 

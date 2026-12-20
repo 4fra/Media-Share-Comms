@@ -53,6 +53,7 @@ export const roomSummarySchema = z.object({
   ownerId: uuidSchema.nullable(),
   maxClipSec: roomMaxClipSecSchema,
   maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
+  fifoQueue: z.boolean().default(false),
   memberCount: z.number().int().min(0),
   createdAt: isoDateStringSchema,
 });
@@ -78,6 +79,7 @@ export const createRoomRequestSchema = z.object({
   password: roomPasswordSchema.optional(),
   maxClipSec: roomMaxClipSecSchema.default(MAX_VIDEO_DURATION_SEC),
   maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
+  fifoQueue: z.boolean().default(false),
 });
 export type CreateRoomRequest = z.infer<typeof createRoomRequestSchema>;
 
@@ -107,6 +109,7 @@ export const updateRoomSettingsRequestSchema = z
     name: roomNameSchema.optional(),
     maxClipSec: roomMaxClipSecSchema.optional(),
     maxVoiceSec: roomMaxVoiceSecSchema.optional(),
+    fifoQueue: z.boolean().optional(),
     /** Pass string to set/change password, null to make room open, omit to keep unchanged. */
     password: roomPasswordSchema.nullable().optional(),
   })
@@ -115,6 +118,7 @@ export const updateRoomSettingsRequestSchema = z
       data.name !== undefined ||
       data.maxClipSec !== undefined ||
       data.maxVoiceSec !== undefined ||
+      data.fifoQueue !== undefined ||
       data.password !== undefined,
     { message: "At least one room setting must be provided" },
   );
@@ -128,6 +132,12 @@ export const updateRoomSettingsResponseSchema = z.object({
 export type UpdateRoomSettingsResponse = z.infer<
   typeof updateRoomSettingsResponseSchema
 >;
+
+export const deleteRoomResponseSchema = z.object({
+  ok: z.literal(true),
+  roomId: uuidSchema,
+});
+export type DeleteRoomResponse = z.infer<typeof deleteRoomResponseSchema>;
 
 export const skipClipRequestSchema = z.object({
   queueEntryId: uuidSchema.optional(),

@@ -149,6 +149,7 @@ export class InMemoryStore
       ownerId: adminUser?.id ?? null,
       maxClipSec: MAX_VIDEO_DURATION_SEC,
       maxVoiceSec: MAX_VOICE_DURATION_SEC,
+      fifoQueue: false,
       createdAt: nowDate,
       updatedAt: nowDate,
     };
@@ -370,6 +371,7 @@ export class InMemoryStore
       ownerId: params.ownerId,
       maxClipSec: params.maxClipSec,
       maxVoiceSec: params.maxVoiceSec,
+      fifoQueue: params.fifoQueue ?? false,
       createdAt: nowDate,
       updatedAt: nowDate,
     };
@@ -397,6 +399,10 @@ export class InMemoryStore
         params.maxVoiceSec !== undefined
           ? params.maxVoiceSec
           : existing.maxVoiceSec,
+      fifoQueue:
+        params.fifoQueue !== undefined
+          ? params.fifoQueue
+          : existing.fifoQueue,
       passwordHash:
         params.passwordHash !== undefined
           ? params.passwordHash
@@ -405,6 +411,21 @@ export class InMemoryStore
     };
     this.rooms.set(roomId, updated);
     return updated;
+  }
+
+  async deleteRoom(roomId: string): Promise<boolean> {
+    if (!this.rooms.has(roomId)) {
+      return false;
+    }
+    this.rooms.delete(roomId);
+    this.roomMembers.delete(roomId);
+    this.roomBans.delete(roomId);
+    for (const [entryId, entry] of this.queueEntries.entries()) {
+      if (entry.roomId === roomId) {
+        this.queueEntries.delete(entryId);
+      }
+    }
+    return true;
   }
 
   async isUserBanned(roomId: string, userId: string): Promise<boolean> {

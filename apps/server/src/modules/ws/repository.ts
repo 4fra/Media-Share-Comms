@@ -158,6 +158,7 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -179,6 +180,7 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -200,6 +202,7 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })

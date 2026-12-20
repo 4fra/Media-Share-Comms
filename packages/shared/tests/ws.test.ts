@@ -143,7 +143,20 @@ describe("Server -> Client WebSocket schemas", () => {
         username: "Danrejk",
         status: "online",
         roomId: ROOM_ID,
+        roomIds: [ROOM_ID],
         notifyToast: true,
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "room:left",
+        roomId: ROOM_ID,
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "room:ejected",
+        roomId: ROOM_ID,
+        action: "kicked",
+        reason: "Spam",
         serverTimeMs: NOW_MS,
       },
       {

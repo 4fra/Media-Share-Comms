@@ -18,6 +18,7 @@ export interface RoomRecord {
   ownerId: string | null;
   maxClipSec: number;
   maxVoiceSec: number;
+  fifoQueue: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -59,12 +60,14 @@ export interface CreateRoomRecordParams {
   ownerId: string;
   maxClipSec: number;
   maxVoiceSec: number;
+  fifoQueue: boolean;
 }
 
 export interface UpdateRoomSettingsRecordParams {
   name?: string;
   maxClipSec?: number;
   maxVoiceSec?: number;
+  fifoQueue?: boolean;
   passwordHash?: string | null;
   updatedAt: Date;
 }
@@ -78,6 +81,7 @@ export interface RoomsRepository {
     roomId: string,
     params: UpdateRoomSettingsRecordParams,
   ): Promise<RoomRecord | null>;
+  deleteRoom(roomId: string): Promise<boolean>;
   isUserBanned(roomId: string, userId: string): Promise<boolean>;
   isRoomMember(roomId: string, userId: string): Promise<boolean>;
   addRoomMember(roomId: string, userId: string): Promise<void>;
@@ -123,6 +127,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -141,6 +146,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -161,6 +167,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -182,6 +189,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             ownerId: params.ownerId,
             maxClipSec: params.maxClipSec,
             maxVoiceSec: params.maxVoiceSec,
+            fifoQueue: params.fifoQueue,
           })
           .returning({
             id: rooms.id,
@@ -192,6 +200,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             ownerId: rooms.ownerId,
             maxClipSec: rooms.maxClipSec,
             maxVoiceSec: rooms.maxVoiceSec,
+            fifoQueue: rooms.fifoQueue,
             createdAt: rooms.createdAt,
             updatedAt: rooms.updatedAt,
           });
@@ -223,6 +232,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
         name?: string;
         maxClipSec?: number;
         maxVoiceSec?: number;
+        fifoQueue?: boolean;
         passwordHash?: string | null;
         updatedAt: Date;
       } = {
@@ -237,6 +247,9 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
       }
       if (params.maxVoiceSec !== undefined) {
         updatePayload.maxVoiceSec = params.maxVoiceSec;
+      }
+      if (params.fifoQueue !== undefined) {
+        updatePayload.fifoQueue = params.fifoQueue;
       }
       if (params.passwordHash !== undefined) {
         updatePayload.passwordHash = params.passwordHash;
@@ -255,11 +268,20 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
+          fifoQueue: rooms.fifoQueue,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         });
 
       return updated[0] ?? null;
+    },
+
+    async deleteRoom(roomId: string): Promise<boolean> {
+      const deleted = await db
+        .delete(rooms)
+        .where(eq(rooms.id, roomId))
+        .returning({ id: rooms.id });
+      return deleted.length > 0;
     },
 
     async isUserBanned(roomId: string, userId: string): Promise<boolean> {

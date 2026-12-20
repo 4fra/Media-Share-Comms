@@ -1,75 +1,32 @@
-import { useEffect, useRef, useState } from "react";
-import type {
-  ActivePresenceStatus,
-  RoomMember,
-  RoomSummary,
-  UserPublic,
-} from "@media-share/shared";
+import type { RoomMember, RoomSummary } from "@media-share/shared";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
-import { ChannelSidebar } from "./ChannelSidebar";
 
 export interface TopFaceplateProps {
-  currentUser: UserPublic;
-  presence: ActivePresenceStatus;
   rooms: RoomSummary[];
+  joinedRoomIds: string[];
   activeRoom: RoomSummary | null;
   members: RoomMember[];
-  canModerate: boolean;
+  channelsModeOpen: boolean;
+  onToggleChannelsMode: () => void;
   onSelectRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
-  onKickMember: (member: RoomMember) => void;
-  onBanMember: (member: RoomMember) => void;
-  onLogout: () => void;
 }
 
 export function TopFaceplate({
-  currentUser,
-  presence,
   rooms,
+  joinedRoomIds,
   activeRoom,
   members,
-  canModerate,
+  channelsModeOpen,
+  onToggleChannelsMode,
   onSelectRoom,
   onOpenCreateRoom,
-  onKickMember,
-  onBanMember,
-  onLogout,
 }: TopFaceplateProps) {
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!popoverOpen) {
-      return;
-    }
-
-    const handleMouseDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        setPopoverOpen(false);
-      }
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setPopoverOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", handleMouseDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleMouseDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [popoverOpen]);
-
-  const canCycle = rooms.length > 1;
+  const joinedRooms = rooms.filter((room) => joinedRoomIds.includes(room.id));
+  const canCycle = joinedRooms.length > 1;
   const activeIndex = activeRoom
-    ? rooms.findIndex((room) => room.id === activeRoom.id)
+    ? joinedRooms.findIndex((room) => room.id === activeRoom.id)
     : -1;
 
   const handleCycle = (delta: -1 | 1) => {
@@ -77,20 +34,31 @@ export function TopFaceplate({
       return;
     }
     const baseIndex = activeIndex >= 0 ? activeIndex : 0;
-    const nextIndex = (baseIndex + delta + rooms.length) % rooms.length;
-    const nextRoom = rooms[nextIndex];
+    const nextIndex = (baseIndex + delta + joinedRooms.length) % joinedRooms.length;
+    const nextRoom = joinedRooms[nextIndex];
     if (nextRoom) {
       onSelectRoom(nextRoom);
     }
   };
 
+  const onlineInRoom = activeRoom
+    ? Math.max(
+        activeRoom.memberCount,
+        members.filter((m) => m.status !== "offline").length,
+      )
+    : 0;
+  const totalMembers = activeRoom
+    ? Math.max(onlineInRoom, members.length)
+    : 0;
+  const extraJoinedCount = Math.max(0, joinedRooms.length - (activeRoom ? 1 : 0));
   const roomLabel = activeRoom
-    ? `${activeRoom.hasPassword ? "* " : ""}${activeRoom.name} · ${members.length} os. · ${activeRoom.maxClipSec}s`
-    : "Brak pokoju";
+    ? `${activeRoom.hasPassword ? "* " : ""}${activeRoom.name} · ${onlineInRoom}/${totalMembers} os.${extraJoinedCount > 0 ? ` (+${extraJoinedCount})` : ""}`
+    : joinedRooms.length > 0
+      ? `Połączono: ${joinedRooms.length} kan.`
+      : "Brak połączonych kanałów";
 
   return (
     <div
-      ref={containerRef}
       style={{
         position: "relative",
         height: 36,
@@ -111,17 +79,16 @@ export function TopFaceplate({
           fontSize: 10,
           flexShrink: 0,
         }}
-        aria-label="Poprzedni pokój"
-        title="Poprzedni pokój"
+        aria-label="Poprzedni połączony kanał"
+        title="Poprzedni połączony kanał"
       >
         ◀
       </TactileKey>
 
       <button
         type="button"
-        aria-expanded={popoverOpen}
-        aria-haspopup="dialog"
-        onClick={() => setPopoverOpen((prev) => !prev)}
+        aria-pressed={channelsModeOpen}
+        onClick={onToggleChannelsMode}
         className="hw-recessed"
         style={{
           flex: 1,
@@ -132,15 +99,22 @@ export function TopFaceplate({
           alignItems: "center",
           justifyContent: "center",
           gap: 7,
-          backgroundColor: "#0e1210",
-          borderColor: popoverOpen ? "rgba(245, 166, 35, 0.55)" : undefined,
+          backgroundColor: channelsModeOpen ? "#171c15" : "#0e1210",
+          borderColor: channelsModeOpen ? "rgba(245, 166, 35, 0.65)" : undefined,
+          boxShadow: channelsModeOpen
+            ? "0 0 8px rgba(245, 166, 35, 0.2), inset 0 1px 2px rgba(0, 0, 0, 0.6)"
+            : undefined,
           color: "#ffd27d",
           fontFamily: "var(--hw-font-mono)",
           fontSize: 11,
           fontWeight: 600,
           cursor: "pointer",
         }}
-        title="Kliknij, aby rozwinąć pokoje i uczestników"
+        title={
+          channelsModeOpen
+            ? "Kliknij, aby zamknąć widok kanałów i uczestników"
+            : "Kliknij, aby otworzyć widok kanałów i uczestników"
+        }
       >
         <LedPip state={activeRoom ? "amber" : "off"} />
         <span
@@ -160,7 +134,7 @@ export function TopFaceplate({
           }}
           aria-hidden="true"
         >
-          {popoverOpen ? "▴" : "▾"}
+          {channelsModeOpen ? "▴" : "▾"}
         </span>
       </button>
 
@@ -175,8 +149,8 @@ export function TopFaceplate({
           fontSize: 10,
           flexShrink: 0,
         }}
-        aria-label="Następny pokój"
-        title="Następny pokój"
+        aria-label="Następny połączony kanał"
+        title="Następny połączony kanał"
       >
         ▶
       </TactileKey>
@@ -184,10 +158,7 @@ export function TopFaceplate({
       <TactileKey
         type="button"
         variant="primary"
-        onClick={() => {
-          setPopoverOpen(false);
-          onOpenCreateRoom();
-        }}
+        onClick={onOpenCreateRoom}
         style={{
           minHeight: 32,
           minWidth: 30,
@@ -196,43 +167,11 @@ export function TopFaceplate({
           lineHeight: 1,
           flexShrink: 0,
         }}
-        aria-label="Nowy pokój"
-        title="Nowy pokój"
+        aria-label="Nowy kanał"
+        title="Nowy kanał"
       >
         +
       </TactileKey>
-
-      {/* Floating Hardware Popover for Rooms, Participants, + Nowy & Wyloguj */}
-      {popoverOpen && (
-        <div
-          className="hw-channel-popover"
-          role="dialog"
-          aria-label="Pokoje i uczestnicy"
-        >
-          <ChannelSidebar
-            currentUser={currentUser}
-            presence={presence}
-            rooms={rooms}
-            activeRoom={activeRoom}
-            members={members}
-            canModerate={canModerate}
-            onSelectRoom={(room) => {
-              onSelectRoom(room);
-              setPopoverOpen(false);
-            }}
-            onOpenCreateRoom={() => {
-              setPopoverOpen(false);
-              onOpenCreateRoom();
-            }}
-            onKickMember={onKickMember}
-            onBanMember={onBanMember}
-            onLogout={() => {
-              setPopoverOpen(false);
-              onLogout();
-            }}
-          />
-        </div>
-      )}
     </div>
   );
 }
