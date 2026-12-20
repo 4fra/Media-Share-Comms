@@ -170,6 +170,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
+            commands::quit_app,
             commands::get_ui_scale,
             commands::set_ui_scale,
             commands::show_overlay,

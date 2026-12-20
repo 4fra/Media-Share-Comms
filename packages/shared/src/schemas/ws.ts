@@ -203,6 +203,8 @@ export const wsServerPresenceUpdateSchema = z.object({
   roomId: uuidSchema.nullable(),
   /** True when clients should display the retro MSN/GG online toast notification. */
   notifyToast: z.boolean(),
+  /** True when the user's presence audio (SFX + TTS) is flap-muted, while still showing the toast. */
+  muteSound: z.boolean().optional(),
   serverTimeMs: epochMsSchema,
 });
 

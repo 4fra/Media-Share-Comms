@@ -63,7 +63,8 @@ export type TrayActionEvent =
   | { type: "toggle_mute" }
   | { type: "set_presence"; status: ActivePresenceStatus }
   | { type: "check_updates" }
-  | { type: "focus_main" };
+  | { type: "focus_main" }
+  | { type: "request_quit" };
 
 /**
  * Commands sent from the main window / Rust shell to the dedicated non-closable
@@ -157,6 +158,7 @@ export interface NativeBridge {
   setPresenceInTray(status: ActivePresenceStatus): Promise<void>;
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
   onTrayAction(handler: (action: TrayActionEvent) => void): Unsubscribe;
+  confirmQuit(): Promise<void>;
 
   // Global UI scale (main window + overlays)
   getUiScale(): Promise<number>;
@@ -816,6 +818,13 @@ export const nativeBridge: NativeBridge = {
       MAIN_WINDOW_LABEL,
       handler,
     );
+  },
+
+  async confirmQuit() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke<void>("quit_app");
   },
 
   async getAppVersion() {

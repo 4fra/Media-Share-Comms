@@ -86,6 +86,11 @@ pub fn get_app_version() -> String {
 }
 
 #[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
 pub fn get_ui_scale(app: AppHandle) -> f64 {
     ui_scale::get_ui_scale(&app)
 }

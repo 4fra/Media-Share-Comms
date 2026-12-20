@@ -73,6 +73,7 @@ import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
 import { retroSounds } from "./services/retroSounds";
 import { ServerWaiter } from "./services/serverWaiter";
+import { ttsPlayer } from "./services/ttsPlayer";
 import {
   applyDocumentTheme,
   clampUiScale,
@@ -86,6 +87,7 @@ import {
   loadServerUrl,
   loadSfxVolume,
   loadTheme,
+  loadTtsEnabled,
   loadUiScale,
   MAX_UI_SCALE,
   MIN_UI_SCALE,
@@ -96,6 +98,7 @@ import {
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
+  saveTtsEnabled,
   saveUiScale,
 } from "./services/storage";
 import type { AeroTheme } from "./services/storage";
@@ -166,6 +169,7 @@ function MainApp() {
   const [liveBroadcastMode, setLiveBroadcastMode] = useState<boolean>(() =>
     loadLiveBroadcastMode(),
   );
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => loadTtsEnabled());
   const [uiScale, setUiScale] = useState<number>(() => loadUiScale());
   const [contextMenuSupported, setContextMenuSupported] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState<boolean>(false);
@@ -242,6 +246,7 @@ function MainApp() {
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
   const startupUpdateCheckedForUserRef = useRef<string | null>(null);
+  const systemOnlineAnnouncedForUserRef = useRef<string | null>(null);
   const browserChatOverlayTimersRef = useRef<Map<string, number>>(new Map());
   const chatOverlayOutTimersRef = useRef<Map<string, number>>(new Map());
   const chatOverlayIdsRef = useRef<string[]>([]);
@@ -716,6 +721,7 @@ function MainApp() {
     setSfxVolume(clamped);
     saveSfxVolume(clamped);
     retroSounds.setSfxVolume(clamped);
+    ttsPlayer.setVolume(clamped);
   }, []);
 
   const applyUiScale = useCallback((nextScale: number) => {
@@ -730,6 +736,12 @@ function MainApp() {
   const applyLiveBroadcastMode = useCallback((enabled: boolean) => {
     setLiveBroadcastMode(enabled);
     saveLiveBroadcastMode(enabled);
+  }, []);
+
+  const applyTtsEnabled = useCallback((enabled: boolean) => {
+    setTtsEnabled(enabled);
+    saveTtsEnabled(enabled);
+    ttsPlayer.setEnabled(enabled);
   }, []);
 
   const handleLiveStart = useCallback(
@@ -920,7 +932,16 @@ function MainApp() {
   // --- Initial SFX, theme, UI scale, tray & autostart sync on mount ---
   useEffect(() => {
     retroSounds.setSfxVolume(sfxVolume);
+    ttsPlayer.setVolume(sfxVolume);
   }, [sfxVolume]);
+
+  useEffect(() => {
+    ttsPlayer.setEnabled(ttsEnabled);
+  }, [ttsEnabled]);
+
+  useEffect(() => {
+    ttsPlayer.setCredentials(serverBaseUrl, token);
+  }, [serverBaseUrl, token]);
 
   useEffect(() => {
     if (isTauri) {
@@ -1140,6 +1161,14 @@ function MainApp() {
         }
         case "focus_main": {
           window.focus();
+          break;
+        }
+        case "request_quit": {
+          void ttsPlayer
+            .playShutdownAndWait()
+            .finally(() => {
+              void nativeBridge.confirmQuit();
+            });
           break;
         }
       }
@@ -1397,6 +1426,12 @@ function MainApp() {
       switch (msg.type) {
         case "auth:ok": {
           setUser(msg.user);
+          if (systemOnlineAnnouncedForUserRef.current !== msg.user.id) {
+            systemOnlineAnnouncedForUserRef.current = msg.user.id;
+            ttsPlayer.setCredentials(serverBaseUrlRef.current, tokenRef.current);
+            ttsPlayer.enqueue("system_online");
+            ttsPlayer.preload("system_offline");
+          }
           wsClientRef.current?.send({
             type: "presence:set",
             status: presenceRef.current,
@@ -1495,11 +1530,18 @@ function MainApp() {
             userRef.current &&
             msg.userId !== userRef.current.id
           ) {
+            const playAudio = !msg.muteSound;
             if (msg.status === "offline") {
-              retroSounds.playBuddyOffline();
+              if (playAudio) {
+                const sfxDone = retroSounds.playBuddyOffline();
+                ttsPlayer.enqueue("offline", msg.username, sfxDone);
+              }
               pushPresenceToast(msg.username, "wyszedł(a) offline.", "offline");
             } else {
-              retroSounds.playBuddyOnline();
+              if (playAudio) {
+                const sfxDone = retroSounds.playBuddyOnline();
+                ttsPlayer.enqueue("online", msg.username, sfxDone);
+              }
               pushPresenceToast(
                 msg.username,
                 "właśnie dołączył(a) online!",
@@ -1569,7 +1611,8 @@ function MainApp() {
             presenceRef.current !== "afk"
           ) {
             triggerNudgeShake();
-            retroSounds.playPtt();
+            const sfxDone = retroSounds.playPtt();
+            ttsPlayer.enqueue("ptt", msg.from.username, sfxDone);
             pushPresenceToast(msg.from.username, "szturchnął(a) pokój!", "nudge");
           }
           break;
@@ -1931,6 +1974,10 @@ function MainApp() {
     }
 
     startupUpdateCheckedForUserRef.current = null;
+    systemOnlineAnnouncedForUserRef.current = null;
+    if (currentToken) {
+      void ttsPlayer.playShutdownAndWait();
+    }
     clearAuthToken();
     if (isTauri) {
       void nativeBridge.clearQuickSendSession().catch(() => {
@@ -2765,6 +2812,46 @@ function MainApp() {
                       </div>
                       <span style={{ fontSize: 9.5, color: "#8b939c", lineHeight: 1.3 }}>
                         Głosówki i wideo są od razu streamowane live do pokoju bez edycji i bez audio feedback.
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Komunikaty głosowe (TTS) */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Komunikaty głosowe (TTS)
+                    </span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "7px 9px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ fontSize: 10.5, color: "#d6dce2" }}>
+                          Lektor TTS (Google US)
+                        </span>
+                        <TactileKey
+                          active={ttsEnabled}
+                          led={ttsEnabled ? "green" : "off"}
+                          onClick={() => applyTtsEnabled(!ttsEnabled)}
+                          style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5 }}
+                        >
+                          {ttsEnabled ? "Włączony" : "Wyłączony"}
+                        </TactileKey>
+                      </div>
+                      <span style={{ fontSize: 9.5, color: "#8b939c", lineHeight: 1.3 }}>
+                        Czyta wejścia/wyjścia użytkowników oraz kliknięcia PTT (głośność podpięta pod SFX).
                       </span>
                     </div>
                   </div>

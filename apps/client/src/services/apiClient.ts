@@ -72,6 +72,7 @@ import type {
   RoomHistoryResponse,
   RoomNudgeResponse,
   SkipClipRequest,
+  TtsAnnouncementKind,
   UpdateRoomSettingsRequest,
   UpdateRoomSettingsResponse,
   UploadMediaResponse,
@@ -806,5 +807,31 @@ export const apiClient = {
       body: validated,
       schema: adminBroadcastUpdateResponseSchema,
     });
+  },
+
+  async fetchTtsAnnouncement(
+    baseUrl: string,
+    token: string,
+    kind: TtsAnnouncementKind,
+    username?: string,
+  ): Promise<ArrayBuffer> {
+    const normalizedBase = normalizeServerBaseUrl(baseUrl);
+    const params = new URLSearchParams({ kind });
+    if (username) {
+      params.set("username", username);
+    }
+    const response = await fetch(
+      `${normalizedBase}/api/tts/announcement?${params.toString()}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return response.arrayBuffer();
   },
 };

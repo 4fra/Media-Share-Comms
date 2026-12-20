@@ -48,6 +48,7 @@ import type {
   WsHubCoordinator,
 } from "./coordinator.js";
 import type { WsQueueEntryRecord, WsRepository } from "./repository.js";
+import { PresenceFlapGuard } from "./presenceFlapGuard.js";
 import { isSemverOlder } from "./semver.js";
 
 const WS_READY_STATE_OPEN = 1;
@@ -226,6 +227,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly userConnections = new Map<string, Set<ClientConnection>>();
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
   private readonly userLastNudgeAtMs = new Map<string, number>();
+  private readonly presenceFlapGuard: PresenceFlapGuard;
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
   private readonly roomPlayback = new Map<
     string,
@@ -251,6 +253,7 @@ export class WsHub implements WsHubCoordinator {
     this.latestClientVersion = options.latestClientVersion;
     this.logger = options.logger;
     this.now = options.now ?? (() => Date.now());
+    this.presenceFlapGuard = new PresenceFlapGuard({ now: this.now });
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
     this.mediaStorageDir = options.mediaStorageDir;
     this.mediaRetentionHours = options.mediaRetentionHours ?? 24;
@@ -1237,6 +1240,10 @@ export class WsHub implements WsHubCoordinator {
       }
     }
 
+    const muteSound = wasOffline
+      ? this.presenceFlapGuard.shouldMuteSound(user.id)
+      : false;
+
     this.broadcastPresenceUpdate(
       {
         userId: user.id,
@@ -1244,6 +1251,7 @@ export class WsHub implements WsHubCoordinator {
         status: this.getUserPresence(user.id),
         roomId: conn.activeRoomId,
         notifyToast: wasOffline,
+        muteSound,
       },
       user.id,
     );
@@ -2147,6 +2155,7 @@ export class WsHub implements WsHubCoordinator {
               },
             );
           }
+          const muteSound = this.presenceFlapGuard.shouldMuteSound(user.id);
           this.broadcastPresenceUpdate(
             {
               userId: user.id,
@@ -2154,6 +2163,7 @@ export class WsHub implements WsHubCoordinator {
               status: "offline",
               roomId: null,
               notifyToast: true,
+              muteSound,
             },
             user.id,
           );
@@ -2204,6 +2214,7 @@ export class WsHub implements WsHubCoordinator {
       status: PresenceStatus;
       roomId: string | null;
       notifyToast: boolean;
+      muteSound?: boolean;
     },
     excludeUserId?: string,
   ): void {
@@ -2214,6 +2225,7 @@ export class WsHub implements WsHubCoordinator {
       status: payload.status,
       roomId: payload.roomId,
       notifyToast: payload.notifyToast,
+      ...(payload.muteSound ? { muteSound: true } : {}),
       serverTimeMs: this.now(),
     };
     const encoded = JSON.stringify(message);

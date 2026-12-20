@@ -35,6 +35,7 @@ pub enum TrayActionEvent {
     SetPresence { status: PresenceStatus },
     CheckUpdates,
     FocusMain,
+    RequestQuit,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -281,7 +282,20 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
                 );
             }
             MENU_ID_QUIT => {
-                app.exit(0);
+                if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+                    let _ = app.emit_to(
+                        MAIN_WINDOW_LABEL,
+                        TRAY_ACTION_EVENT,
+                        &TrayActionEvent::RequestQuit,
+                    );
+                    let app_handle = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(2800));
+                        app_handle.exit(0);
+                    });
+                } else {
+                    app.exit(0);
+                }
             }
             _ => {}
         })

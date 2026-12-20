@@ -12,6 +12,7 @@ const STORAGE_KEYS = {
   lastRoomId: "msc:lastRoomId",
   uiScale: "msc:uiScale",
   liveBroadcastMode: "msc:liveBroadcastMode",
+  ttsEnabled: "msc:ttsEnabled",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -343,4 +344,16 @@ export function loadLiveBroadcastMode(): boolean {
 
 export function saveLiveBroadcastMode(enabled: boolean): void {
   safeSetItem(STORAGE_KEYS.liveBroadcastMode, enabled ? "true" : "false");
+}
+
+export function loadTtsEnabled(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.ttsEnabled);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "false";
+}
+
+export function saveTtsEnabled(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.ttsEnabled, enabled ? "true" : "false");
 }

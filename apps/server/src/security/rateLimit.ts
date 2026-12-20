@@ -65,6 +65,13 @@ export const DEFAULT_RATE_LIMIT_RULES: readonly RateLimitRule[] = [
     maxRequests: 6,
     windowMs: 60 * 1000,
   },
+  {
+    id: "tts_announcement",
+    method: "GET",
+    routeUrl: "/api/tts/announcement",
+    maxRequests: 60,
+    windowMs: 60 * 1000,
+  },
 ] as const;
 
 export class FixedWindowRateLimiter {

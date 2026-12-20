@@ -162,85 +162,119 @@ export class RetroSoundEngine {
     buffer: AudioBuffer,
     gainScale: number,
     volumeOverride?: number,
-  ): void {
+  ): Promise<void> {
     if (volumeOverride === undefined && this.sfxVolume <= 0.001) {
-      return;
+      return Promise.resolve();
     }
-    try {
-      const source = ctx.createBufferSource();
-      const gain = ctx.createGain();
-      source.buffer = buffer;
-      gain.gain.value =
-        volumeOverride !== undefined
-          ? clamp01(volumeOverride)
-          : clamp01(this.sfxVolume * gainScale);
-      source.connect(gain);
-      gain.connect(ctx.destination);
-      source.start(0);
-    } catch {
-      // Ignore playback errors in restricted/headlessly mocked audio environments.
-    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      try {
+        const source = ctx.createBufferSource();
+        const gain = ctx.createGain();
+        source.buffer = buffer;
+        gain.gain.value =
+          volumeOverride !== undefined
+            ? clamp01(volumeOverride)
+            : clamp01(this.sfxVolume * gainScale);
+        source.connect(gain);
+        gain.connect(ctx.destination);
+        const fallbackMs = Math.max(
+          200,
+          Math.min(5000, Math.ceil((buffer.duration || 0.5) * 1000) + 120),
+        );
+        const timer = globalThis.setTimeout(done, fallbackMs);
+        source.onended = () => {
+          globalThis.clearTimeout(timer);
+          done();
+        };
+        source.start(0);
+      } catch {
+        // Ignore playback errors in restricted/headlessly mocked audio environments.
+        done();
+      }
+    });
   }
 
   private playHtmlAudio(
     id: RetroSoundId,
     gainScale: number,
     volumeOverride?: number,
-  ): void {
+  ): Promise<void> {
     if (
       (volumeOverride === undefined && this.sfxVolume <= 0.001) ||
       typeof Audio === "undefined"
     ) {
-      return;
+      return Promise.resolve();
     }
-    try {
-      const audio = new Audio(RETRO_SOUND_ASSETS[id]);
-      audio.volume =
-        volumeOverride !== undefined
-          ? clamp01(volumeOverride)
-          : clamp01(this.sfxVolume * gainScale);
-      void audio.play().catch(() => {
-        // Ignore autoplay restrictions before user gesture.
-      });
-    } catch {
-      // Ignore environments without HTMLAudioElement support.
-    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      try {
+        const audio = new Audio(RETRO_SOUND_ASSETS[id]);
+        audio.volume =
+          volumeOverride !== undefined
+            ? clamp01(volumeOverride)
+            : clamp01(this.sfxVolume * gainScale);
+        const timer = globalThis.setTimeout(done, 2500);
+        const finish = () => {
+          globalThis.clearTimeout(timer);
+          done();
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+        void audio.play().catch(() => {
+          // Ignore autoplay restrictions before user gesture.
+          finish();
+        });
+      } catch {
+        // Ignore environments without HTMLAudioElement support.
+        done();
+      }
+    });
   }
 
-  private playSound(id: RetroSoundId, gainScale = 1): void {
+  private playSound(id: RetroSoundId, gainScale = 1): Promise<void> {
     if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
-      return;
+      return Promise.resolve();
     }
 
     const ctx = this.getContext();
     if (!ctx) {
-      this.playHtmlAudio(id, gainScale);
-      return;
+      return this.playHtmlAudio(id, gainScale);
     }
 
     this.startBackgroundPreload(ctx);
 
     const cached = this.bufferCache.get(id);
     if (cached) {
-      this.playBuffer(ctx, cached, gainScale);
-      return;
+      return this.playBuffer(ctx, cached, gainScale);
     }
 
-    void this.loadBuffer(ctx, id).then((decoded) => {
+    return this.loadBuffer(ctx, id).then((decoded) => {
       if (decoded) {
-        this.playBuffer(ctx, decoded, gainScale);
-      } else {
-        this.playHtmlAudio(id, gainScale);
+        return this.playBuffer(ctx, decoded, gainScale);
       }
+      return this.playHtmlAudio(id, gainScale);
     });
   }
 
-  playBuddyOnline(): void {
-    this.playSound("buddyOnline", 1);
+  playBuddyOnline(): Promise<void> {
+    return this.playSound("buddyOnline", 1);
   }
 
-  playBuddyOffline(): void {
-    this.playSound("buddyOffline", 1);
+  playBuddyOffline(): Promise<void> {
+    return this.playSound("buddyOffline", 1);
   }
 
   playMessageIn(): void {
@@ -263,8 +297,8 @@ export class RetroSoundEngine {
     this.playSound("roomSwitch", 1);
   }
 
-  playPtt(): void {
-    this.playSound("ptt", 1);
+  playPtt(): Promise<void> {
+    return this.playSound("ptt", 1);
   }
 
   playNewClipPop(): void {
