@@ -517,9 +517,11 @@ body:not(.overlay-mode) #root {
 
 /* === Walkie-Talkie DMR Handheld Shell === */
 .hw-wt-shell {
+  --hw-wt-left-rail: 22px;
+  --hw-wt-right-rail: 12px;
   width: 100vw;
   height: 100vh;
-  padding: 0 0 8px 0;
+  padding: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -539,8 +541,8 @@ body:not(.overlay-mode) #root {
 .hw-wt-top-zone {
   position: relative;
   height: 180px;
-  margin-left: 26px;
-  margin-right: 26px;
+  margin-left: var(--hw-wt-left-rail);
+  margin-right: var(--hw-wt-right-rail);
   flex-shrink: 0;
   background: transparent;
 }
@@ -810,11 +812,10 @@ body:not(.overlay-mode) #root {
   min-height: 0;
   display: flex;
   align-items: stretch;
-  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.68));
 }
 
 .hw-wt-left-rail {
-  width: 26px;
+  width: var(--hw-wt-left-rail);
   flex-shrink: 0;
   position: relative;
   display: flex;
@@ -824,7 +825,7 @@ body:not(.overlay-mode) #root {
 }
 
 .hw-wt-right-rail {
-  width: 26px;
+  width: var(--hw-wt-right-rail);
   flex-shrink: 0;
   position: relative;
   display: flex;
@@ -901,9 +902,9 @@ body:not(.overlay-mode) #root {
   position: relative;
   margin-top: 66px;
   margin-left: -2px;
-  width: 24px;
+  width: 14px;
   height: 52px;
-  padding: 3px 10px 3px 0;
+  padding: 3px 1px 3px 0;
   border: none;
   background: transparent;
   display: flex;
@@ -1146,6 +1147,70 @@ body:not(.overlay-mode) #root {
 .hw-wt-chassis > * {
   position: relative;
   z-index: 1;
+}
+
+/* Invisible native resize grips hugging the visible chassis/bumper edges */
+.hw-wt-resize-grip {
+  position: absolute;
+  z-index: 10;
+  background: transparent;
+  touch-action: none;
+}
+
+.hw-wt-resize-grip--west-top {
+  left: calc(var(--hw-wt-left-rail) - 8px);
+  top: 8px;
+  width: 10px;
+  height: 44px;
+  cursor: ew-resize;
+}
+
+.hw-wt-resize-grip--west-bottom {
+  left: calc(var(--hw-wt-left-rail) - 8px);
+  top: 174px;
+  bottom: 16px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.hw-wt-resize-grip--east-top {
+  right: calc(var(--hw-wt-right-rail) - 8px);
+  top: 8px;
+  width: 10px;
+  height: 58px;
+  cursor: ew-resize;
+}
+
+.hw-wt-resize-grip--east-bottom {
+  right: calc(var(--hw-wt-right-rail) - 8px);
+  top: 118px;
+  bottom: 16px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.hw-wt-resize-grip--south {
+  left: calc(var(--hw-wt-left-rail) + 12px);
+  right: calc(var(--hw-wt-right-rail) + 12px);
+  bottom: 0;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.hw-wt-resize-grip--sw {
+  left: calc(var(--hw-wt-left-rail) - 6px);
+  bottom: 0;
+  width: 18px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+
+.hw-wt-resize-grip--se {
+  right: calc(var(--hw-wt-right-rail) - 6px);
+  bottom: 0;
+  width: 18px;
+  height: 16px;
+  cursor: nwse-resize;
 }
 
 /* Warm Amber-Accented Dark Hardware Key (for LCD Editor WYŚLIJ) */

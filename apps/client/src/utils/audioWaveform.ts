@@ -112,3 +112,144 @@ export function sliceWaveformForTrim(
   }
   return out;
 }
+
+export interface SpeechEnvelopeData {
+  frames: Float32Array;
+  frameMs: number;
+  durationSec: number;
+}
+
+const SPEECH_ENVELOPE_CACHE_MAX = 12;
+const speechEnvelopeCache = new Map<string, SpeechEnvelopeData>();
+
+/**
+ * Decodes an audio URL via Web Audio API and extracts a high-resolution (default 30ms)
+ * voice-focused RMS speech envelope in `[0..1]` for accurate 1:1 lip-sync.
+ */
+export async function extractSpeechEnvelopeFromUrl(
+  url: string,
+  frameMs = 30,
+): Promise<SpeechEnvelopeData | null> {
+  if (typeof window === "undefined" || !url) {
+    return null;
+  }
+
+  const cached = speechEnvelopeCache.get(url);
+  if (cached && cached.frameMs === frameMs) {
+    return cached;
+  }
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtx) {
+    return null;
+  }
+
+  let audioCtx: AudioContext | null = null;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) {
+      return null;
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    audioCtx = new AudioCtx();
+    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+    const channelCount = audioBuffer.numberOfChannels;
+    if (channelCount === 0 || audioBuffer.length === 0) {
+      return null;
+    }
+
+    const sampleRate = audioBuffer.sampleRate;
+    const samplesPerFrame = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
+    const totalSamples = audioBuffer.length;
+    const frameCount = Math.max(1, Math.ceil(totalSamples / samplesPerFrame));
+    const ch0 = audioBuffer.getChannelData(0);
+    const ch1 = channelCount > 1 ? audioBuffer.getChannelData(1) : null;
+
+    const rawRms = new Float32Array(frameCount);
+    const nonZeroVals: number[] = [];
+
+    // Voice-band pre-emphasis (rejects low-frequency rumble/bumps, highlights speech formants)
+    let prevSample = 0;
+    for (let f = 0; f < frameCount; f += 1) {
+      const start = f * samplesPerFrame;
+      const end = Math.min(totalSamples, start + samplesPerFrame);
+      let sumSq = 0;
+      let count = 0;
+      for (let i = start; i < end; i += 2) {
+        const s0 = ch0[i] ?? 0;
+        const s1 = ch1 ? (ch1[i] ?? 0) : s0;
+        const mono = (s0 + s1) * 0.5;
+        const emphasized = mono - 0.92 * prevSample;
+        prevSample = mono;
+        sumSq += emphasized * emphasized;
+        count += 1;
+      }
+      const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+      rawRms[f] = rms;
+      if (rms > 0.002) {
+        nonZeroVals.push(rms);
+      }
+    }
+
+    // Normalize against 95th percentile so a single loud pop doesn't crush quiet speech
+    let refPeak = 0.05;
+    if (nonZeroVals.length > 0) {
+      nonZeroVals.sort((a, b) => a - b);
+      const p95Idx = Math.min(
+        nonZeroVals.length - 1,
+        Math.floor(nonZeroVals.length * 0.95),
+      );
+      refPeak = Math.max(0.015, nonZeroVals[p95Idx] ?? 0.05);
+    }
+
+    const frames = new Float32Array(frameCount);
+    for (let f = 0; f < frameCount; f += 1) {
+      const norm = Math.min(1, (rawRms[f] ?? 0) / refPeak);
+      // Slight gamma compression for natural dynamic range without boosting silence
+      frames[f] = norm < 0.04 ? 0 : Math.pow(norm, 0.78);
+    }
+
+    const result: SpeechEnvelopeData = {
+      frames,
+      frameMs,
+      durationSec: audioBuffer.duration,
+    };
+
+    if (speechEnvelopeCache.size >= SPEECH_ENVELOPE_CACHE_MAX) {
+      const oldestKey = speechEnvelopeCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        speechEnvelopeCache.delete(oldestKey);
+      }
+    }
+    speechEnvelopeCache.set(url, result);
+    return result;
+  } catch {
+    return null;
+  } finally {
+    if (audioCtx) {
+      void audioCtx.close().catch(() => undefined);
+    }
+  }
+}
+
+export function sampleSpeechEnvelopeAtTime(
+  envelope: SpeechEnvelopeData,
+  timeSec: number,
+): number {
+  if (envelope.frames.length === 0 || !Number.isFinite(timeSec) || timeSec < 0) {
+    return 0;
+  }
+  const exactIdx = (timeSec * 1000) / envelope.frameMs;
+  const lo = Math.floor(exactIdx);
+  if (lo >= envelope.frames.length) {
+    return 0;
+  }
+  const hi = Math.min(envelope.frames.length - 1, lo + 1);
+  const frac = exactIdx - lo;
+  const v0 = envelope.frames[lo] ?? 0;
+  const v1 = envelope.frames[hi] ?? v0;
+  return v0 * (1 - frac) + v1 * frac;
+}

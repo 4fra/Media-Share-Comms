@@ -155,20 +155,32 @@ export function toRoomSummary(
   };
 }
 
+import { buildUserAvatarUrls } from "../auth/avatars.js";
+
 export function toRoomMembers(
   rows: RoomMemberWithUserRecord[],
   ownerId: string | null,
   getPresence: (userId: string) => PresenceStatus,
 ): RoomMember[] {
   return rows
-    .map((member): RoomMember => ({
-      userId: member.userId,
-      username: member.username,
-      role: member.role,
-      status: getPresence(member.userId),
-      isRoomOwner: ownerId !== null && ownerId === member.userId,
-      joinedAt: member.joinedAt.toISOString(),
-    }))
+    .map((member): RoomMember => {
+      const { avatarClosedUrl, avatarOpenUrl } = buildUserAvatarUrls({
+        id: member.userId,
+        avatarClosedPath: member.avatarClosedPath,
+        avatarOpenPath: member.avatarOpenPath,
+        avatarUpdatedAt: member.avatarUpdatedAt,
+      });
+      return {
+        userId: member.userId,
+        username: member.username,
+        role: member.role,
+        status: getPresence(member.userId),
+        isRoomOwner: ownerId !== null && ownerId === member.userId,
+        joinedAt: member.joinedAt.toISOString(),
+        avatarClosedUrl,
+        avatarOpenUrl,
+      };
+    })
     .sort((a, b) => {
       const statusDiff =
         PRESENCE_SORT_ORDER[a.status] - PRESENCE_SORT_ORDER[b.status];

@@ -165,6 +165,39 @@ body.chat-overlay-mode #root {
   both;
 }
 
+.hud-preview-tag {
+  background: rgba(245, 166, 35, 0.18);
+  color: var(--hud-amber-bright);
+  border: 1px solid rgba(245, 166, 35, 0.65);
+  box-shadow: var(--hud-glow-soft);
+}
+
+.hud-preview-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 0;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.12);
+  color: var(--hud-amber-bright);
+  font-family: var(--hud-font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.hud-preview-close-btn:hover {
+  background: rgba(255, 68, 82, 0.25);
+  border-color: rgba(255, 92, 104, 0.8);
+  color: #ffe5e8;
+}
+
 .hud-media-title {
   font-family: var(--hud-font-content);
   font-size: 12.5px;
@@ -509,7 +542,7 @@ body.chat-overlay-mode #root {
   position: fixed;
   right: 18px;
   bottom: 18px;
-  width: min(360px, calc(100vw - 36px));
+  width: min(948px, calc(100vw - 36px));
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -532,20 +565,32 @@ body.chat-overlay-mode #root {
 .hud-chat-stack {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-end;
   gap: 8px;
   width: 100%;
-  max-width: 368px;
+  max-width: 100%;
   pointer-events: none;
 }
 
 /* Exit wrapper: 320ms exit choreography at TTL - 320ms */
 .hud-chat-exit-wrap {
   position: relative;
+  width: fit-content;
+  max-width: 100%;
   border-radius: 0;
   will-change: clip-path, transform, opacity;
   animation: hud-chat-exit 320ms linear
   calc(var(--hud-ttl-ms, 7000ms) - 320ms) forwards;
+}
+
+.hud-chat-exit-wrap.is-dismissible {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.hud-chat-exit-wrap.is-dismissing {
+  pointer-events: none;
+  animation: hud-chat-exit 320ms linear 0ms forwards;
 }
 
 /* Left 3px amber signal bar: 60ms-150ms 2-step binary flash */
@@ -607,6 +652,43 @@ body.chat-overlay-mode #root {
           calc(100% - 8.5px) 100%,
           0 100%
   );
+}
+
+.hud-packet-inner:not(.hud-packet-inner--vox) {
+  width: min(428px, 100%);
+}
+
+.hud-packet-inner--vox {
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.hud-vox-avatar-slot {
+  width: 96px;
+  min-height: 96px;
+  flex-shrink: 0;
+  align-self: stretch;
+  margin-left: 3px;
+}
+
+.hud-text-avatar-slot {
+  width: 58px;
+  min-height: 58px;
+  flex-shrink: 0;
+  align-self: stretch;
+  margin-left: 3px;
+}
+
+.hud-vox-content-col {
+  flex: 0 0 auto;
+  width: min(327px, calc(100vw - 116px));
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.hud-text-content-col {
+  width: min(365px, calc(100vw - 80px));
 }
 
 .hud-packet-header-wrap {

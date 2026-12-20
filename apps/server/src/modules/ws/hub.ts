@@ -30,6 +30,7 @@ import type {
   WsServerMediaStatus,
 } from "@media-share/shared";
 import type { ServerEventBus } from "../../types.js";
+import { buildUserAvatarUrls } from "../auth/avatars.js";
 import { hashSessionToken, verifyPassword } from "../auth/crypto.js";
 import {
   canModerateRoom,
@@ -1012,6 +1013,12 @@ export class WsHub implements WsHubCoordinator {
       sender: {
         id: input.sender.id,
         username: input.sender.username,
+        ...(input.sender.avatarClosedUrl
+          ? { avatarClosedUrl: input.sender.avatarClosedUrl }
+          : {}),
+        ...(input.sender.avatarOpenUrl
+          ? { avatarOpenUrl: input.sender.avatarOpenUrl }
+          : {}),
       },
       text: (input.text ?? "").trim(),
       audio: input.audio,
@@ -1032,6 +1039,57 @@ export class WsHub implements WsHubCoordinator {
     });
 
     return { ok: true, message: chatMessage };
+  }
+
+  broadcastUserUpdated(user: UserPublic): void {
+    const avatarClosedUrl = user.avatarClosedUrl ?? null;
+    const avatarOpenUrl = user.avatarOpenUrl ?? null;
+
+    // Update cached user object on all active WS connections for this user
+    const userConns = this.userConnections.get(user.id);
+    if (userConns) {
+      for (const conn of userConns) {
+        if (conn.user) {
+          conn.user = {
+            ...conn.user,
+            username: user.username,
+            avatarClosedUrl,
+            avatarOpenUrl,
+          };
+        }
+      }
+    }
+
+    // Update sender metadata in in-memory room chat history buffers
+    for (const history of this.roomChatHistory.values()) {
+      for (const msg of history) {
+        if (msg.sender.id === user.id) {
+          msg.sender = {
+            ...msg.sender,
+            username: user.username,
+            avatarClosedUrl,
+            avatarOpenUrl,
+          };
+        }
+      }
+    }
+
+    // Broadcast user:updated to all authenticated clients
+    const payload: ServerWsMessage = {
+      type: "user:updated",
+      userId: user.id,
+      username: user.username,
+      avatarClosedUrl,
+      avatarOpenUrl,
+      serverTimeMs: this.now(),
+    };
+    for (const conns of this.userConnections.values()) {
+      for (const conn of conns) {
+        if (!conn.closed) {
+          this.send(conn, payload);
+        }
+      }
+    }
   }
 
   shutdown(): void {
@@ -1222,11 +1280,19 @@ export class WsHub implements WsHubCoordinator {
       }
     }
 
+    const { avatarClosedUrl, avatarOpenUrl } = buildUserAvatarUrls({
+      id: session.user.id,
+      avatarClosedPath: session.user.avatarClosedPath,
+      avatarOpenPath: session.user.avatarOpenPath,
+      avatarUpdatedAt: session.user.avatarUpdatedAt,
+    });
     const user: UserPublic = {
       id: session.user.id,
       username: session.user.username,
       role: session.user.role,
       createdAt: session.user.createdAt.toISOString(),
+      avatarClosedUrl,
+      avatarOpenUrl,
     };
 
     const existingConns = this.userConnections.get(user.id);
@@ -1827,6 +1893,10 @@ export class WsHub implements WsHubCoordinator {
       sender: {
         id: actor.id,
         username: actor.username,
+        ...(actor.avatarClosedUrl
+          ? { avatarClosedUrl: actor.avatarClosedUrl }
+          : {}),
+        ...(actor.avatarOpenUrl ? { avatarOpenUrl: actor.avatarOpenUrl } : {}),
       },
       text: text.trim(),
       createdAt: new Date(nowMs).toISOString(),
@@ -2457,7 +2527,12 @@ export class WsHub implements WsHubCoordinator {
         : (room?.maxVoiceSec ?? MAX_VOICE_DURATION_SEC);
     const maxDurationMs = Math.max(1_000, Math.round(maxSec * 1000));
     const nowMs = this.now();
-    const sender: MediaSender = { id: user.id, username: user.username };
+    const sender: MediaSender = {
+      id: user.id,
+      username: user.username,
+      ...(user.avatarClosedUrl ? { avatarClosedUrl: user.avatarClosedUrl } : {}),
+      ...(user.avatarOpenUrl ? { avatarOpenUrl: user.avatarOpenUrl } : {}),
+    };
 
     const timeoutHandle = setTimeout(() => {
       this.stopLiveStream(message.streamId, "timeout");

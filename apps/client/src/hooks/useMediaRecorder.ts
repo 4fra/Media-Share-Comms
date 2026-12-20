@@ -447,7 +447,7 @@ export function useMediaRecorder({
             : `glosowka-${dateStamp}.${ext}`;
         const file = new File([blob], fileName, { type: finalMime });
         const objectUrl = URL.createObjectURL(blob);
-        const waveform = downsampleWaveform(waveformSamplesRef.current, 32);
+        const waveform = downsampleWaveform(waveformSamplesRef.current, 48);
 
         const result: RecordedResult = {
           file,

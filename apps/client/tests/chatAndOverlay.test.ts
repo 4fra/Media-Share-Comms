@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatMessage } from "@media-share/shared";
-import { pushWalkieTalkieOverlayItem } from "../src/components/ChatOverlayWindow";
+import {
+  computeChatOverlayTtlMs,
+  pushWalkieTalkieOverlayItem,
+} from "../src/components/ChatOverlayWindow";
 import {
   extractDroppedFile,
   type DropDataTransferLike,
@@ -82,6 +85,56 @@ describe("pushWalkieTalkieOverlayItem", () => {
 
     expect(items).toHaveLength(4);
     expect(items.map((m) => m.id)).toEqual([m2.id, m3.id, m4.id, m5.id]);
+  });
+});
+
+describe("computeChatOverlayTtlMs", () => {
+  it("keeps short messages at the 7s minimum floor", () => {
+    const shortMsg = makeChatMessage("00000000-0000-4000-8000-000000000010", "siema");
+    expect(computeChatOverlayTtlMs(shortMsg)).toBe(7000);
+  });
+
+  it("scales display duration smoothly for longer and multiline messages", () => {
+    const medium = makeChatMessage(
+      "00000000-0000-4000-8000-000000000011",
+      "Hej, widziałeś ten nowy patch? Podobno znerfili całą metę wczoraj wieczorem.",
+    );
+    const longSingleLine = makeChatMessage(
+      "00000000-0000-4000-8000-000000000012",
+      "a".repeat(220),
+    );
+    const longMultiline = makeChatMessage(
+      "00000000-0000-4000-8000-000000000013",
+      `${"a".repeat(70)}\n${"b".repeat(70)}\n${"c".repeat(80)}`,
+    );
+
+    const mediumTtl = computeChatOverlayTtlMs(medium);
+    const longTtl = computeChatOverlayTtlMs(longSingleLine);
+    const multilineTtl = computeChatOverlayTtlMs(longMultiline);
+
+    expect(mediumTtl).toBeGreaterThan(7000);
+    expect(longTtl).toBeGreaterThan(mediumTtl);
+    expect(multilineTtl).toBeGreaterThan(longTtl);
+  });
+
+  it("caps very long text messages at 35s", () => {
+    const huge = makeChatMessage(
+      "00000000-0000-4000-8000-000000000014",
+      "x".repeat(1200),
+    );
+    expect(computeChatOverlayTtlMs(huge)).toBe(35000);
+  });
+
+  it("preserves audio duration + exit buffer for voice messages", () => {
+    const voiceMsg: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000015", ""),
+      audio: {
+        mediaUrl: "/media/voice.ogg",
+        durationMs: 12000,
+        source: "voice",
+      },
+    };
+    expect(computeChatOverlayTtlMs(voiceMsg)).toBe(14000);
   });
 });
 

@@ -16,6 +16,7 @@ import {
   sessions,
   users,
 } from "../../db/schema.js";
+import { buildUserAvatarUrls } from "../auth/avatars.js";
 import type { SessionWithUserRecord } from "../auth/repository.js";
 import type {
   QueueEntryOwnershipRecord,
@@ -123,6 +124,9 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           userId: users.id,
           username: users.username,
           role: users.role,
+          avatarClosedPath: users.avatarClosedPath,
+          avatarOpenPath: users.avatarOpenPath,
+          avatarUpdatedAt: users.avatarUpdatedAt,
           createdAt: users.createdAt,
         })
         .from(sessions)
@@ -142,6 +146,9 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           id: row.userId,
           username: row.username,
           role: row.role,
+          avatarClosedPath: row.avatarClosedPath,
+          avatarOpenPath: row.avatarOpenPath,
+          avatarUpdatedAt: row.avatarUpdatedAt,
           createdAt: row.createdAt,
         },
       };
@@ -293,6 +300,9 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           userId: users.id,
           username: users.username,
           role: users.role,
+          avatarClosedPath: users.avatarClosedPath,
+          avatarOpenPath: users.avatarOpenPath,
+          avatarUpdatedAt: users.avatarUpdatedAt,
           joinedAt: roomMembers.joinedAt,
         })
         .from(roomMembers)
@@ -337,6 +347,9 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           mediaExpiresAt: mediaItems.expiresAt,
           senderId: users.id,
           senderUsername: users.username,
+          senderAvatarClosedPath: users.avatarClosedPath,
+          senderAvatarOpenPath: users.avatarOpenPath,
+          senderAvatarUpdatedAt: users.avatarUpdatedAt,
         })
         .from(queueEntries)
         .innerJoin(mediaItems, eq(queueEntries.mediaItemId, mediaItems.id))
@@ -373,7 +386,16 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
         },
         sender:
           row.senderId && row.senderUsername
-            ? { id: row.senderId, username: row.senderUsername }
+            ? {
+                id: row.senderId,
+                username: row.senderUsername,
+                ...buildUserAvatarUrls({
+                  id: row.senderId,
+                  avatarClosedPath: row.senderAvatarClosedPath,
+                  avatarOpenPath: row.senderAvatarOpenPath,
+                  avatarUpdatedAt: row.senderAvatarUpdatedAt,
+                }),
+              }
             : DELETED_SENDER_FALLBACK,
       }));
     },

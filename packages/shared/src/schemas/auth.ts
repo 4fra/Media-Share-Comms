@@ -13,8 +13,20 @@ export const userPublicSchema = z.object({
   username: usernameSchema,
   role: userRoleSchema,
   createdAt: isoDateStringSchema,
+  avatarClosedUrl: z.string().min(1).nullable().optional(),
+  avatarOpenUrl: z.string().min(1).nullable().optional(),
 });
 export type UserPublic = z.infer<typeof userPublicSchema>;
+
+export const updateProfileRequestSchema = z.object({
+  username: usernameSchema,
+});
+export type UpdateProfileRequest = z.infer<typeof updateProfileRequestSchema>;
+
+export const updateProfileResponseSchema = z.object({
+  user: userPublicSchema,
+});
+export type UpdateProfileResponse = z.infer<typeof updateProfileResponseSchema>;
 
 export const registerRequestSchema = z.object({
   username: usernameSchema,

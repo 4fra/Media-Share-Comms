@@ -38,6 +38,9 @@ export const users = pgTable("users", {
   /** Argon2id password hash — plaintext passwords are never persisted. */
   passwordHash: text("password_hash").notNull(),
   role: userRoleEnum("role").notNull().default("user"),
+  avatarClosedPath: text("avatar_closed_path"),
+  avatarOpenPath: text("avatar_open_path"),
+  avatarUpdatedAt: timestamp("avatar_updated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

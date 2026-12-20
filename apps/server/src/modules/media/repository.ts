@@ -18,6 +18,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
+import { buildUserAvatarUrls } from "../auth/avatars.js";
 import {
   mediaItems,
   queueEntries,
@@ -137,9 +138,18 @@ export function toQueueEntryDto(
 function buildSender(
   userId: string | null,
   username: string | null,
+  avatarClosedPath?: string | null,
+  avatarOpenPath?: string | null,
+  avatarUpdatedAt?: Date | null,
 ): MediaSender {
   if (userId && username) {
-    return { id: userId, username };
+    const { avatarClosedUrl, avatarOpenUrl } = buildUserAvatarUrls({
+      id: userId,
+      avatarClosedPath,
+      avatarOpenPath,
+      avatarUpdatedAt,
+    });
+    return { id: userId, username, avatarClosedUrl, avatarOpenUrl };
   }
   return DELETED_USER_FALLBACK;
 }
@@ -338,6 +348,9 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
           media: mediaItems,
           senderId: users.id,
           senderUsername: users.username,
+          senderAvatarClosedPath: users.avatarClosedPath,
+          senderAvatarOpenPath: users.avatarOpenPath,
+          senderAvatarUpdatedAt: users.avatarUpdatedAt,
         })
         .from(mediaItems)
         .leftJoin(users, eq(mediaItems.uploadedByUserId, users.id))
@@ -350,7 +363,13 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
 
       return {
         media: row.media,
-        sender: buildSender(row.senderId, row.senderUsername),
+        sender: buildSender(
+          row.senderId,
+          row.senderUsername,
+          row.senderAvatarClosedPath,
+          row.senderAvatarOpenPath,
+          row.senderAvatarUpdatedAt,
+        ),
       };
     },
 
@@ -376,6 +395,9 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
           media: mediaItems,
           senderId: users.id,
           senderUsername: users.username,
+          senderAvatarClosedPath: users.avatarClosedPath,
+          senderAvatarOpenPath: users.avatarOpenPath,
+          senderAvatarUpdatedAt: users.avatarUpdatedAt,
         })
         .from(queueEntries)
         .innerJoin(mediaItems, eq(queueEntries.mediaItemId, mediaItems.id))
@@ -395,7 +417,13 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
         rows: sliced.map((r) => ({
           queueEntry: r.queueEntry,
           media: r.media,
-          sender: buildSender(r.senderId, r.senderUsername),
+          sender: buildSender(
+            r.senderId,
+            r.senderUsername,
+            r.senderAvatarClosedPath,
+            r.senderAvatarOpenPath,
+            r.senderAvatarUpdatedAt,
+          ),
         })),
       };
     },

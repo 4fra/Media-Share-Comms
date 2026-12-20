@@ -32,6 +32,8 @@ import {
   roomHistoryResponseSchema,
   roomNudgeResponseSchema,
   skipClipRequestSchema,
+  updateProfileRequestSchema,
+  updateProfileResponseSchema,
   updateRoomSettingsRequestSchema,
   updateRoomSettingsResponseSchema,
   uploadMediaResponseSchema,
@@ -43,6 +45,8 @@ import type {
   AdminBroadcastUpdateRequest,
   AdminBroadcastUpdateResponse,
   AdminCleanupResponse,
+  AvatarPhase,
+  UpdateProfileResponse,
   AdminStatsResponse,
   AuthResponse,
   BanUserRequest,
@@ -820,6 +824,70 @@ export const apiClient = {
       token,
       body: validated,
       schema: adminBroadcastUpdateResponseSchema,
+    });
+  },
+
+  async updateAccountProfile(
+    baseUrl: string,
+    token: string,
+    username: string,
+  ): Promise<UpdateProfileResponse> {
+    const validated = updateProfileRequestSchema.parse({ username });
+    return requestJson(baseUrl, "/api/account/profile", {
+      method: "PATCH",
+      token,
+      body: validated,
+      schema: updateProfileResponseSchema,
+    });
+  },
+
+  async uploadAccountAvatar(
+    baseUrl: string,
+    token: string,
+    phase: AvatarPhase,
+    file: Blob,
+    fileName = `avatar-${phase}.webp`,
+  ): Promise<UpdateProfileResponse> {
+    const formData = new FormData();
+    formData.append("file", file, fileName);
+
+    const response = await fetch(
+      buildApiUrl(baseUrl, `/api/account/avatar/${phase}`),
+      {
+        method: "PUT",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      },
+    );
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    const raw: unknown = await response.json();
+    const parsed = updateProfileResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiClientError(
+        response.status,
+        "INVALID_RESPONSE",
+        "Serwer zwrócił nieprawidłowe dane konta.",
+      );
+    }
+    return parsed.data;
+  },
+
+  async deleteAccountAvatar(
+    baseUrl: string,
+    token: string,
+    phase: AvatarPhase,
+  ): Promise<UpdateProfileResponse> {
+    return requestJson(baseUrl, `/api/account/avatar/${phase}`, {
+      method: "DELETE",
+      token,
+      schema: updateProfileResponseSchema,
     });
   },
 

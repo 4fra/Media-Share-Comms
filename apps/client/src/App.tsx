@@ -21,6 +21,7 @@ import type {
   UserPublic,
   VoteSkipState,
 } from "@media-share/shared";
+import { AccountModal } from "./components/AccountModal";
 import { AuthScreen } from "./components/AuthScreen";
 import type { StartupAuthState } from "./components/AuthScreen";
 import {
@@ -235,6 +236,7 @@ function MainApp() {
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
   const [channelsModeOpen, setChannelsModeOpen] = useState(false);
   const [mediaSubmitting, setMediaSubmitting] = useState(false);
@@ -266,6 +268,7 @@ function MainApp() {
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
   const hologramInPlayedEntryIdsRef = useRef<Set<string>>(new Set());
+  const activeLocalPreviewEntryIdRef = useRef<string | null>(null);
   const hologramOutPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
@@ -943,16 +946,22 @@ function MainApp() {
             action: "start",
             streamId: payload.streamId,
             senderUsername: userRef.current.username,
+            senderAvatarClosedUrl: userRef.current.avatarClosedUrl ?? null,
+            senderAvatarOpenUrl: userRef.current.avatarOpenUrl ?? null,
             startedAtMs,
             micLevel: 0,
           });
         } else {
           const username = userRef.current.username;
+          const avatarClosedUrl = userRef.current.avatarClosedUrl ?? null;
+          const avatarOpenUrl = userRef.current.avatarOpenUrl ?? null;
           setBrowserLiveVoices((prev) => [
             ...prev.filter((item) => item.streamId !== payload.streamId),
             {
               streamId: payload.streamId,
               senderUsername: username,
+              senderAvatarClosedUrl: avatarClosedUrl,
+              senderAvatarOpenUrl: avatarOpenUrl,
               startedAtMs,
               micLevel: 0,
             },
@@ -1290,7 +1299,8 @@ function MainApp() {
       if (
         isTauri &&
         presenceRef.current !== "afk" &&
-        activeOverlayEntryIdsRef.current.has(queueEntryId)
+        (activeOverlayEntryIdsRef.current.has(queueEntryId) ||
+          queueEntryId.startsWith("preview:"))
       ) {
         playHologramInOnce(queueEntryId);
       }
@@ -2056,6 +2066,8 @@ function MainApp() {
                 action: "start",
                 streamId: msg.streamId,
                 senderUsername: msg.sender.username,
+                senderAvatarClosedUrl: msg.sender.avatarClosedUrl ?? null,
+                senderAvatarOpenUrl: msg.sender.avatarOpenUrl ?? null,
                 startedAtMs: msg.startedAtMs,
                 micLevel: 0,
               });
@@ -2065,6 +2077,8 @@ function MainApp() {
                 {
                   streamId: msg.streamId,
                   senderUsername: msg.sender.username,
+                  senderAvatarClosedUrl: msg.sender.avatarClosedUrl ?? null,
+                  senderAvatarOpenUrl: msg.sender.avatarOpenUrl ?? null,
                   startedAtMs: msg.startedAtMs,
                   micLevel: 0,
                 },
@@ -2160,6 +2174,92 @@ function MainApp() {
               }, 450);
             }
           }
+          break;
+        }
+
+        case "user:updated": {
+          const patchSender = <
+            T extends {
+              id: string;
+              username: string;
+              avatarClosedUrl?: string | null;
+              avatarOpenUrl?: string | null;
+            },
+          >(
+            sender: T,
+          ): T =>
+            sender.id === msg.userId
+              ? {
+                  ...sender,
+                  username: msg.username,
+                  avatarClosedUrl: msg.avatarClosedUrl,
+                  avatarOpenUrl: msg.avatarOpenUrl,
+                }
+              : sender;
+
+          setUser((prev) =>
+            prev && prev.id === msg.userId
+              ? {
+                  ...prev,
+                  username: msg.username,
+                  avatarClosedUrl: msg.avatarClosedUrl,
+                  avatarOpenUrl: msg.avatarOpenUrl,
+                }
+              : prev,
+          );
+
+          setRoomStates((prev) => {
+            const next: Record<string, JoinedRoomState> = {};
+            for (const [roomId, state] of Object.entries(prev)) {
+              next[roomId] = {
+                ...state,
+                members: state.members.map((m) =>
+                  m.userId === msg.userId
+                    ? {
+                        ...m,
+                        username: msg.username,
+                        avatarClosedUrl: msg.avatarClosedUrl,
+                        avatarOpenUrl: msg.avatarOpenUrl,
+                      }
+                    : m,
+                ),
+                chatMessages: state.chatMessages.map((cm) =>
+                  cm.sender.id === msg.userId
+                    ? { ...cm, sender: patchSender(cm.sender) }
+                    : cm,
+                ),
+                history: state.history.map((entry) =>
+                  entry.media.sender.id === msg.userId
+                    ? {
+                        ...entry,
+                        media: {
+                          ...entry.media,
+                          sender: patchSender(entry.media.sender),
+                        },
+                      }
+                    : entry,
+                ),
+                queue: state.queue.map((entry) =>
+                  entry.media.sender.id === msg.userId
+                    ? {
+                        ...entry,
+                        media: {
+                          ...entry.media,
+                          sender: patchSender(entry.media.sender),
+                        },
+                      }
+                    : entry,
+                ),
+              };
+            }
+            return next;
+          });
+
+          setNowPlaying((prev) =>
+            prev && prev.sender.id === msg.userId
+              ? { ...prev, sender: patchSender(prev.sender) }
+              : prev,
+          );
           break;
         }
 
@@ -2536,6 +2636,57 @@ function MainApp() {
         err instanceof ApiClientError ? err.message : "Nie udało się zbanować użytkownika.",
       );
     }
+  }
+
+  function handlePreviewHistoryItem(entry: QueueEntry) {
+    const prevPreviewId = activeLocalPreviewEntryIdRef.current;
+    const previewEntryId = `preview:${entry.id}:${Date.now()}`;
+    activeLocalPreviewEntryIdRef.current = previewEntryId;
+
+    const mediaType: PlaybackPayload["mediaType"] =
+      entry.media.kind === "video"
+        ? "video"
+        : entry.media.kind === "gif"
+          ? "gif"
+          : "image";
+    const durationMs = Math.max(1500, Math.round(entry.media.durationMs || 5000));
+    const nowMs = Date.now();
+    const payload: PlaybackPayload = {
+      queueEntryId: previewEntryId,
+      clipId: entry.media.id,
+      roomId: activeRoom?.id ?? "",
+      roomName: "PODGLĄD",
+      mediaType,
+      mediaUrl: entry.media.mediaUrl,
+      title: entry.media.title ?? entry.media.id,
+      durationMs,
+      startAtMs: nowMs,
+      serverTimeMs: nowMs,
+      sender: entry.media.sender,
+    };
+
+    const authedPayload = buildAuthenticatedPayload(payload);
+    hologramInPlayedEntryIdsRef.current.delete(previewEntryId);
+    if (!isTauri) {
+      playHologramInOnce(previewEntryId);
+    }
+
+    enqueueOverlayTask(async () => {
+      if (prevPreviewId) {
+        await nativeBridge.hideOverlay(prevPreviewId);
+      }
+      await nativeBridge.showOverlay(authedPayload);
+      await nativeBridge.sendOverlayCommand({
+        type: "set_audio",
+        volume: audioRef.current.volume,
+        muted: audioRef.current.muted,
+      });
+      await nativeBridge.sendOverlayCommand({
+        type: "start",
+        payload: authedPayload,
+        clockOffsetMs: 0,
+      });
+    });
   }
 
   async function handleReplayHistoryItem(entry: QueueEntry) {
@@ -2986,6 +3137,10 @@ function MainApp() {
           retroSounds.playClick();
           setSettingsOpen(true);
         }}
+        onOpenAccount={() => {
+          retroSounds.playClick();
+          setAccountOpen(true);
+        }}
         onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
         onToggleMute={() => {
           retroSounds.playClick();
@@ -3086,6 +3241,68 @@ function MainApp() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {accountOpen && user && token && (
+              <AccountModal
+                serverBaseUrl={serverBaseUrl}
+                token={token}
+                user={user}
+                onClose={() => setAccountOpen(false)}
+                onUserUpdated={(updatedUser) => {
+                  setUser(updatedUser);
+                  const closed = updatedUser.avatarClosedUrl ?? null;
+                  const open = updatedUser.avatarOpenUrl ?? null;
+                  setRoomStates((prev) => {
+                    const next: Record<string, JoinedRoomState> = {};
+                    for (const [roomId, state] of Object.entries(prev)) {
+                      next[roomId] = {
+                        ...state,
+                        members: state.members.map((m) =>
+                          m.userId === updatedUser.id
+                            ? {
+                                ...m,
+                                username: updatedUser.username,
+                                avatarClosedUrl: closed,
+                                avatarOpenUrl: open,
+                              }
+                            : m,
+                        ),
+                        chatMessages: state.chatMessages.map((cm) =>
+                          cm.sender.id === updatedUser.id
+                            ? {
+                                ...cm,
+                                sender: {
+                                  ...cm.sender,
+                                  username: updatedUser.username,
+                                  avatarClosedUrl: closed,
+                                  avatarOpenUrl: open,
+                                },
+                              }
+                            : cm,
+                        ),
+                        history: state.history.map((entry) =>
+                          entry.media.sender.id === updatedUser.id
+                            ? {
+                                ...entry,
+                                media: {
+                                  ...entry.media,
+                                  sender: {
+                                    ...entry.media.sender,
+                                    username: updatedUser.username,
+                                    avatarClosedUrl: closed,
+                                    avatarOpenUrl: open,
+                                  },
+                                },
+                              }
+                            : entry,
+                        ),
+                      };
+                    }
+                    return next;
+                  });
+                }}
+              />
             )}
 
             {settingsOpen && (
@@ -3615,6 +3832,7 @@ function MainApp() {
             }
           }}
           onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
+          onPreviewHistoryItem={handlePreviewHistoryItem}
           onCancelQueueEntry={(entryId) => {
             retroSounds.playClick();
             void handleCancelQueueEntry(entryId);
@@ -3645,6 +3863,16 @@ function MainApp() {
           messages={browserChatOverlayItems}
           liveVoices={browserLiveVoices}
           onPruneOldest={(messageId) => {
+            const timer = browserChatOverlayTimersRef.current.get(messageId);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              browserChatOverlayTimersRef.current.delete(messageId);
+            }
+            setBrowserChatOverlayItems((prev) =>
+              prev.filter((item) => item.id !== messageId),
+            );
+          }}
+          onDismissMessage={(messageId) => {
             const timer = browserChatOverlayTimersRef.current.get(messageId);
             if (timer !== undefined) {
               window.clearTimeout(timer);

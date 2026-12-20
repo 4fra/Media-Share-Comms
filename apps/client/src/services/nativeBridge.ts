@@ -78,11 +78,20 @@ export type OverlayCommandEvent =
   | { type: "live_chunk"; streamId: string; seq: number; data: string }
   | { type: "live_stop"; streamId: string };
 
+export interface ChatOverlayHitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type LiveVoiceOverlayEvent =
   | {
       action: "start";
       streamId: string;
       senderUsername: string;
+      senderAvatarClosedUrl?: string | null;
+      senderAvatarOpenUrl?: string | null;
       startedAtMs: number;
       micLevel?: number;
     }
@@ -127,6 +136,7 @@ export interface NativeBridge {
   // Dedicated transparent click-through Walkie-Talkie chat overlay
   pushChatOverlayMessage(message: ChatMessage): Promise<void>;
   hideChatOverlay(): Promise<void>;
+  setChatOverlayHitRects(rects: ChatOverlayHitRect[]): Promise<void>;
   getChatOverlayMessages(): Promise<ChatMessage[]>;
   onChatOverlayMessage(
     handler: (message: ChatMessage) => void,
@@ -505,6 +515,17 @@ export const nativeBridge: NativeBridge = {
       const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
       channel.postMessage({ type: "clear" });
       channel.close();
+    }
+  },
+
+  async setChatOverlayHitRects(rects) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke<void>("set_chat_overlay_hit_rects", { rects });
+    } catch {
+      // Ignore hit-rect sync errors if the overlay window is closing.
     }
   },
 

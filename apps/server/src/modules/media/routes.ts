@@ -459,6 +459,8 @@ export function registerMediaRoutes(
           sender: {
             id: authCtx.user.id,
             username: authCtx.user.username,
+            avatarClosedUrl: authCtx.user.avatarClosedUrl ?? null,
+            avatarOpenUrl: authCtx.user.avatarOpenUrl ?? null,
           },
           audio: processed.audio,
           text: processed.text,

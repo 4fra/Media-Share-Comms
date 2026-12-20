@@ -14,14 +14,89 @@ import {
   loadAuthToken,
   loadServerUrl,
 } from "../services/storage";
+import {
+  extractSpeechEnvelopeFromUrl,
+  sampleSpeechEnvelopeAtTime,
+  type SpeechEnvelopeData,
+} from "../utils/audioWaveform";
 import { resolveAuthenticatedMediaUrl } from "../utils/mediaLimits";
+import {
+  AvatarSpeechAnimator,
+  sampleWaveformEnergy,
+  type SpeechAvatarFrame,
+} from "../utils/avatarLipSync";
+import { TalkingAvatar } from "./AvatarImage";
 import "../styles/hud-overlays.css";
 
-const OVERLAY_MESSAGE_TTL_MS = 7000;
+const IDLE_SPEECH_FRAME: SpeechAvatarFrame = {
+  isOpen: false,
+  energy: 0,
+  translateY: 0,
+  scale: 1,
+  rotateDeg: 0,
+};
+
+const OVERLAY_MESSAGE_MIN_TTL_MS = 7000;
+const OVERLAY_MESSAGE_MAX_TTL_MS = 35000;
+const OVERLAY_MESSAGE_BASE_MS = 5000;
+const OVERLAY_MESSAGE_MS_PER_CHAR = 65;
+const OVERLAY_MESSAGE_MS_PER_LINEBREAK = 450;
+const OVERLAY_MESSAGE_MAX_COUNTED_LINEBREAKS = 8;
 const VOICE_OVERLAY_MIN_TTL_MS = 4500;
 const VOICE_OVERLAY_EXIT_BUFFER_MS = 2000;
 const VOX_BAR_COUNT = 24;
+const TEXT_AVATAR_BASE_PX = 58;
+const TEXT_CONTENT_WIDTH_PX = 365;
+const VOX_AVATAR_BASE_PX = 96;
+const VOX_CONTENT_WIDTH_PX = 327;
+const OVERLAY_AVATAR_MAX_PX = 420;
+const CHAT_DISMISS_EXIT_MS = 330;
 export const MAX_CHAT_OVERLAY_ITEMS = 24;
+
+function useProportionalAvatarSize(
+  contentRef: React.RefObject<HTMLDivElement | null>,
+  baseSize: number,
+  contentWidthPx: number,
+  maxSize: number = OVERLAY_AVATAR_MAX_PX,
+): number {
+  const [size, setSize] = useState(baseSize);
+
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) {
+      return;
+    }
+    const update = () => {
+      const measured = Math.round(el.offsetHeight || el.getBoundingClientRect().height);
+      const viewportW =
+        typeof document !== "undefined" && document.documentElement.clientWidth > 0
+          ? document.documentElement.clientWidth
+          : typeof window !== "undefined"
+            ? window.innerWidth
+            : 0;
+      const viewportCap =
+        viewportW > 0
+          ? Math.max(baseSize, Math.floor(viewportW - contentWidthPx - 20))
+          : maxSize;
+      const effectiveMax = Math.min(maxSize, viewportCap);
+      const next = Math.max(baseSize, Math.min(effectiveMax, measured));
+      setSize((prev) => (prev === next ? prev : next));
+    };
+    update();
+    window.addEventListener("resize", update);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", update);
+    }
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [contentRef, baseSize, contentWidthPx, maxSize]);
+
+  return size;
+}
 
 function isVoiceFileSource(audio: NonNullable<ChatMessage["audio"]>): boolean {
   if (audio.source === "file") {
@@ -37,6 +112,8 @@ function isVoiceFileSource(audio: NonNullable<ChatMessage["audio"]>): boolean {
 /**
  * Computes how long a Walkie-Talkie overlay packet remains visible.
  * Voice messages stay visible for their full audio duration plus exit buffer.
+ * Text messages scale with character count and line breaks (~15.4 chars/sec HUD
+ * reading pace plus glance/animation overhead), clamped between 7s and 35s.
  */
 export function computeChatOverlayTtlMs(message: ChatMessage): number {
   if (message.audio) {
@@ -45,7 +122,20 @@ export function computeChatOverlayTtlMs(message: ChatMessage): number {
       message.audio.durationMs + VOICE_OVERLAY_EXIT_BUFFER_MS,
     );
   }
-  return OVERLAY_MESSAGE_TTL_MS;
+  const trimmed = message.text.trim();
+  const charCount = Array.from(trimmed).length;
+  const lineBreaks = Math.min(
+    OVERLAY_MESSAGE_MAX_COUNTED_LINEBREAKS,
+    (trimmed.match(/\n/g) ?? []).length,
+  );
+  const readingMs =
+    OVERLAY_MESSAGE_BASE_MS +
+    charCount * OVERLAY_MESSAGE_MS_PER_CHAR +
+    lineBreaks * OVERLAY_MESSAGE_MS_PER_LINEBREAK;
+  return Math.max(
+    OVERLAY_MESSAGE_MIN_TTL_MS,
+    Math.min(OVERLAY_MESSAGE_MAX_TTL_MS, Math.round(readingMs)),
+  );
 }
 
 function formatVoiceSec(msOrSec: number, isMs = false): string {
@@ -125,7 +215,13 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function TypewriterPacketText({ text }: { text: string }) {
+function TypewriterPacketText({
+  text,
+  onMouthStateChange,
+}: {
+  text: string;
+  onMouthStateChange?: (isOpen: boolean) => void;
+}) {
   const chars = Array.from(text);
   const reduced = prefersReducedMotion();
   const [visibleCount, setVisibleCount] = useState<number>(() =>
@@ -134,20 +230,26 @@ function TypewriterPacketText({ text }: { text: string }) {
   const [showCursor, setShowCursor] = useState<boolean>(
     () => !reduced && chars.length > 0,
   );
+  const onMouthRef = useRef(onMouthStateChange);
+  onMouthRef.current = onMouthStateChange;
 
   useEffect(() => {
     const glyphs = Array.from(text);
     if (prefersReducedMotion() || glyphs.length === 0) {
       setVisibleCount(glyphs.length);
       setShowCursor(false);
+      onMouthRef.current?.(false);
       return;
     }
 
     setVisibleCount(0);
     setShowCursor(true);
+    onMouthRef.current?.(false);
 
     let intervalId: number | null = null;
     let cursorTimerId: number | null = null;
+    let mouthOpen = false;
+    let lastFlipAt = 0;
 
     const totalMs = Math.min(
       TYPEWRITER_MAX_TOTAL_MS,
@@ -157,15 +259,22 @@ function TypewriterPacketText({ text }: { text: string }) {
     const startTimerId = window.setTimeout(() => {
       const startedAt = performance.now();
       setVisibleCount(1);
+      const firstChar = glyphs[0] ?? "";
+      mouthOpen = /\S/.test(firstChar) && !/[.,!?;:\-–—]/.test(firstChar);
+      lastFlipAt = startedAt;
+      onMouthRef.current?.(mouthOpen);
+
       if (glyphs.length <= 1) {
         cursorTimerId = window.setTimeout(() => {
           setShowCursor(false);
-        }, TYPEWRITER_CURSOR_LINGER_MS);
+          onMouthRef.current?.(false);
+        }, Math.min(180, TYPEWRITER_CURSOR_LINGER_MS));
         return;
       }
 
       intervalId = window.setInterval(() => {
-        const elapsed = performance.now() - startedAt;
+        const now = performance.now();
+        const elapsed = now - startedAt;
         const nextCount = Math.min(
           glyphs.length,
           Math.max(1, Math.floor((elapsed / totalMs) * glyphs.length)),
@@ -177,9 +286,24 @@ function TypewriterPacketText({ text }: { text: string }) {
             window.clearInterval(intervalId);
             intervalId = null;
           }
+          mouthOpen = false;
+          onMouthRef.current?.(false);
           cursorTimerId = window.setTimeout(() => {
             setShowCursor(false);
           }, TYPEWRITER_CURSOR_LINGER_MS);
+        } else {
+          const ch = glyphs[nextCount - 1] ?? "";
+          if (/[\s.,!?;:\-–—]/.test(ch)) {
+            if (mouthOpen) {
+              mouthOpen = false;
+              lastFlipAt = now;
+              onMouthRef.current?.(false);
+            }
+          } else if (now - lastFlipAt >= 75) {
+            mouthOpen = !mouthOpen;
+            lastFlipAt = now;
+            onMouthRef.current?.(mouthOpen);
+          }
         }
       }, TYPEWRITER_CHAR_MS);
     }, TYPEWRITER_START_DELAY_MS);
@@ -192,6 +316,7 @@ function TypewriterPacketText({ text }: { text: string }) {
       if (cursorTimerId !== null) {
         window.clearTimeout(cursorTimerId);
       }
+      onMouthRef.current?.(false);
     };
   }, [text]);
 
@@ -216,12 +341,14 @@ interface TacticalVoicePacketBodyProps {
   message: ChatMessage;
   shouldPlay: boolean;
   onPlaybackEnded: (messageId: string) => void;
+  onSpeechFrame?: (frame: SpeechAvatarFrame) => void;
 }
 
 function TacticalVoicePacketBody({
   message,
   shouldPlay,
   onPlaybackEnded,
+  onSpeechFrame,
 }: TacticalVoicePacketBodyProps) {
   const audio = message.audio!;
   const isFileSource = isVoiceFileSource(audio);
@@ -236,8 +363,29 @@ function TacticalVoicePacketBody({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const endedReportedRef = useRef(false);
+  const animatorRef = useRef(new AvatarSpeechAnimator());
+  const speechEnvelopeRef = useRef<SpeechEnvelopeData | null>(null);
+  const onSpeechFrameRef = useRef(onSpeechFrame);
+  onSpeechFrameRef.current = onSpeechFrame;
 
   const resolvedUrl = resolveVoiceMediaUrl(audio.mediaUrl);
+
+  // Decode real PCM audio into a 30ms speech envelope for accurate 1:1 lip-sync
+  useEffect(() => {
+    if (isFileSource || !onSpeechFrameRef.current) {
+      return;
+    }
+    let cancelled = false;
+    speechEnvelopeRef.current = null;
+    void extractSpeechEnvelopeFromUrl(resolvedUrl, 30).then((env) => {
+      if (!cancelled && env) {
+        speechEnvelopeRef.current = env;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedUrl, isFileSource]);
 
   const reportEnded = useCallback(() => {
     if (endedReportedRef.current) {
@@ -302,13 +450,43 @@ function TacticalVoicePacketBody({
     };
   }, [shouldPlay]);
 
-  // Subtle living shimmer on the actual recorded waveform bars while playing
+  // Subtle living shimmer on the actual recorded waveform bars + lip-sync animation while playing
   useEffect(() => {
-    if (playState !== "playing" || prefersReducedMotion()) {
+    if (playState !== "playing") {
+      onSpeechFrameRef.current?.(animatorRef.current.reset(performance.now()));
       return;
     }
+    const reduced = prefersReducedMotion();
+    const speechWaveform =
+      audio.waveform && audio.waveform.length > 0
+        ? audio.waveform
+        : waveformBars.current;
+    animatorRef.current.reset(performance.now());
+
     const tick = (now: number) => {
-      setPulsePhase(now / 260);
+      if (!reduced) {
+        setPulsePhase(now / 260);
+      }
+      const el = audioRef.current;
+      const totalDur =
+        el && Number.isFinite(el.duration) && el.duration > 0
+          ? el.duration
+          : durationSec;
+      const liveTime = el ? el.currentTime : currentSec;
+      const liveProgress =
+        totalDur > 0 ? Math.max(0, Math.min(1, liveTime / totalDur)) : 0;
+      const isAudiblyPlaying = el ? !el.paused && !el.ended : true;
+      const pcmEnvelope = speechEnvelopeRef.current;
+      const level = pcmEnvelope
+        ? sampleSpeechEnvelopeAtTime(pcmEnvelope, liveTime)
+        : sampleWaveformEnergy(speechWaveform, liveProgress);
+      const frame = animatorRef.current.step(
+        level,
+        now,
+        isAudiblyPlaying,
+        pcmEnvelope !== null,
+      );
+      onSpeechFrameRef.current?.(frame);
       rafRef.current = window.requestAnimationFrame(tick);
     };
     rafRef.current = window.requestAnimationFrame(tick);
@@ -317,8 +495,9 @@ function TacticalVoicePacketBody({
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
+      onSpeechFrameRef.current?.(animatorRef.current.reset(performance.now()));
     };
-  }, [playState]);
+  }, [playState, audio.waveform, durationSec]);
 
   useEffect(() => {
     return () => {
@@ -428,15 +607,148 @@ function TacticalVoicePacketBody({
   );
 }
 
+function TacticalTextPacketCard({
+  message,
+  timeStr,
+}: {
+  message: ChatMessage;
+  timeStr: string;
+}) {
+  const [mouthOpen, setMouthOpen] = useState(false);
+  const contentColRef = useRef<HTMLDivElement | null>(null);
+  const avatarSize = useProportionalAvatarSize(
+    contentColRef,
+    TEXT_AVATAR_BASE_PX,
+    TEXT_CONTENT_WIDTH_PX,
+  );
+
+  const frame: SpeechAvatarFrame = {
+    isOpen: mouthOpen,
+    energy: mouthOpen ? 0.5 : 0,
+    translateY: 0,
+    scale: 1,
+    rotateDeg: 0,
+  };
+
+  return (
+    <div className="hud-packet-inner hud-packet-inner--vox">
+      <TalkingAvatar
+        closedUrl={message.sender.avatarClosedUrl}
+        openUrl={message.sender.avatarOpenUrl}
+        alt={message.sender.username}
+        frame={frame}
+        tone="amber"
+        className="hud-text-avatar-slot"
+        style={{ width: avatarSize, minHeight: avatarSize }}
+      />
+      <div
+        ref={contentColRef}
+        className="hud-vox-content-col hud-text-content-col"
+      >
+        <div className="hud-packet-header-wrap">
+          <header className="hud-packet-header">
+            <span className="hud-rx-tag">RX</span>
+            {timeStr && <span className="hud-packet-time">// {timeStr}</span>}
+            <span className="hud-packet-sender">{message.sender.username}</span>
+          </header>
+        </div>
+        <div className="hud-packet-body-wrap">
+          <TypewriterPacketText
+            key={message.id}
+            text={message.text}
+            onMouthStateChange={setMouthOpen}
+          />
+        </div>
+        <div className="hud-packet-ttl-slot" aria-hidden="true">
+          <div className="hud-packet-ttl-track">
+            <div className="hud-packet-ttl-bar" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TacticalVoxPacketCard({
+  message,
+  timeStr,
+  shouldPlay,
+  onPlaybackEnded,
+}: {
+  message: ChatMessage;
+  timeStr: string;
+  shouldPlay: boolean;
+  onPlaybackEnded: (id: string) => void;
+}) {
+  const [speechFrame, setSpeechFrame] = useState<SpeechAvatarFrame>(IDLE_SPEECH_FRAME);
+  const contentColRef = useRef<HTMLDivElement | null>(null);
+  const avatarSize = useProportionalAvatarSize(
+    contentColRef,
+    VOX_AVATAR_BASE_PX,
+    VOX_CONTENT_WIDTH_PX,
+  );
+  const reduced = prefersReducedMotion();
+
+  return (
+    <div className="hud-packet-inner hud-packet-inner--vox">
+      <TalkingAvatar
+        closedUrl={message.sender.avatarClosedUrl}
+        openUrl={message.sender.avatarOpenUrl}
+        alt={message.sender.username}
+        frame={speechFrame}
+        tone="amber"
+        reducedMotion={reduced}
+        className="hud-vox-avatar-slot"
+        style={{ width: avatarSize, minHeight: avatarSize }}
+      />
+      <div ref={contentColRef} className="hud-vox-content-col">
+        <div className="hud-packet-header-wrap">
+          <header className="hud-packet-header">
+            <span className="hud-rx-tag hud-rx-tag--vox">RX·VOX</span>
+            {timeStr && <span className="hud-packet-time">// {timeStr}</span>}
+            <span className="hud-packet-sender">{message.sender.username}</span>
+            {message.audio && (
+              <span className="hud-vox-duration">
+                {formatVoiceSec(message.audio.durationMs, true)}
+              </span>
+            )}
+          </header>
+        </div>
+        <div className="hud-packet-body-wrap">
+          <TacticalVoicePacketBody
+            key={message.id}
+            message={message}
+            shouldPlay={shouldPlay}
+            onPlaybackEnded={onPlaybackEnded}
+            onSpeechFrame={setSpeechFrame}
+          />
+        </div>
+        <div className="hud-packet-ttl-slot" aria-hidden="true">
+          <div className="hud-packet-ttl-track">
+            <div className="hud-packet-ttl-bar" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export interface ActiveLiveVoiceCard {
   streamId: string;
   senderUsername: string;
+  senderAvatarClosedUrl?: string | null;
+  senderAvatarOpenUrl?: string | null;
   startedAtMs: number;
   micLevel: number;
 }
 
 function LiveVoicePacketCard({ item }: { item: ActiveLiveVoiceCard }) {
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [speechFrame, setSpeechFrame] = useState<SpeechAvatarFrame>(IDLE_SPEECH_FRAME);
+  const micLevelRef = useRef(item.micLevel);
+  micLevelRef.current = item.micLevel;
+  const animatorRef = useRef(new AvatarSpeechAnimator());
+  const reduced = prefersReducedMotion();
 
   useEffect(() => {
     const update = () => {
@@ -446,6 +758,23 @@ function LiveVoicePacketCard({ item }: { item: ActiveLiveVoiceCard }) {
     const id = window.setInterval(update, 160);
     return () => window.clearInterval(id);
   }, [item.startedAtMs]);
+
+  useEffect(() => {
+    let rafId: number | null = null;
+    animatorRef.current.reset(performance.now());
+    const tick = (now: number) => {
+      const frame = animatorRef.current.step(micLevelRef.current, now, true, true);
+      setSpeechFrame(frame);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      setSpeechFrame(IDLE_SPEECH_FRAME);
+    };
+  }, [item.streamId]);
 
   const level = Math.max(0.08, Math.min(1, item.micLevel));
   const timeStr = formatBurstTime(new Date(item.startedAtMs).toISOString());
@@ -465,105 +794,116 @@ function LiveVoicePacketCard({ item }: { item: ActiveLiveVoiceCard }) {
             boxShadow: "0 0 18px rgba(229, 82, 72, 0.24)",
           }}
         >
-          <div className="hud-packet-inner">
-            <div className="hud-packet-header-wrap">
-              <header className="hud-packet-header">
-                <span
-                  className="hud-rx-tag hud-rx-tag--vox"
-                  style={{
-                    color: "#ff9b93",
-                    borderColor: "rgba(229, 82, 72, 0.65)",
-                    backgroundColor: "rgba(229, 82, 72, 0.2)",
-                  }}
-                >
-                  RX·VOX
-                </span>
-                {timeStr && (
-                  <span className="hud-packet-time">// {timeStr}</span>
-                )}
-                <span className="hud-packet-sender">{item.senderUsername}</span>
-                <span className="hud-vox-duration" style={{ color: "#ff9b93" }}>
-                  {formatVoiceSec(elapsedSec)}
-                </span>
-              </header>
-            </div>
-            <div className="hud-packet-body-wrap">
-              <div className="hud-vox-body">
-                <div className="hud-vox-telemetry">
-                  <span className="hud-vox-status" style={{ color: "#ff9b93" }}>
-                    <span
-                      className="hud-vox-dot is-live"
-                      aria-hidden="true"
-                      style={{
-                        backgroundColor: "#e55248",
-                        boxShadow: "0 0 8px rgba(229, 82, 72, 0.9)",
-                      }}
-                    />
-                    VOX LIVE
+          <div className="hud-packet-inner hud-packet-inner--vox">
+            <TalkingAvatar
+              closedUrl={item.senderAvatarClosedUrl}
+              openUrl={item.senderAvatarOpenUrl}
+              alt={item.senderUsername}
+              frame={speechFrame}
+              tone="live"
+              reducedMotion={reduced}
+              className="hud-vox-avatar-slot"
+            />
+            <div className="hud-vox-content-col">
+              <div className="hud-packet-header-wrap">
+                <header className="hud-packet-header">
+                  <span
+                    className="hud-rx-tag hud-rx-tag--vox"
+                    style={{
+                      color: "#ff9b93",
+                      borderColor: "rgba(229, 82, 72, 0.65)",
+                      backgroundColor: "rgba(229, 82, 72, 0.2)",
+                    }}
+                  >
+                    RX·VOX
                   </span>
-                  <span className="hud-vox-time" style={{ color: "#ff9b93" }}>
+                  {timeStr && (
+                    <span className="hud-packet-time">// {timeStr}</span>
+                  )}
+                  <span className="hud-packet-sender">{item.senderUsername}</span>
+                  <span className="hud-vox-duration" style={{ color: "#ff9b93" }}>
                     {formatVoiceSec(elapsedSec)}
                   </span>
-                </div>
-
-                <div
-                  className="hud-vox-visualizer is-live"
-                  aria-hidden="true"
-                  style={{ borderColor: "rgba(229, 82, 72, 0.35)" }}
-                >
-                  <div
-                    className="hud-vox-scanline"
-                    style={{ background: "rgba(229, 82, 72, 0.2)" }}
-                  />
-                  {Array.from({ length: VOX_BAR_COUNT }, (_, idx) => {
-                    const weight =
-                      0.3 +
-                      0.7 * Math.abs(Math.sin((idx + 1) * 0.68 + elapsedSec * 6));
-                    const heightPct = Math.max(
-                      14,
-                      Math.min(100, Math.round(level * weight * 115)),
-                    );
-                    return (
+                </header>
+              </div>
+              <div className="hud-packet-body-wrap">
+                <div className="hud-vox-body">
+                  <div className="hud-vox-telemetry">
+                    <span className="hud-vox-status" style={{ color: "#ff9b93" }}>
                       <span
-                        key={idx}
-                        className="hud-vox-bar is-passed"
+                        className="hud-vox-dot is-live"
+                        aria-hidden="true"
                         style={{
-                          height: `${heightPct}%`,
-                          backgroundColor: heightPct > 72 ? "#ff7b72" : "#e55248",
-                          boxShadow:
-                            heightPct > 72
-                              ? "0 0 6px rgba(255, 123, 114, 0.75)"
-                              : undefined,
+                          backgroundColor: "#e55248",
+                          boxShadow: "0 0 8px rgba(229, 82, 72, 0.9)",
                         }}
                       />
-                    );
-                  })}
-                </div>
+                      VOX LIVE
+                    </span>
+                    <span className="hud-vox-time" style={{ color: "#ff9b93" }}>
+                      {formatVoiceSec(elapsedSec)}
+                    </span>
+                  </div>
 
-                <div
-                  className="hud-vox-progress-track"
-                  aria-hidden="true"
-                  style={{ backgroundColor: "rgba(229, 82, 72, 0.2)" }}
-                >
                   <div
-                    className="hud-vox-progress-fill"
-                    style={{
-                      width: "100%",
-                      backgroundColor: "#e55248",
-                    }}
-                  />
+                    className="hud-vox-visualizer is-live"
+                    aria-hidden="true"
+                    style={{ borderColor: "rgba(229, 82, 72, 0.35)" }}
+                  >
+                    <div
+                      className="hud-vox-scanline"
+                      style={{ background: "rgba(229, 82, 72, 0.2)" }}
+                    />
+                    {Array.from({ length: VOX_BAR_COUNT }, (_, idx) => {
+                      const weight =
+                        0.3 +
+                        0.7 * Math.abs(Math.sin((idx + 1) * 0.68 + elapsedSec * 6));
+                      const heightPct = Math.max(
+                        14,
+                        Math.min(100, Math.round(level * weight * 115)),
+                      );
+                      return (
+                        <span
+                          key={idx}
+                          className="hud-vox-bar is-passed"
+                          style={{
+                            height: `${heightPct}%`,
+                            backgroundColor: heightPct > 72 ? "#ff7b72" : "#e55248",
+                            boxShadow:
+                              heightPct > 72
+                                ? "0 0 6px rgba(255, 123, 114, 0.75)"
+                                : undefined,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    className="hud-vox-progress-track"
+                    aria-hidden="true"
+                    style={{ backgroundColor: "rgba(229, 82, 72, 0.2)" }}
+                  >
+                    <div
+                      className="hud-vox-progress-fill"
+                      style={{
+                        width: "100%",
+                        backgroundColor: "#e55248",
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="hud-packet-ttl-slot" aria-hidden="true">
-              <div
-                className="hud-packet-ttl-track"
-                style={{ backgroundColor: "rgba(229, 82, 72, 0.18)" }}
-              >
+              <div className="hud-packet-ttl-slot" aria-hidden="true">
                 <div
-                  className="hud-packet-ttl-bar"
-                  style={{ backgroundColor: "#e55248", width: "100%" }}
-                />
+                  className="hud-packet-ttl-track"
+                  style={{ backgroundColor: "rgba(229, 82, 72, 0.18)" }}
+                >
+                  <div
+                    className="hud-packet-ttl-bar"
+                    style={{ backgroundColor: "#e55248", width: "100%" }}
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -578,6 +918,7 @@ interface WalkieTalkieOverlayStackProps {
   liveVoices?: readonly ActiveLiveVoiceCard[];
   standalone?: boolean;
   onPruneOldest?: (messageId: string) => void;
+  onDismissMessage?: (messageId: string) => void;
 }
 
 /**
@@ -591,15 +932,101 @@ export function WalkieTalkieOverlayStack({
   liveVoices = [],
   standalone = false,
   onPruneOldest,
+  onDismissMessage,
 }: WalkieTalkieOverlayStackProps) {
   const [completedVoiceIds, setCompletedVoiceIds] = useState<string[]>([]);
+  const [dismissingIds, setDismissingIds] = useState<string[]>([]);
+  const dismissTimersRef = useRef<Map<string, number>>(new Map());
   const stackRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timers = dismissTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  // Drop stale dismissingIds once the message is actually removed from `messages`
+  useEffect(() => {
+    if (dismissingIds.length === 0) {
+      return;
+    }
+    const activeSet = new Set(messages.map((m) => m.id));
+    setDismissingIds((prev) => {
+      const filtered = prev.filter((id) => activeSet.has(id));
+      return filtered.length === prev.length ? prev : filtered;
+    });
+  }, [messages, dismissingIds.length]);
+
+  const handleDismissClick = useCallback(
+    (messageId: string) => {
+      if (!onDismissMessage || dismissTimersRef.current.has(messageId)) {
+        return;
+      }
+      setDismissingIds((prev) =>
+        prev.includes(messageId) ? prev : [...prev, messageId],
+      );
+      const timerId = window.setTimeout(() => {
+        dismissTimersRef.current.delete(messageId);
+        onDismissMessage(messageId);
+      }, CHAT_DISMISS_EXIT_MS);
+      dismissTimersRef.current.set(messageId, timerId);
+    },
+    [onDismissMessage],
+  );
 
   const handleVoiceEnded = useCallback((id: string) => {
     setCompletedVoiceIds((prev) =>
       prev.includes(id) ? prev : [...prev.slice(-32), id],
     );
   }, []);
+
+  // Report clickable message card bounding rects to the standalone Tauri window
+  // so empty space stays click-through while clicking any message dismisses it.
+  useEffect(() => {
+    if (!standalone) {
+      return;
+    }
+    const syncHitRects = () => {
+      const root = stackRef.current;
+      if (!root) {
+        void nativeBridge.setChatOverlayHitRects([]);
+        return;
+      }
+      const nodes = root.querySelectorAll<HTMLElement>(
+        '[data-chat-dismiss-card="true"]',
+      );
+      const rects = Array.from(nodes)
+        .map((node) => {
+          const r = node.getBoundingClientRect();
+          return {
+            x: r.left,
+            y: r.top,
+            width: r.width,
+            height: r.height,
+          };
+        })
+        .filter((r) => r.width > 0 && r.height > 0);
+      void nativeBridge.setChatOverlayHitRects(rects);
+    };
+
+    syncHitRects();
+    const rafId = window.requestAnimationFrame(syncHitRects);
+    window.addEventListener("resize", syncHitRects);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && stackRef.current) {
+      ro = new ResizeObserver(syncHitRects);
+      ro.observe(stackRef.current);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", syncHitRects);
+      ro?.disconnect();
+    };
+  }, [standalone, messages, dismissingIds, liveVoices.length]);
 
   useLayoutEffect(() => {
     const el = stackRef.current;
@@ -642,6 +1069,8 @@ export function WalkieTalkieOverlayStack({
           const timeStr = formatBurstTime(msg.createdAt);
           const isVoice = Boolean(msg.audio);
           const isFile = msg.audio ? isVoiceFileSource(msg.audio) : false;
+          const isDismissing = dismissingIds.includes(msg.id);
+          const isDismissible = Boolean(onDismissMessage) && !isDismissing;
           const ttlStyle = {
             "--hud-ttl-ms": `${computeChatOverlayTtlMs(msg)}ms`,
           } as CSSProperties;
@@ -649,51 +1078,67 @@ export function WalkieTalkieOverlayStack({
           return (
             <div
               key={msg.id}
-              className="hud-chat-exit-wrap"
+              data-chat-dismiss-card={isDismissible ? "true" : undefined}
+              className={`hud-chat-exit-wrap${
+                isDismissing
+                  ? " is-dismissing"
+                  : isDismissible
+                    ? " is-dismissible"
+                    : ""
+              }`}
               style={ttlStyle}
+              title={isDismissible ? "Kliknij, aby zamknąć wiadomość" : undefined}
+              onClick={
+                isDismissible ? () => handleDismissClick(msg.id) : undefined
+              }
             >
               <span className="hud-packet-signal-bar" aria-hidden="true" />
               <div className="hud-chat-card-enter">
                 <article className="hud-packet-shell">
-                  <div className="hud-packet-inner">
-                    <div className="hud-packet-header-wrap">
-                      <header className="hud-packet-header">
-                        <span
-                          className={`hud-rx-tag${isVoice ? " hud-rx-tag--vox" : ""}`}
-                        >
-                          {isVoice ? (isFile ? "RX·FILE" : "RX·VOX") : "RX"}
-                        </span>
-                        {timeStr && (
-                          <span className="hud-packet-time">// {timeStr}</span>
-                        )}
-                        <span className="hud-packet-sender">
-                          {msg.sender.username}
-                        </span>
-                        {msg.audio && (
-                          <span className="hud-vox-duration">
-                            {formatVoiceSec(msg.audio.durationMs, true)}
+                  {isVoice && !isFile ? (
+                    <TacticalVoxPacketCard
+                      message={msg}
+                      timeStr={timeStr}
+                      shouldPlay={activeVoiceId === msg.id}
+                      onPlaybackEnded={handleVoiceEnded}
+                    />
+                  ) : !isVoice ? (
+                    <TacticalTextPacketCard message={msg} timeStr={timeStr} />
+                  ) : (
+                    <div className="hud-packet-inner">
+                      <div className="hud-packet-header-wrap">
+                        <header className="hud-packet-header">
+                          <span className="hud-rx-tag hud-rx-tag--vox">
+                            RX·FILE
                           </span>
-                        )}
-                      </header>
-                    </div>
-                    <div className="hud-packet-body-wrap">
-                      {msg.audio ? (
+                          {timeStr && (
+                            <span className="hud-packet-time">// {timeStr}</span>
+                          )}
+                          <span className="hud-packet-sender">
+                            {msg.sender.username}
+                          </span>
+                          {msg.audio && (
+                            <span className="hud-vox-duration">
+                              {formatVoiceSec(msg.audio.durationMs, true)}
+                            </span>
+                          )}
+                        </header>
+                      </div>
+                      <div className="hud-packet-body-wrap">
                         <TacticalVoicePacketBody
                           key={msg.id}
                           message={msg}
                           shouldPlay={activeVoiceId === msg.id}
                           onPlaybackEnded={handleVoiceEnded}
                         />
-                      ) : (
-                        <TypewriterPacketText key={msg.id} text={msg.text} />
-                      )}
-                    </div>
-                    <div className="hud-packet-ttl-slot" aria-hidden="true">
-                      <div className="hud-packet-ttl-track">
-                        <div className="hud-packet-ttl-bar" />
+                      </div>
+                      <div className="hud-packet-ttl-slot" aria-hidden="true">
+                        <div className="hud-packet-ttl-track">
+                          <div className="hud-packet-ttl-bar" />
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </article>
               </div>
             </div>
@@ -783,6 +1228,8 @@ export function ChatOverlayWindow() {
           {
             streamId: event.streamId,
             senderUsername: event.senderUsername,
+            senderAvatarClosedUrl: event.senderAvatarClosedUrl ?? null,
+            senderAvatarOpenUrl: event.senderAvatarOpenUrl ?? null,
             startedAtMs: event.startedAtMs,
             micLevel: event.micLevel ?? 0,
           },
@@ -856,13 +1303,24 @@ export function ChatOverlayWindow() {
     };
   }, []);
 
-  const handlePruneOldest = useCallback((messageId: string) => {
+  const handleRemoveMessage = useCallback((messageId: string) => {
     const timer = timersRef.current.get(messageId);
     if (timer !== undefined) {
       window.clearTimeout(timer);
       timersRef.current.delete(messageId);
     }
-    setMessages((prev) => prev.filter((item) => item.id !== messageId));
+    setMessages((prev) => {
+      const remaining = prev.filter((item) => item.id !== messageId);
+      if (
+        remaining.length === 0 &&
+        liveCountRef.current === 0 &&
+        hadContentRef.current
+      ) {
+        hadContentRef.current = false;
+        void nativeBridge.hideChatOverlay();
+      }
+      return remaining;
+    });
   }, []);
 
   if (messages.length === 0 && liveVoices.length === 0) {
@@ -874,7 +1332,8 @@ export function ChatOverlayWindow() {
       messages={messages}
       liveVoices={liveVoices}
       standalone
-      onPruneOldest={handlePruneOldest}
+      onPruneOldest={handleRemoveMessage}
+      onDismissMessage={handleRemoveMessage}
     />
   );
 }

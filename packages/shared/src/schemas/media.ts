@@ -28,6 +28,8 @@ export const mediaProviderSchema = z.enum(ALLOWED_MEDIA_PROVIDERS);
 export const mediaSenderSchema = z.object({
   id: uuidSchema,
   username: usernameSchema,
+  avatarClosedUrl: z.string().min(1).nullable().optional(),
+  avatarOpenUrl: z.string().min(1).nullable().optional(),
 });
 export type MediaSender = z.infer<typeof mediaSenderSchema>;
 

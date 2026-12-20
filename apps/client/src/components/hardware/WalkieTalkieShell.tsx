@@ -1,11 +1,21 @@
 import { useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { retroSounds } from "../../services/retroSounds";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { CLIENT_VERSION } from "../../utils/mediaLimits";
 import { LedPip } from "./LedPip";
 import { TactileKey } from "./TactileKey";
+
+type ResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
 
 export interface WalkieTalkieShellProps {
   wsStatus: WsConnectionStatus;
@@ -21,6 +31,7 @@ export interface WalkieTalkieShellProps {
   presence: ActivePresenceStatus;
   onSendNudge: () => void;
   onOpenSettings: () => void;
+  onOpenAccount: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
   onSfxVolumeChange: (sfxVolume: number) => void;
@@ -56,6 +67,24 @@ async function handleWindowClose(): Promise<void> {
   } catch {
     // Gracefully no-op outside Tauri or if window action is unavailable.
   }
+}
+
+function handleStartResize(
+  e: ReactPointerEvent<HTMLDivElement>,
+  direction: ResizeDirection,
+): void {
+  if (e.button !== 0 || !isTauriEnvironment()) {
+    return;
+  }
+  e.preventDefault();
+  void (async () => {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().startResizeDragging(direction);
+    } catch {
+      // Gracefully no-op outside Tauri or if resize-dragging is unavailable.
+    }
+  })();
 }
 
 interface RotaryKnobProps {
@@ -248,6 +277,7 @@ export function WalkieTalkieShell({
   presence,
   onSendNudge,
   onOpenSettings,
+  onOpenAccount,
   onVolumeChange,
   onToggleMute,
   onSfxVolumeChange,
@@ -379,135 +409,189 @@ export function WalkieTalkieShell({
         </div>
 
         <div className="hw-wt-chassis">
-          {/* Micro-Silkscreen Shoulder Markings Directly Beneath VOL / SFX Knobs */}
+          {/* Continuous top drag region covering top padding, VOL/SFX shoulder row, gap, and Media Share bar */}
           <div
             data-tauri-drag-region
             style={{
-              height: 11,
+              margin: "-6px -12px 0",
+              padding: "6px 12px 0",
               display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-end",
-              paddingRight: 10,
-              gap: 14,
-              flexShrink: 0,
-              cursor: "grab",
-            }}
-          >
-            <span
-              data-tauri-drag-region
-              className="hw-silkscreen"
-              style={{
-                width: 44,
-                textAlign: "center",
-                fontSize: 8,
-                letterSpacing: "0.14em",
-                color: muted ? "#d43f35" : "#8b939c",
-              }}
-            >
-              VOL
-            </span>
-            <span
-              data-tauri-drag-region
-              className="hw-silkscreen"
-              style={{
-                width: 44,
-                textAlign: "center",
-                fontSize: 8,
-                letterSpacing: "0.14em",
-                color: sfxVolume <= 0.005 ? "#d43f35" : "#8b939c",
-              }}
-            >
-              SFX
-            </span>
-          </div>
-
-          {/* Slim Top Title Bar (28px, Window Drag Region) */}
-          <header
-            data-tauri-drag-region
-            style={{
-              height: 28,
-              padding: "0 2px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
+              flexDirection: "column",
               gap: 8,
               flexShrink: 0,
               cursor: "grab",
             }}
           >
-            <span
-              data-tauri-drag-region
-              className="hw-silkscreen"
-              style={{
-                color: "#c8d0d8",
-                fontSize: 10,
-                letterSpacing: "0.14em",
-                whiteSpace: "nowrap",
-              }}
-            >
-              Media Share
-            </span>
-
+            {/* Micro-Silkscreen Shoulder Markings Directly Beneath VOL / SFX Knobs */}
             <div
+              data-tauri-drag-region
               style={{
+                height: 11,
                 display: "flex",
                 alignItems: "center",
-                gap: 4,
+                justifyContent: "flex-end",
+                paddingRight: 10,
+                gap: 14,
                 flexShrink: 0,
+                cursor: "grab",
               }}
             >
-              <TactileKey
-                type="button"
-                variant="default"
-                onClick={onOpenSettings}
+              <span
+                data-tauri-drag-region
+                className="hw-silkscreen"
                 style={{
-                  minHeight: 24,
-                  minWidth: 26,
-                  padding: "0 6px",
-                  fontSize: 12,
-                  lineHeight: 1,
+                  width: 44,
+                  textAlign: "center",
+                  fontSize: 8,
+                  letterSpacing: "0.14em",
+                  color: muted ? "#d43f35" : "#8b939c",
                 }}
-                aria-label="Ustawienia"
-                title={isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
               >
-                ⚙
-              </TactileKey>
-
-              <TactileKey
-                type="button"
-                variant="default"
-                onClick={() => void handleWindowMinimize()}
+                VOL
+              </span>
+              <span
+                data-tauri-drag-region
+                className="hw-silkscreen"
                 style={{
-                  minHeight: 24,
-                  minWidth: 24,
-                  padding: "0 6px",
-                  fontSize: 11,
-                  lineHeight: 1,
+                  width: 44,
+                  textAlign: "center",
+                  fontSize: 8,
+                  letterSpacing: "0.14em",
+                  color: sfxVolume <= 0.005 ? "#d43f35" : "#8b939c",
                 }}
-                aria-label="Minimalizuj okno"
-                title="Minimalizuj"
               >
-                _
-              </TactileKey>
-
-              <TactileKey
-                type="button"
-                variant="danger"
-                onClick={() => void handleWindowClose()}
-                style={{
-                  minHeight: 24,
-                  minWidth: 24,
-                  padding: "0 6px",
-                  fontSize: 12,
-                  lineHeight: 1,
-                }}
-                aria-label="Zamknij okno"
-                title="Zamknij"
-              >
-                ×
-              </TactileKey>
+                SFX
+              </span>
             </div>
-          </header>
+
+            {/* Slim Top Title Bar (28px, Window Drag Region) */}
+            <header
+              data-tauri-drag-region
+              style={{
+                height: 28,
+                padding: "0 2px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexShrink: 0,
+                cursor: "grab",
+              }}
+            >
+              <span
+                data-tauri-drag-region
+                className="hw-silkscreen"
+                style={{
+                  color: "#c8d0d8",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Media Share
+              </span>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  flexShrink: 0,
+                }}
+              >
+                <TactileKey
+                  type="button"
+                  variant="default"
+                  onClick={onOpenSettings}
+                  style={{
+                    minHeight: 24,
+                    minWidth: 26,
+                    padding: "0 6px",
+                    fontSize: 12,
+                    lineHeight: 1,
+                  }}
+                  aria-label="Ustawienia"
+                  title={isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
+                >
+                  ⚙
+                </TactileKey>
+
+                <TactileKey
+                  type="button"
+                  variant="default"
+                  onClick={onOpenAccount}
+                  style={{
+                    minHeight: 24,
+                    minWidth: 26,
+                    padding: "0 6px",
+                    fontSize: 12,
+                    lineHeight: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  aria-label="Konto i awatar"
+                  title="Konto i awatar"
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx="8"
+                      cy="5.2"
+                      r="3"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                    />
+                    <path
+                      d="M2.6 13.8C3.2 11 5.3 9.5 8 9.5C10.7 9.5 12.8 11 13.4 13.8"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </TactileKey>
+
+                <TactileKey
+                  type="button"
+                  variant="default"
+                  onClick={() => void handleWindowMinimize()}
+                  style={{
+                    minHeight: 24,
+                    minWidth: 24,
+                    padding: "0 6px",
+                    fontSize: 11,
+                    lineHeight: 1,
+                  }}
+                  aria-label="Minimalizuj okno"
+                  title="Minimalizuj"
+                >
+                  _
+                </TactileKey>
+
+                <TactileKey
+                  type="button"
+                  variant="danger"
+                  onClick={() => void handleWindowClose()}
+                  style={{
+                    minHeight: 24,
+                    minWidth: 24,
+                    padding: "0 6px",
+                    fontSize: 12,
+                    lineHeight: 1,
+                  }}
+                  aria-label="Zamknij okno"
+                  title="Zamknij"
+                >
+                  ×
+                </TactileKey>
+              </div>
+            </header>
+          </div>
 
           {/* Unified Handheld Transceiver Interior */}
           <div
@@ -560,6 +644,43 @@ export function WalkieTalkieShell({
 
           <div className="hw-wt-bumper hw-wt-bumper--right" aria-hidden="true" />
         </div>
+
+        {/* Invisible native resize grips positioned along the visible chassis/bumper borders */}
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--west-top"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "West")}
+        />
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--west-bottom"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "West")}
+        />
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--east-top"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "East")}
+        />
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--east-bottom"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "East")}
+        />
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--south"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "South")}
+        />
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--sw"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "SouthWest")}
+        />
+        <div
+          className="hw-wt-resize-grip hw-wt-resize-grip--se"
+          aria-hidden="true"
+          onPointerDown={(e) => handleStartResize(e, "SouthEast")}
+        />
       </div>
     </div>
   );

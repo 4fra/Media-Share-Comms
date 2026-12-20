@@ -11,6 +11,15 @@ export const MIN_ROOM_VOICE_LIMIT_SEC = 5;
 export const MAX_VOICE_FILE_SIZE_MB = 15;
 export const MAX_VOICE_FILE_SIZE_BYTES = MAX_VOICE_FILE_SIZE_MB * 1024 * 1024;
 
+export const MAX_AVATAR_FILE_SIZE_MB = 2;
+export const MAX_AVATAR_FILE_SIZE_BYTES = MAX_AVATAR_FILE_SIZE_MB * 1024 * 1024;
+
+export const ALLOWED_AVATAR_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
 export const MIN_IMAGE_DISPLAY_SEC = 3;
 export const MAX_IMAGE_DISPLAY_SEC = 15;
 export const DEFAULT_IMAGE_DISPLAY_SEC = 5;

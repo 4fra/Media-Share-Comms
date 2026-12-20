@@ -27,6 +27,9 @@ export interface RoomMemberWithUserRecord {
   userId: string;
   username: string;
   role: UserRole;
+  avatarClosedPath?: string | null;
+  avatarOpenPath?: string | null;
+  avatarUpdatedAt?: Date | null;
   joinedAt: Date;
 }
 
@@ -327,6 +330,9 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           userId: users.id,
           username: users.username,
           role: users.role,
+          avatarClosedPath: users.avatarClosedPath,
+          avatarOpenPath: users.avatarOpenPath,
+          avatarUpdatedAt: users.avatarUpdatedAt,
           joinedAt: roomMembers.joinedAt,
         })
         .from(roomMembers)

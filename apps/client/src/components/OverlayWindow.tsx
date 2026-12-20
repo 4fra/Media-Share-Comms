@@ -743,6 +743,10 @@ export function OverlayWindow() {
         ? " is-locking"
         : "";
 
+  const isLocalPreview = Boolean(
+    activeClip?.payload.queueEntryId.startsWith("preview:"),
+  );
+
   return (
     <main
       key={playInstanceKey}
@@ -753,19 +757,28 @@ export function OverlayWindow() {
         className={`hud-media-shell${syncLockState === "locking" ? " is-locking" : ""}`}
       >
         <div className="hud-media-inner">
-          {/* Top telemetry dragbar — strictly 32px tall, intentionally NO close (X) button */}
+          {/* Top telemetry dragbar — strictly 32px tall; close button only for local history previews */}
           <header className="hud-media-dragbar" data-tauri-drag-region>
             <div className="hud-media-dragbar-left" data-tauri-drag-region>
               {activeClip ? (
                 <>
-                  {activeClip.payload.roomName && (
+                  {isLocalPreview ? (
                     <span
-                      className="hud-sender-tag"
+                      className="hud-sender-tag hud-preview-tag"
                       data-tauri-drag-region
-                      style={{ opacity: 0.85 }}
                     >
-                      [{activeClip.payload.roomName}]
+                      PODGLĄD
                     </span>
+                  ) : (
+                    activeClip.payload.roomName && (
+                      <span
+                        className="hud-sender-tag"
+                        data-tauri-drag-region
+                        style={{ opacity: 0.85 }}
+                      >
+                        [{activeClip.payload.roomName}]
+                      </span>
+                    )
                   )}
                   <span className="hud-sender-tag" data-tauri-drag-region>
                     {activeClip.payload.sender.username}
@@ -820,6 +833,17 @@ export function OverlayWindow() {
                       : formatCountdownMs(remainingMs)
                   : "--:--"}
               </span>
+              {isLocalPreview && (
+                <button
+                  type="button"
+                  className="hud-preview-close-btn"
+                  onClick={() => stopAndReset(true)}
+                  aria-label="Zamknij podgląd"
+                  title="Zamknij podgląd"
+                >
+                  ×
+                </button>
+              )}
             </div>
           </header>
 

@@ -175,6 +175,14 @@ pub fn hide_chat_overlay(
 }
 
 #[tauri::command]
+pub fn set_chat_overlay_hit_rects(
+    app: AppHandle,
+    rects: Vec<chat_overlay::ChatOverlayHitRect>,
+) {
+    chat_overlay::set_chat_overlay_hit_rects(&app, rects);
+}
+
+#[tauri::command]
 pub fn get_chat_overlay_messages(
     app: AppHandle,
     window: tauri::WebviewWindow,

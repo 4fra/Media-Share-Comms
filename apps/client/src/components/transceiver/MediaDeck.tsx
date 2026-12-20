@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CHAT_MESSAGE_MAX_LENGTH,
   MAX_VIDEO_DURATION_SEC,
@@ -29,6 +30,7 @@ import {
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
+import { AvatarImage } from "../AvatarImage";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
@@ -118,6 +120,7 @@ export interface MediaDeckProps {
   onDismissJob: (jobId: string) => void;
   onRefreshHistory: () => void;
   onReplayHistoryItem: (entry: QueueEntry) => void;
+  onPreviewHistoryItem: (entry: QueueEntry) => void;
   onCancelQueueEntry: (entryId: string) => void;
   onVoteSkip: () => void;
   onModSkip: (entryId?: string) => void;
@@ -332,6 +335,7 @@ export function MediaDeck({
   onDismissJob,
   onRefreshHistory,
   onReplayHistoryItem,
+  onPreviewHistoryItem,
   onCancelQueueEntry,
   onVoteSkip,
   onModSkip,
@@ -623,6 +627,92 @@ export function MediaDeck({
   }, [stagedVoiceClip?.objectUrl ?? null]);
 
   // Auto-refresh history when MED view is active or room changes
+  const medScrollRef = useRef<HTMLDivElement | null>(null);
+  const historyContextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [historyContextMenu, setHistoryContextMenu] = useState<{
+    x: number;
+    y: number;
+    entry: QueueEntry;
+  } | null>(null);
+
+  const chronologicalHistory = useMemo(
+    () => [...history].reverse(),
+    [history],
+  );
+
+  // Close context menu when switching room or tab
+  useEffect(() => {
+    setHistoryContextMenu(null);
+  }, [activeRoom?.id, activeTab]);
+
+  // Promote context menu to top layer (when supported) and focus first item
+  useLayoutEffect(() => {
+    const el = historyContextMenuRef.current;
+    if (!historyContextMenu || !el) {
+      return;
+    }
+    const supportsPopover = typeof el.showPopover === "function";
+    if (supportsPopover) {
+      try {
+        el.showPopover();
+      } catch {
+        // Ignore if already open or unsupported in current environment.
+      }
+    }
+    const firstBtn = el.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    firstBtn?.focus({ preventScroll: true });
+    return () => {
+      if (supportsPopover && typeof el.hidePopover === "function") {
+        try {
+          if (el.matches(":popover-open")) {
+            el.hidePopover();
+          }
+        } catch {
+          // Ignore cleanup errors when element is already disconnected.
+        }
+      }
+    };
+  }, [historyContextMenu]);
+
+  // Dismiss context menu on outside click, Escape, resize, blur, or scroll
+  useEffect(() => {
+    if (!historyContextMenu) {
+      return;
+    }
+    const close = () => setHistoryContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        close();
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [historyContextMenu]);
+
+  useLayoutEffect(() => {
+    if (activeTab !== "media") {
+      return;
+    }
+    const scrollToBottom = () => {
+      if (medScrollRef.current) {
+        medScrollRef.current.scrollTop = medScrollRef.current.scrollHeight;
+      }
+    };
+    scrollToBottom();
+    const rafId = window.requestAnimationFrame(scrollToBottom);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTab, activeRoom?.id, history.length, historyLoading]);
+
   useEffect(() => {
     if (activeTab === "media" && activeRoom) {
       onRefreshHistory();
@@ -1784,17 +1874,15 @@ export function MediaDeck({
                 )}
               </div>
             ) : (
-              /* Unified MED View (Active Playback / Queue + History in one scrollable LCD) */
+              /* Unified MED View (Pinned Legend + Scrollable History defaulted to bottom) */
             <div
-              className="hw-lcd-scroll"
               style={{
                 flex: 1,
                 minHeight: 0,
-                overflowY: "auto",
+                overflow: "hidden",
                 display: "flex",
                 flexDirection: "column",
-                gap: 8,
-                paddingRight: 2,
+                gap: 6,
               }}
             >
               {/* 1. Compact Active Playback / Queue Block (only when playing or queued) */}
@@ -1970,8 +2058,16 @@ export function MediaDeck({
                 </div>
               )}
 
-              {/* 2. Full History List Directly Underneath */}
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {/* 2. Pinned Legend + Scrollable History List Directly Underneath */}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                }}
+              >
                 <div
                   className="hw-lcd-dim"
                   style={{
@@ -1981,104 +2077,243 @@ export function MediaDeck({
                     fontSize: 10,
                     borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
                     paddingBottom: 3,
+                    marginBottom: 3,
+                    paddingRight: 6,
+                    flexShrink: 0,
                   }}
                 >
-                  <span>#</span>
+                  <span title="Nadawca">Od</span>
                   <span>Historia</span>
                   <span>Czas</span>
                   <span style={{ textAlign: "right" }}>Akcja</span>
                 </div>
 
-                {historyError ? (
-                  <div style={{ color: "#e55248", padding: "8px 4px", fontSize: 11 }}>
-                    {historyError}
-                  </div>
-                ) : historyLoading && history.length === 0 ? (
-                  <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
-                    Ładowanie historii...
-                  </div>
-                ) : history.length === 0 ? (
-                  <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
-                    Brak klipów w historii. Wklej link lub dodaj plik poniżej.
-                  </div>
-                ) : (
-                  history.map((entry, idx) => {
-                    const isLiveEntry = entry.media.mediaUrl.startsWith("live://");
-                    return (
-                      <div
-                        key={entry.id}
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "22px 1fr 40px 58px",
-                          gap: 6,
-                          alignItems: "center",
-                          padding: "3px 4px",
-                          borderLeft: isLiveEntry
-                            ? "2px solid #e55248"
-                            : "2px solid rgba(122, 83, 20, 0.28)",
-                          backgroundColor: isLiveEntry
-                            ? "rgba(229, 82, 72, 0.08)"
-                            : undefined,
-                          fontSize: 11,
-                        }}
-                      >
-                        <span className="hw-lcd-dim">
-                          {String(idx + 1).padStart(2, "0")}
-                        </span>
-                        <span
-                          style={{
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            color: isLiveEntry ? "#ff9b93" : undefined,
+                <div
+                  ref={medScrollRef}
+                  className="hw-lcd-scroll"
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    overflowY: "auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                    paddingRight: 2,
+                  }}
+                >
+                  {historyError ? (
+                    <div style={{ color: "#e55248", padding: "8px 4px", fontSize: 11 }}>
+                      {historyError}
+                    </div>
+                  ) : historyLoading && history.length === 0 ? (
+                    <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
+                      Ładowanie historii...
+                    </div>
+                  ) : history.length === 0 ? (
+                    <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
+                      Brak klipów w historii. Wklej link lub dodaj plik poniżej.
+                    </div>
+                  ) : (
+                    chronologicalHistory.map((entry) => {
+                      const isLiveEntry = entry.media.mediaUrl.startsWith("live://");
+                      return (
+                        <div
+                          key={entry.id}
+                          onContextMenu={(e) => {
+                            if (isLiveEntry) {
+                              return;
+                            }
+                            e.preventDefault();
+                            const rawZoom = parseFloat(
+                              document.documentElement.style.zoom || "1",
+                            );
+                            const cssZoom =
+                              Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+                            const menuW = 176;
+                            const menuH = 68;
+                            const viewW = window.innerWidth / cssZoom;
+                            const viewH = window.innerHeight / cssZoom;
+                            const pointerX = e.clientX / cssZoom;
+                            const pointerY = e.clientY / cssZoom;
+                            const nextX =
+                              pointerX + menuW > viewW - 8
+                                ? Math.max(8, pointerX - menuW)
+                                : Math.max(8, pointerX);
+                            const nextY =
+                              pointerY + menuH > viewH - 8
+                                ? Math.max(8, pointerY - menuH)
+                                : Math.max(8, pointerY);
+                            setHistoryContextMenu({
+                              x: Math.round(nextX),
+                              y: Math.round(nextY),
+                              entry,
+                            });
                           }}
-                          title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "22px 1fr 40px 58px",
+                            gap: 6,
+                            alignItems: "center",
+                            padding: "2px 4px",
+                            borderLeft: isLiveEntry
+                              ? "2px solid #e55248"
+                              : "2px solid rgba(122, 83, 20, 0.28)",
+                            backgroundColor: isLiveEntry
+                              ? "rgba(229, 82, 72, 0.08)"
+                              : undefined,
+                            fontSize: 11,
+                            lineHeight: 1.3,
+                          }}
                         >
-                          {entry.media.title ?? entry.media.id}
-                        </span>
-                        <span style={{ whiteSpace: "nowrap" }}>
-                          {formatDuration(entry.media.durationMs)}
-                        </span>
-                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                          {isLiveEntry ? (
-                            <span
-                              style={{
-                                fontFamily: "var(--hw-font-mono)",
-                                fontSize: 9.5,
-                                fontWeight: 700,
-                                color: "#ff8f87",
-                                letterSpacing: "0.06em",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              ● LIVE
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={replayingId === entry.id}
-                              onClick={() => onReplayHistoryItem(entry)}
-                              style={{
-                                background: "none",
-                                border: "none",
-                                color: "#f5a623",
-                                fontFamily: "var(--hw-font-mono)",
-                                fontSize: 10,
-                                cursor: "pointer",
-                                padding: 0,
-                                textDecoration: "underline",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {replayingId === entry.id ? "..." : "Odtwórz"}
-                            </button>
-                          )}
+                          <AvatarImage
+                            src={entry.media.sender.avatarClosedUrl}
+                            phase="closed"
+                            alt={entry.media.sender.username}
+                            title={entry.media.sender.username}
+                            size={16}
+                          />
+                          <span
+                            style={{
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              color: isLiveEntry ? "#ff9b93" : undefined,
+                            }}
+                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie)" : ""}`}
+                          >
+                            {entry.media.title ?? entry.media.id}
+                          </span>
+                          <span style={{ whiteSpace: "nowrap" }}>
+                            {formatDuration(entry.media.durationMs)}
+                          </span>
+                          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                            {isLiveEntry ? (
+                              <span
+                                style={{
+                                  fontFamily: "var(--hw-font-mono)",
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  color: "#ff8f87",
+                                  letterSpacing: "0.06em",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                ● LIVE
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onPreviewHistoryItem(entry)}
+                                title="Otwórz lokalny podgląd w hologramie (PPM na wierszu aby wysłać na kanał)"
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  color: "#f5a623",
+                                  fontFamily: "var(--hw-font-mono)",
+                                  fontSize: 10,
+                                  cursor: "pointer",
+                                  padding: 0,
+                                  textDecoration: "underline",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {replayingId === entry.id ? "..." : "Podgląd"}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })
-                )}
+                      );
+                    })
+                  )}
+                </div>
               </div>
+              {historyContextMenu &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={historyContextMenuRef}
+                    role="menu"
+                    aria-label="Akcje klipu z historii"
+                    {...({ popover: "manual" } as Record<string, string>)}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    style={{
+                      position: "fixed",
+                      inset: "auto",
+                      margin: 0,
+                      left: historyContextMenu.x,
+                      top: historyContextMenu.y,
+                      zIndex: 9500,
+                      minWidth: 168,
+                      padding: 4,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 2,
+                      backgroundColor: "#111613",
+                      border: "1px solid rgba(245, 166, 35, 0.65)",
+                      borderRadius: 3,
+                      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.72)",
+                      fontFamily: "var(--hw-font-mono)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={replayingId === historyContextMenu.entry.id}
+                      onClick={() => {
+                        const target = historyContextMenu.entry;
+                        setHistoryContextMenu(null);
+                        onReplayHistoryItem(target);
+                      }}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "5px 8px",
+                        background: "rgba(245, 166, 35, 0.14)",
+                        border: "1px solid rgba(245, 166, 35, 0.32)",
+                        borderRadius: 2,
+                        color: "#ffd27d",
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span>▶</span>
+                      <span>Wyślij na kanał</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const target = historyContextMenu.entry;
+                        setHistoryContextMenu(null);
+                        onPreviewHistoryItem(target);
+                      }}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "5px 8px",
+                        background: "transparent",
+                        border: "1px solid transparent",
+                        borderRadius: 2,
+                        color: "#c8d0d8",
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 10.5,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span>◎</span>
+                      <span>Podgląd lokalny</span>
+                    </button>
+                  </div>,
+                  document.body,
+                )}
             </div>
           )}
 

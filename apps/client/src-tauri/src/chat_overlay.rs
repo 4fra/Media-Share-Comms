@@ -4,8 +4,10 @@
 //! Lazily creates the WebView window only when a chat packet arrives and destroys
 //! it cleanly once idle so zero background WebViews run when nothing is displayed.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
@@ -24,13 +26,21 @@ pub const CHAT_OVERLAY_MESSAGE_EVENT: &str = "chat_overlay:message";
 pub const CHAT_OVERLAY_CLEAR_EVENT: &str = "chat_overlay:clear";
 pub const CHAT_OVERLAY_LIVE_VOICE_EVENT: &str = "chat_overlay:live_voice";
 
-pub const CHAT_OVERLAY_WIDTH_LOGICAL: u32 = 380;
+pub const CHAT_OVERLAY_WIDTH_LOGICAL: u32 = 960;
 pub const CHAT_OVERLAY_HEIGHT_LOGICAL: u32 = 860;
 pub const CHAT_OVERLAY_MARGIN_LOGICAL: i32 = 18;
 const MAX_PENDING_CHAT_MESSAGES: usize = 24;
 
 pub fn is_chat_overlay_window_label(label: &str) -> bool {
     label == CHAT_OVERLAY_WINDOW_LABEL || label.starts_with(CHAT_OVERLAY_LABEL_PREFIX)
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct ChatOverlayHitRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Default)]
@@ -40,6 +50,123 @@ pub struct ChatOverlayState {
     next_seq: AtomicU64,
     pending_messages: Mutex<Vec<serde_json::Value>>,
     pending_live_voices: Mutex<Vec<serde_json::Value>>,
+    hit_rects: Mutex<Vec<ChatOverlayHitRect>>,
+    hit_test_running: AtomicBool,
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_hit_test_worker(app: &AppHandle) {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return;
+    };
+    if state
+        .hit_test_running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+        let mut last_over_card = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(35));
+
+            let Some(state) = app_handle.try_state::<ChatOverlayState>() else {
+                break;
+            };
+            let active_label = state
+                .active_label
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            let Some(label) = active_label else {
+                state.hit_test_running.store(false, Ordering::Release);
+                break;
+            };
+            let Some(win) = app_handle.get_webview_window(&label) else {
+                state.hit_test_running.store(false, Ordering::Release);
+                break;
+            };
+
+            let rects: Vec<ChatOverlayHitRect> = state
+                .hit_rects
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+
+            let mut is_over_card = false;
+            if !rects.is_empty() {
+                if let Ok(raw_hwnd) = win.hwnd() {
+                    let hwnd = raw_hwnd.0 as HWND;
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let mut wr = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    let ok = unsafe {
+                        GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut wr) != 0
+                    };
+                    if ok {
+                        let raw_scale = win.scale_factor().unwrap_or(1.0);
+                        let display_scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+                            raw_scale
+                        } else {
+                            1.0
+                        };
+                        let raw_ui = crate::ui_scale::current_scale(&app_handle);
+                        let ui_scale = if raw_ui.is_finite() && raw_ui > 0.25 {
+                            raw_ui
+                        } else {
+                            1.0
+                        };
+                        let scale = display_scale * ui_scale;
+                        let rel_x = f64::from(pt.x - wr.left) / scale;
+                        let rel_y = f64::from(pt.y - wr.top) / scale;
+                        is_over_card = rects.iter().any(|r| {
+                            rel_x >= r.x
+                                && rel_x <= r.x + r.width
+                                && rel_y >= r.y
+                                && rel_y <= r.y + r.height
+                        });
+                    }
+                }
+            }
+
+            if is_over_card != last_over_card {
+                last_over_card = is_over_card;
+                let _ = win.set_ignore_cursor_events(!is_over_card);
+            }
+        }
+    });
+}
+
+/// Updates the active clickable card hit-regions inside the chat overlay window.
+/// Empty regions stay click-through while hovering a message card enables click-to-dismiss.
+pub fn set_chat_overlay_hit_rects(app: &AppHandle, rects: Vec<ChatOverlayHitRect>) {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return;
+    };
+    let is_empty = rects.is_empty();
+    if let Ok(mut guard) = state.hit_rects.lock() {
+        *guard = rects;
+    }
+    if is_empty {
+        if let Some(label) = state.active_label.lock().ok().and_then(|g| g.clone()) {
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.set_ignore_cursor_events(true);
+            }
+        }
+    } else {
+        #[cfg(target_os = "windows")]
+        ensure_hit_test_worker(app);
+    }
 }
 
 /// Computes bottom-right screen coordinates for the chat overlay window inside
@@ -102,8 +229,11 @@ fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow, ui_scale: f64) {
     };
     let scale = display_scale * ui_scale;
 
-    let width = ((f64::from(CHAT_OVERLAY_WIDTH_LOGICAL) * scale).round() as u32).max(1);
     let margin = (f64::from(CHAT_OVERLAY_MARGIN_LOGICAL) * scale).round() as i32;
+    let max_width = (i64::from(monitor.width) - i64::from(margin) * 2).max(1) as u32;
+    let width = ((f64::from(CHAT_OVERLAY_WIDTH_LOGICAL) * scale).round() as u32)
+        .max(1)
+        .min(max_width);
     let height = (i64::from(monitor.height) - i64::from(margin) * 2).max(1) as u32;
     let (x, y) = compute_bottom_right_chat_position(monitor, width, height, margin);
 
@@ -118,6 +248,12 @@ fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow, ui_scale: f64) {
 }
 
 fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    let ui_scale = crate::ui_scale::current_scale(app);
+    let initial_scale = if ui_scale.is_finite() && ui_scale > 0.25 {
+        ui_scale
+    } else {
+        1.0
+    };
     let mut builder = WebviewWindowBuilder::new(
         app,
         label,
@@ -125,8 +261,8 @@ fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWin
     )
     .title("Walkie-Talkie Chat Overlay")
     .inner_size(
-        f64::from(CHAT_OVERLAY_WIDTH_LOGICAL),
-        f64::from(CHAT_OVERLAY_HEIGHT_LOGICAL),
+        f64::from(CHAT_OVERLAY_WIDTH_LOGICAL) * initial_scale,
+        f64::from(CHAT_OVERLAY_HEIGHT_LOGICAL) * initial_scale,
     )
     .resizable(false)
     .visible(false)
@@ -300,6 +436,9 @@ pub fn hide_chat_overlay(
 
         if let Ok(mut pending) = state.pending_messages.lock() {
             pending.clear();
+        }
+        if let Ok(mut rects) = state.hit_rects.lock() {
+            rects.clear();
         }
         active.take()
     } else {

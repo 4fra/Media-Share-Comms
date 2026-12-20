@@ -32,6 +32,9 @@ export const roomPasswordSchema = z
 export const userRoleSchema = z.enum(["admin", "user"]);
 export type UserRole = z.infer<typeof userRoleSchema>;
 
+export const avatarPhaseSchema = z.enum(["closed", "open"]);
+export type AvatarPhase = z.infer<typeof avatarPhaseSchema>;
+
 export const activePresenceStatusSchema = z.enum(["online", "afk"]);
 export type ActivePresenceStatus = z.infer<typeof activePresenceStatusSchema>;
 

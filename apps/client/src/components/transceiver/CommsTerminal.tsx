@@ -7,6 +7,7 @@ import {
 } from "../../services/storage";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { resolveAuthenticatedMediaUrl } from "../../utils/mediaLimits";
+import { AvatarImage } from "../AvatarImage";
 
 export interface CommsTerminalProps {
   messages: ChatMessage[];
@@ -180,6 +181,13 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                     <span className="hw-lcd-dim" style={{ flexShrink: 0 }}>
                       {formatChatTime(msg.createdAt)}
                     </span>
+                    <AvatarImage
+                      src={msg.sender.avatarClosedUrl}
+                      phase="closed"
+                      alt={msg.sender.username}
+                      title={msg.sender.username}
+                      size={14}
+                    />
                     <span style={{ fontWeight: 700, flexShrink: 0 }}>
                       {msg.sender.username}:
                     </span>
@@ -291,6 +299,13 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                     <span className="hw-lcd-dim" style={{ flexShrink: 0 }}>
                       {formatChatTime(msg.createdAt)}
                     </span>
+                    <AvatarImage
+                      src={msg.sender.avatarClosedUrl}
+                      phase="closed"
+                      alt={msg.sender.username}
+                      title={msg.sender.username}
+                      size={14}
+                    />
                     <span style={{ fontWeight: 700, flexShrink: 0 }}>
                       {msg.sender.username}:
                     </span>
@@ -335,6 +350,18 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
             return (
               <div key={msg.id} style={{ wordBreak: "break-word" }}>
                 <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
+                <AvatarImage
+                  src={msg.sender.avatarClosedUrl}
+                  phase="closed"
+                  alt={msg.sender.username}
+                  title={msg.sender.username}
+                  size={14}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "-2px",
+                    marginRight: 4,
+                  }}
+                />
                 <span style={{ fontWeight: 700 }}>{msg.sender.username}: </span>
                 <span>{msg.text}</span>
               </div>

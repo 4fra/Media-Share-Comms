@@ -2,6 +2,7 @@ import type {
   ChatAudioAttachment,
   ChatMessage,
   PresenceStatus,
+  UserPublic,
   UserRole,
 } from "@media-share/shared";
 import type { ServerModuleContext } from "../../types.js";
@@ -9,6 +10,8 @@ import type { ServerModuleContext } from "../../types.js";
 export interface ModerationActor {
   id: string;
   username: string;
+  avatarClosedUrl?: string | null;
+  avatarOpenUrl?: string | null;
 }
 
 export interface CancelClipActor extends ModerationActor {
@@ -98,6 +101,7 @@ export interface WsHubCoordinator {
     audio: ChatAudioAttachment;
     text?: string;
   }): { ok: true; message: ChatMessage } | { ok: false; code: string; message: string };
+  broadcastUserUpdated(user: UserPublic): void;
 }
 
 const wsHubRegistry = new WeakMap<ServerModuleContext, WsHubCoordinator>();

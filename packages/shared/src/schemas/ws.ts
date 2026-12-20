@@ -355,6 +355,15 @@ export const wsServerLiveStopSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerUserUpdatedSchema = z.object({
+  type: z.literal("user:updated"),
+  userId: uuidSchema,
+  username: usernameSchema,
+  avatarClosedUrl: z.string().min(1).nullable(),
+  avatarOpenUrl: z.string().min(1).nullable(),
+  serverTimeMs: epochMsSchema,
+});
+
 export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerAuthOkSchema,
   wsServerErrorSchema,
@@ -377,5 +386,6 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerLiveStartSchema,
   wsServerLiveChunkSchema,
   wsServerLiveStopSchema,
+  wsServerUserUpdatedSchema,
 ]);
 export type ServerWsMessage = z.infer<typeof serverWsMessageSchema>;

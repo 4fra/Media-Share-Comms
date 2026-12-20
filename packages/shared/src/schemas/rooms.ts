@@ -66,6 +66,8 @@ export const roomMemberSchema = z.object({
   status: presenceStatusSchema,
   isRoomOwner: z.boolean(),
   joinedAt: isoDateStringSchema,
+  avatarClosedUrl: z.string().min(1).nullable().optional(),
+  avatarOpenUrl: z.string().min(1).nullable().optional(),
 });
 export type RoomMember = z.infer<typeof roomMemberSchema>;
 

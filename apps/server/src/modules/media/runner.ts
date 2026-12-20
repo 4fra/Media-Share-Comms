@@ -16,9 +16,12 @@ export const SANITIZE_IMAGE_TIMEOUT_MS = 45_000;
 
 export const DEFAULT_MAX_BUFFER_BYTES = 5 * 1024 * 1024;
 
-export const MAX_VIDEO_WIDTH = 1280;
-export const MAX_VIDEO_HEIGHT = 720;
+export const MAX_VIDEO_WIDTH = 854;
+export const MAX_VIDEO_HEIGHT = 480;
 export const MAX_VIDEO_FPS = 30;
+export const MAX_IMAGE_DIMENSION = 720;
+export const MAX_GIF_DIMENSION = 720;
+export const MAX_AVATAR_DIMENSION = 256;
 export const FFMPEG_THREADS = 4;
 
 const BASE_YTDLP_EXTRACTORS =
@@ -824,12 +827,24 @@ export async function transcodeAudioToWebm(
   }
 }
 
+export interface SanitizeImageOptions {
+  maxDimension?: number;
+  quality?: number;
+}
+
 export async function sanitizeImageOrGif(
   runner: MediaProcessRunner,
   inputPath: string,
   outputPath: string,
   kind: "image" | "gif",
+  options: SanitizeImageOptions = {},
 ): Promise<void> {
+  const maxDim =
+    options.maxDimension ??
+    (kind === "gif" ? MAX_GIF_DIMENSION : MAX_IMAGE_DIMENSION);
+  const quality = options.quality ?? 85;
+  const scaleFilter = `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease`;
+
   const args: string[] =
     kind === "gif"
       ? [
@@ -844,7 +859,7 @@ export async function sanitizeImageOrGif(
           "-map_metadata",
           "-1",
           "-vf",
-          "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+          `${scaleFilter},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`,
           "-loop",
           "0",
           "-f",
@@ -865,11 +880,11 @@ export async function sanitizeImageOrGif(
           "-frames:v",
           "1",
           "-vf",
-          "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease",
+          scaleFilter,
           "-c:v",
           "libwebp",
           "-quality",
-          "85",
+          String(quality),
           outputPath,
         ];
 
