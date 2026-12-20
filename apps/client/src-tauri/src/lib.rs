@@ -183,6 +183,7 @@ pub fn run() {
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
             commands::set_chat_overlay_hit_rects,
+            commands::dismiss_chat_overlay_message,
             commands::get_chat_overlay_messages,
             commands::push_chat_overlay_live_voice,
             commands::get_chat_overlay_live_voices,

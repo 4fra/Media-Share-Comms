@@ -296,6 +296,7 @@ export function ProviderBadge({ provider }: { provider: MediaProvider }) {
     tiktok: { text: "TikTok", bg: "#e0e7ff", color: "#312e81" },
     reddit: { text: "Reddit", bg: "#ffedd5", color: "#c2410c" },
     facebook: { text: "Facebook", bg: "#dbeafe", color: "#1d4ed8" },
+    instagram: { text: "Instagram", bg: "#fce7f3", color: "#be185d" },
   };
   const info = labels[provider];
   return (

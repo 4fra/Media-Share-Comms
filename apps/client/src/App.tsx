@@ -481,6 +481,21 @@ function MainApp() {
     [],
   );
 
+  const triggerChatOverlayExitNow = useCallback((messageId: string) => {
+    const existingTimer = chatOverlayOutTimersRef.current.get(messageId);
+    if (existingTimer === undefined) {
+      return;
+    }
+    window.clearTimeout(existingTimer);
+    chatOverlayOutTimersRef.current.delete(messageId);
+    chatOverlayIdsRef.current = chatOverlayIdsRef.current.filter(
+      (id) => id !== messageId,
+    );
+    if (presenceRef.current !== "afk") {
+      retroSounds.playMessageOut();
+    }
+  }, []);
+
   const clearAllChatOverlays = useCallback(() => {
     clearChatOverlayOutTimers();
     for (const timerId of browserChatOverlayTimersRef.current.values()) {
@@ -1200,6 +1215,16 @@ function MainApp() {
     };
   }, []);
 
+  // --- Sync click-to-dismiss from standalone chat overlay window to the real exit timer ---
+  useEffect(() => {
+    if (!isTauri) {
+      return;
+    }
+    return nativeBridge.onChatOverlayDismissed((messageId) => {
+      triggerChatOverlayExitNow(messageId);
+    });
+  }, [isTauri, triggerChatOverlayExitNow]);
+
   // --- Silent startup update check 5s after authentication in Tauri ---
   useEffect(() => {
     if (!isTauri || !user?.id) {
@@ -1839,6 +1864,7 @@ function MainApp() {
               ...prev,
               queue: msg.queue,
             }));
+            void fetchRoomHistory(msg.roomId);
           }
           break;
         }

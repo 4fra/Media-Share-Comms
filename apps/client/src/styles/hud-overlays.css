@@ -590,7 +590,7 @@ body.chat-overlay-mode #root {
 
 .hud-chat-exit-wrap.is-dismissing {
   pointer-events: none;
-  animation: hud-chat-exit 320ms linear 0ms forwards;
+  animation: hud-chat-dismiss 320ms linear 0ms forwards;
 }
 
 /* Left 3px amber signal bar: 60ms-150ms 2-step binary flash */
@@ -1023,6 +1023,31 @@ body.chat-overlay-mode #root {
 }
 
 @keyframes hud-chat-exit {
+  0% {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: inset(0 0 0 0);
+  }
+  12% {
+    opacity: 0.35;
+    transform: translateX(0);
+    clip-path: inset(0 0 0 0);
+  }
+  25% {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: inset(0 0 0 0);
+    animation-timing-function: cubic-bezier(0.7, 0, 0.84, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(16px);
+    clip-path: inset(0 0 0 100%);
+  }
+}
+
+/* Dedicated keyframe alias so clicking immediately restarts the exit from 0% */
+@keyframes hud-chat-dismiss {
   0% {
     opacity: 1;
     transform: translateX(0);

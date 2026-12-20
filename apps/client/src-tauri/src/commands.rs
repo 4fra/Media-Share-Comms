@@ -183,6 +183,11 @@ pub fn set_chat_overlay_hit_rects(
 }
 
 #[tauri::command]
+pub fn dismiss_chat_overlay_message(app: AppHandle, message_id: String) {
+    chat_overlay::dismiss_chat_overlay_message(&app, &message_id);
+}
+
+#[tauri::command]
 pub fn get_chat_overlay_messages(
     app: AppHandle,
     window: tauri::WebviewWindow,

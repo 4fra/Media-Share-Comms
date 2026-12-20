@@ -83,6 +83,8 @@ export interface ChatOverlayHitRect {
   y: number;
   width: number;
   height: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
 }
 
 export type LiveVoiceOverlayEvent =
@@ -137,12 +139,14 @@ export interface NativeBridge {
   pushChatOverlayMessage(message: ChatMessage): Promise<void>;
   hideChatOverlay(): Promise<void>;
   setChatOverlayHitRects(rects: ChatOverlayHitRect[]): Promise<void>;
+  dismissChatOverlayMessage(messageId: string): Promise<void>;
   getChatOverlayMessages(): Promise<ChatMessage[]>;
   onChatOverlayMessage(
     handler: (message: ChatMessage) => void,
     onReady?: () => void,
   ): Unsubscribe;
   onChatOverlayClear(handler: () => void): Unsubscribe;
+  onChatOverlayDismissed(handler: (messageId: string) => void): Unsubscribe;
   pushChatOverlayLiveVoice(event: LiveVoiceOverlayEvent): Promise<void>;
   getChatOverlayLiveVoices(): Promise<LiveVoiceOverlayEvent[]>;
   onChatOverlayLiveVoice(
@@ -529,6 +533,17 @@ export const nativeBridge: NativeBridge = {
     }
   },
 
+  async dismissChatOverlayMessage(messageId) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke<void>("dismiss_chat_overlay_message", { messageId });
+    } catch {
+      // Ignore dismiss sync errors if the overlay window is closing.
+    }
+  },
+
   async getChatOverlayMessages() {
     if (!isTauriEnvironment()) {
       return [];
@@ -591,6 +606,21 @@ export const nativeBridge: NativeBridge = {
       channel.removeEventListener("message", listener);
       channel.close();
     };
+  },
+
+  onChatOverlayDismissed(handler) {
+    if (!isTauriEnvironment()) {
+      return () => {};
+    }
+    return subscribeTauriEvent<{ messageId?: string }>(
+      "chat_overlay:dismissed",
+      MAIN_WINDOW_LABEL,
+      (payload) => {
+        if (payload?.messageId) {
+          handler(payload.messageId);
+        }
+      },
+    );
   },
 
   async pushChatOverlayLiveVoice(event) {

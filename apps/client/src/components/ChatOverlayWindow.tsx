@@ -918,6 +918,7 @@ interface WalkieTalkieOverlayStackProps {
   liveVoices?: readonly ActiveLiveVoiceCard[];
   standalone?: boolean;
   onPruneOldest?: (messageId: string) => void;
+  onDismissStart?: (messageId: string) => void;
   onDismissMessage?: (messageId: string) => void;
 }
 
@@ -932,6 +933,7 @@ export function WalkieTalkieOverlayStack({
   liveVoices = [],
   standalone = false,
   onPruneOldest,
+  onDismissStart,
   onDismissMessage,
 }: WalkieTalkieOverlayStackProps) {
   const [completedVoiceIds, setCompletedVoiceIds] = useState<string[]>([]);
@@ -966,6 +968,7 @@ export function WalkieTalkieOverlayStack({
       if (!onDismissMessage || dismissTimersRef.current.has(messageId)) {
         return;
       }
+      onDismissStart?.(messageId);
       setDismissingIds((prev) =>
         prev.includes(messageId) ? prev : [...prev, messageId],
       );
@@ -975,7 +978,7 @@ export function WalkieTalkieOverlayStack({
       }, CHAT_DISMISS_EXIT_MS);
       dismissTimersRef.current.set(messageId, timerId);
     },
-    [onDismissMessage],
+    [onDismissMessage, onDismissStart],
   );
 
   const handleVoiceEnded = useCallback((id: string) => {
@@ -996,6 +999,10 @@ export function WalkieTalkieOverlayStack({
         void nativeBridge.setChatOverlayHitRects([]);
         return;
       }
+      const viewportWidth =
+        document.documentElement.clientWidth || window.innerWidth;
+      const viewportHeight =
+        document.documentElement.clientHeight || window.innerHeight;
       const nodes = root.querySelectorAll<HTMLElement>(
         '[data-chat-dismiss-card="true"]',
       );
@@ -1007,6 +1014,8 @@ export function WalkieTalkieOverlayStack({
             y: r.top,
             width: r.width,
             height: r.height,
+            viewportWidth,
+            viewportHeight,
           };
         })
         .filter((r) => r.width > 0 && r.height > 0);
@@ -1303,12 +1312,22 @@ export function ChatOverlayWindow() {
     };
   }, []);
 
+  const handleDismissStart = useCallback((messageId: string) => {
+    const timer = timersRef.current.get(messageId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(messageId);
+    }
+    void nativeBridge.dismissChatOverlayMessage(messageId);
+  }, []);
+
   const handleRemoveMessage = useCallback((messageId: string) => {
     const timer = timersRef.current.get(messageId);
     if (timer !== undefined) {
       window.clearTimeout(timer);
       timersRef.current.delete(messageId);
     }
+    void nativeBridge.dismissChatOverlayMessage(messageId);
     setMessages((prev) => {
       const remaining = prev.filter((item) => item.id !== messageId);
       if (
@@ -1333,6 +1352,7 @@ export function ChatOverlayWindow() {
       liveVoices={liveVoices}
       standalone
       onPruneOldest={handleRemoveMessage}
+      onDismissStart={handleDismissStart}
       onDismissMessage={handleRemoveMessage}
     />
   );

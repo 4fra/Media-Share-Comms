@@ -14,7 +14,7 @@ function matchesDomain(hostname: string, allowedDomain: string): boolean {
 
 /**
  * Validates that a URL is safe for server-side media preview/fetching and
- * belongs to one of the supported providers (YouTube, TikTok, Reddit, Facebook).
+ * belongs to one of the supported providers (YouTube, TikTok, Reddit, Facebook, Instagram).
  * Rejects non-HTTP(S) schemes, embedded credentials, explicit ports, IP literals,
  * and all non-allowlisted domains.
  */
@@ -66,5 +66,5 @@ export const allowedMediaUrlSchema = z
   .max(2048, "URL is too long")
   .refine(isAllowedMediaUrl, {
     message:
-      "URL must be a valid HTTP(S) link from YouTube, TikTok, Reddit, or Facebook without credentials or custom ports",
+      "URL must be a valid HTTP(S) link from YouTube, TikTok, Reddit, Facebook, or Instagram without credentials or custom ports",
   });

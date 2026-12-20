@@ -75,6 +75,8 @@ describe("SSRF Protection (ssrf.ts)", () => {
       ["https://v.redd.it/abc123xyz", "reddit"],
       ["https://www.facebook.com/watch/?v=123456789", "facebook"],
       ["https://fb.watch/abc123/", "facebook"],
+      ["https://www.instagram.com/reel/C1abcDEF234/", "instagram"],
+      ["https://instagr.am/p/C1abcDEF234/", "instagram"],
     ] as const)(
       "allows valid HTTPS %s (%s) resolving to public IPs",
       async (url, expectedProvider) => {
@@ -250,6 +252,14 @@ describe("SSRF Protection (ssrf.ts)", () => {
           status: 200,
           location: null,
         },
+        "https://instagr.am/p/C1abcDEF234/": {
+          status: 301,
+          location: "https://www.instagram.com/reel/C1abcDEF234/",
+        },
+        "https://www.instagram.com/reel/C1abcDEF234/": {
+          status: 200,
+          location: null,
+        },
       };
 
       const fetchFn: RedirectFetchFn = async (url) =>
@@ -277,6 +287,32 @@ describe("SSRF Protection (ssrf.ts)", () => {
         "https://www.reddit.com/r/videos/comments/abc123/clip/",
       );
       expect(reddit.provider).toBe("reddit");
+
+      const instagram = await resolveSafeMediaRedirects(
+        "https://instagr.am/p/C1abcDEF234/",
+        { dnsLookup: publicDns, fetchFn },
+      );
+      expect(instagram.href).toBe("https://www.instagram.com/reel/C1abcDEF234/");
+      expect(instagram.provider).toBe("instagram");
+    });
+
+    it("stops redirect resolution before Instagram login gate redirects", async () => {
+      const fetchFn: RedirectFetchFn = async (url) => {
+        if (url === "https://www.instagram.com/reel/C1abcDEF234/") {
+          return {
+            status: 302,
+            location: "https://www.instagram.com/accounts/login/?next=/reel/C1abcDEF234/",
+          };
+        }
+        return { status: 200, location: null };
+      };
+
+      const resolved = await resolveSafeMediaRedirects(
+        "https://www.instagram.com/reel/C1abcDEF234/",
+        { dnsLookup: publicDns, fetchFn },
+      );
+      expect(resolved.href).toBe("https://www.instagram.com/reel/C1abcDEF234/");
+      expect(resolved.provider).toBe("instagram");
     });
 
     it("falls back from HEAD (405) to GET with Range probe", async () => {

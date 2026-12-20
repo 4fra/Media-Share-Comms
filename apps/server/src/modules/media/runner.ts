@@ -25,7 +25,7 @@ export const MAX_AVATAR_DIMENSION = 256;
 export const FFMPEG_THREADS = 4;
 
 const BASE_YTDLP_EXTRACTORS =
-  "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo";
+  "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo,instagram,instagram:story";
 
 /**
  * Strictly restricts yt-dlp to the supported provider extractors and disables
@@ -55,6 +55,7 @@ const SHORTLINK_HOSTS = new Set([
   "fb.com",
   "vm.tiktok.com",
   "vt.tiktok.com",
+  "instagr.am",
 ]);
 
 export function isShortlinkFallbackUrl(safeUrl: SafeMediaUrl): boolean {
@@ -73,7 +74,10 @@ export function isShortlinkFallbackUrl(safeUrl: SafeMediaUrl): boolean {
       /^\/video\/[a-z0-9_-]+/i.test(pathname)
     );
   }
-  return safeUrl.provider === "facebook" && /\/share\/[rvp]\//i.test(pathname);
+  if (safeUrl.provider === "facebook") {
+    return /\/share\/[rvp]\//i.test(pathname);
+  }
+  return safeUrl.provider === "instagram" && /^\/share\//i.test(pathname);
 }
 
 export function isDirectVReddItPlaylistUrl(rawHref: string): boolean {

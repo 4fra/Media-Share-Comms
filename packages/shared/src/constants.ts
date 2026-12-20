@@ -54,13 +54,14 @@ export const ALLOWED_MEDIA_PROVIDERS = [
   "tiktok",
   "reddit",
   "facebook",
+  "instagram",
 ] as const;
 
 export type MediaProvider = (typeof ALLOWED_MEDIA_PROVIDERS)[number];
 
 /**
  * Root domains permitted for server-side yt-dlp fetching.
- * Subdomains of these roots (e.g. www.youtube.com, m.tiktok.com, old.reddit.com)
+ * Subdomains of these roots (e.g. www.youtube.com, m.tiktok.com, old.reddit.com, www.instagram.com)
  * are allowed; arbitrary domains, IPs, localhost, and custom ports are rejected.
  */
 export const ALLOWED_MEDIA_DOMAIN_MAP: Record<MediaProvider, readonly string[]> = {
@@ -68,6 +69,7 @@ export const ALLOWED_MEDIA_DOMAIN_MAP: Record<MediaProvider, readonly string[]> 
   tiktok: ["tiktok.com"],
   reddit: ["reddit.com", "redd.it", "v.redd.it"],
   facebook: ["facebook.com", "fb.watch", "fb.com"],
+  instagram: ["instagram.com", "instagr.am"],
 } as const;
 
 export const ALLOWED_MEDIA_DOMAINS: readonly string[] = Object.values(

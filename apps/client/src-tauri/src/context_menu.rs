@@ -17,9 +17,9 @@ pub const SUPPORTED_EXTENSIONS: [&str; 9] = [
     "mp4", "webm", "mov", "mkv", "jpg", "jpeg", "png", "webp", "gif",
 ];
 
-#[cfg(any(target_os = "linux", test))]
-const ICON_128_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
+const ICON_128_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+#[cfg(any(target_os = "linux", test))]
 const ICON_32_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 
 #[cfg(target_os = "windows")]
@@ -813,7 +813,7 @@ fn register_windows_registry(exe_path: &Path) -> Result<(), String> {
         if let Some(config_dir) = resolve_app_config_dir() {
             if fs::create_dir_all(&config_dir).is_ok() {
                 let icon_path = config_dir.join(WINDOWS_NOTIFICATION_ICON_FILE);
-                if fs::write(&icon_path, ICON_32_PNG).is_ok() {
+                if fs::write(&icon_path, ICON_128_PNG).is_ok() {
                     let icon_uri = icon_path.to_string_lossy().into_owned();
                     let _ = aumid_key.set_value("IconUri", &icon_uri);
                 }

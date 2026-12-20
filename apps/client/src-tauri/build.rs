@@ -81,6 +81,15 @@ fn resolve_display_version() -> String {
 
 fn main() {
     watch_git_metadata();
+    for icon in [
+        "icons/32x32.png",
+        "icons/128x128.png",
+        "icons/128x128@2x.png",
+        "icons/icon.ico",
+        "icons/icon.png",
+    ] {
+        println!("cargo:rerun-if-changed={icon}");
+    }
     let display_version = resolve_display_version();
     println!("cargo:rustc-env=APP_DISPLAY_VERSION={display_version}");
     tauri_build::build()

@@ -25,13 +25,23 @@ describe("shared system constants", () => {
     expect(MEDIA_MAX_STORAGE_BYTES).toBe(2 * 1024 * 1024 * 1024);
     expect(DEFAULT_ROOM_NAME).toBe("Główny");
     expect(ALLOWED_MEDIA_DOMAINS).toEqual(
-      expect.arrayContaining(["youtube.com", "youtu.be", "tiktok.com", "reddit.com", "facebook.com"]),
+      expect.arrayContaining([
+        "youtube.com",
+        "youtu.be",
+        "tiktok.com",
+        "reddit.com",
+        "facebook.com",
+        "instagram.com",
+        "instagr.am",
+      ]),
     );
   });
 });
 
 describe("allowedMediaUrlSchema & domain detection", () => {
-  const validUrls: Array<[string, "youtube" | "tiktok" | "reddit" | "facebook"]> = [
+  const validUrls: Array<
+    [string, "youtube" | "tiktok" | "reddit" | "facebook" | "instagram"]
+  > = [
     ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube"],
     ["https://youtu.be/dQw4w9WgXcQ?t=42", "youtube"],
     ["https://www.youtube.com/shorts/abc123", "youtube"],
@@ -51,6 +61,12 @@ describe("allowedMediaUrlSchema & domain detection", () => {
     ["https://www.facebook.com/share/r/1AbCdEfGhI/", "facebook"],
     ["https://fb.watch/abc123XYZ/", "facebook"],
     ["https://fb.com/reel/1234567890", "facebook"],
+    ["https://www.instagram.com/reel/C1abcDEF234/", "instagram"],
+    ["https://www.instagram.com/p/C1abcDEF234/", "instagram"],
+    ["https://www.instagram.com/share/reel/BA123xyz/", "instagram"],
+    ["https://www.instagram.com/stories/creator/1234567890/", "instagram"],
+    ["https://m.instagram.com/reel/C1abcDEF234/", "instagram"],
+    ["https://instagr.am/p/C1abcDEF234/", "instagram"],
   ];
 
   it.each(validUrls)("accepts allowed provider URL %s as %s", (url, expectedProvider) => {
@@ -71,6 +87,8 @@ describe("allowedMediaUrlSchema & domain detection", () => {
     "http://169.254.169.254/latest/meta-data/",
     "https://evil-youtube.com/watch?v=123",
     "https://youtube.com.evil.org/watch?v=123",
+    "https://evil-instagram.com/reel/C1abcDEF234/",
+    "https://instagram.com.evil.org/reel/C1abcDEF234/",
     "https://user:pass@www.youtube.com/watch?v=123",
     "https://www.youtube.com:8443/watch?v=123",
     "https://vimeo.com/123456",

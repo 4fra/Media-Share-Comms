@@ -493,7 +493,7 @@ export function MediaComposer({
       retroSounds.playErrorBonk();
       setLinkError(
         parsed.error.issues[0]?.message ??
-        "Dozwolone są tylko linki YouTube, TikTok, Reddit i Facebook.",
+        "Dozwolone są tylko linki YouTube, TikTok, Reddit, Facebook i Instagram.",
       );
       return;
     }
@@ -625,7 +625,7 @@ export function MediaComposer({
             }}
           >
             <LinkGlobeIcon size={15} />
-            Link YT · TikTok · Reddit · FB
+            Link YT · TikTok · Reddit · FB · IG
           </button>
         </div>
 
@@ -883,7 +883,7 @@ export function MediaComposer({
                   setLinkUrl(e.target.value);
                   setLinkError(null);
                 }}
-                placeholder="Wklej link z YouTube, TikTok, Reddit lub Facebook..."
+                placeholder="Wklej link z YouTube, TikTok, Reddit, Facebook lub Instagram..."
                 required
               />
               <button

@@ -25,6 +25,7 @@ pub const CHAT_OVERLAY_LABEL_PREFIX: &str = "chat_overlay_";
 pub const CHAT_OVERLAY_MESSAGE_EVENT: &str = "chat_overlay:message";
 pub const CHAT_OVERLAY_CLEAR_EVENT: &str = "chat_overlay:clear";
 pub const CHAT_OVERLAY_LIVE_VOICE_EVENT: &str = "chat_overlay:live_voice";
+pub const CHAT_OVERLAY_DISMISSED_EVENT: &str = "chat_overlay:dismissed";
 
 pub const CHAT_OVERLAY_WIDTH_LOGICAL: u32 = 960;
 pub const CHAT_OVERLAY_HEIGHT_LOGICAL: u32 = 860;
@@ -36,11 +37,16 @@ pub fn is_chat_overlay_window_label(label: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatOverlayHitRect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    #[serde(default)]
+    pub viewport_width: Option<f64>,
+    #[serde(default)]
+    pub viewport_height: Option<f64>,
 }
 
 #[derive(Default)]
@@ -52,6 +58,47 @@ pub struct ChatOverlayState {
     pending_live_voices: Mutex<Vec<serde_json::Value>>,
     hit_rects: Mutex<Vec<ChatOverlayHitRect>>,
     hit_test_running: AtomicBool,
+    cursor_interactive: AtomicBool,
+}
+
+fn set_chat_overlay_interactive(
+    window: &WebviewWindow,
+    state: &ChatOverlayState,
+    interactive: bool,
+) {
+    state.cursor_interactive.store(interactive, Ordering::Release);
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Foundation::HWND;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            };
+
+            if let Ok(raw_hwnd) = win.hwnd() {
+                let hwnd = raw_hwnd.0 as HWND;
+                unsafe {
+                    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                    let base = ex_style
+                        | (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as i32;
+                    let target = if interactive {
+                        base & !(WS_EX_TRANSPARENT as i32)
+                    } else {
+                        base | (WS_EX_TRANSPARENT as i32)
+                    };
+                    if target != ex_style {
+                        SetWindowLongW(hwnd, GWL_EXSTYLE, target);
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win.set_ignore_cursor_events(!interactive);
+        }
+    });
 }
 
 #[cfg(target_os = "windows")]
@@ -70,11 +117,13 @@ fn ensure_hit_test_worker(app: &AppHandle) {
     let app_handle = app.clone();
     std::thread::spawn(move || {
         use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, GetCursorPos, GetWindowRect,
+        };
 
-        let mut last_over_card = false;
         loop {
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(16));
 
             let Some(state) = app_handle.try_state::<ChatOverlayState>() else {
                 break;
@@ -85,10 +134,12 @@ fn ensure_hit_test_worker(app: &AppHandle) {
                 .ok()
                 .and_then(|g| g.clone());
             let Some(label) = active_label else {
+                state.cursor_interactive.store(false, Ordering::Release);
                 state.hit_test_running.store(false, Ordering::Release);
                 break;
             };
             let Some(win) = app_handle.get_webview_window(&label) else {
+                state.cursor_interactive.store(false, Ordering::Release);
                 state.hit_test_running.store(false, Ordering::Release);
                 break;
             };
@@ -104,16 +155,51 @@ fn ensure_hit_test_worker(app: &AppHandle) {
                 if let Ok(raw_hwnd) = win.hwnd() {
                     let hwnd = raw_hwnd.0 as HWND;
                     let mut pt = POINT { x: 0, y: 0 };
-                    let mut wr = RECT {
+                    let mut client_rc = RECT {
                         left: 0,
                         top: 0,
                         right: 0,
                         bottom: 0,
                     };
-                    let ok = unsafe {
-                        GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut wr) != 0
+                    let mut origin = POINT { x: 0, y: 0 };
+                    let (ok, left, top, phys_w, phys_h) = unsafe {
+                        if GetCursorPos(&mut pt) != 0 {
+                            if GetClientRect(hwnd, &mut client_rc) != 0
+                                && ClientToScreen(hwnd, &mut origin) != 0
+                                && client_rc.right > client_rc.left
+                                && client_rc.bottom > client_rc.top
+                            {
+                                (
+                                    true,
+                                    origin.x,
+                                    origin.y,
+                                    f64::from(client_rc.right - client_rc.left),
+                                    f64::from(client_rc.bottom - client_rc.top),
+                                )
+                            } else {
+                                let mut wr = RECT {
+                                    left: 0,
+                                    top: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                };
+                                if GetWindowRect(hwnd, &mut wr) != 0 {
+                                    (
+                                        true,
+                                        wr.left,
+                                        wr.top,
+                                        f64::from(wr.right - wr.left),
+                                        f64::from(wr.bottom - wr.top),
+                                    )
+                                } else {
+                                    (false, 0, 0, 0.0, 0.0)
+                                }
+                            }
+                        } else {
+                            (false, 0, 0, 0.0, 0.0)
+                        }
                     };
-                    if ok {
+                    if ok && phys_w > 0.0 && phys_h > 0.0 {
                         let raw_scale = win.scale_factor().unwrap_or(1.0);
                         let display_scale = if raw_scale.is_finite() && raw_scale > 0.25 {
                             raw_scale
@@ -126,10 +212,18 @@ fn ensure_hit_test_worker(app: &AppHandle) {
                         } else {
                             1.0
                         };
-                        let scale = display_scale * ui_scale;
-                        let rel_x = f64::from(pt.x - wr.left) / scale;
-                        let rel_y = f64::from(pt.y - wr.top) / scale;
+                        let fallback_scale = display_scale * ui_scale;
+                        let dx = f64::from(pt.x - left);
+                        let dy = f64::from(pt.y - top);
                         is_over_card = rects.iter().any(|r| {
+                            let (rel_x, rel_y) = match (r.viewport_width, r.viewport_height) {
+                                (Some(vw), Some(vh))
+                                    if vw.is_finite() && vh.is_finite() && vw > 0.0 && vh > 0.0 =>
+                                {
+                                    ((dx / phys_w) * vw, (dy / phys_h) * vh)
+                                }
+                                _ => (dx / fallback_scale, dy / fallback_scale),
+                            };
                             rel_x >= r.x
                                 && rel_x <= r.x + r.width
                                 && rel_y >= r.y
@@ -139,9 +233,8 @@ fn ensure_hit_test_worker(app: &AppHandle) {
                 }
             }
 
-            if is_over_card != last_over_card {
-                last_over_card = is_over_card;
-                let _ = win.set_ignore_cursor_events(!is_over_card);
+            if is_over_card != state.cursor_interactive.load(Ordering::Acquire) {
+                set_chat_overlay_interactive(&win, &state, is_over_card);
             }
         }
     });
@@ -160,13 +253,31 @@ pub fn set_chat_overlay_hit_rects(app: &AppHandle, rects: Vec<ChatOverlayHitRect
     if is_empty {
         if let Some(label) = state.active_label.lock().ok().and_then(|g| g.clone()) {
             if let Some(win) = app.get_webview_window(&label) {
-                let _ = win.set_ignore_cursor_events(true);
+                set_chat_overlay_interactive(&win, &state, false);
             }
+        } else {
+            state.cursor_interactive.store(false, Ordering::Release);
         }
     } else {
         #[cfg(target_os = "windows")]
         ensure_hit_test_worker(app);
     }
+}
+
+/// Removes a dismissed message from the pending buffer so it cannot resurrect on re-hydration,
+/// and notifies the main window so its exit-sound timer fires immediately instead of later.
+pub fn dismiss_chat_overlay_message(app: &AppHandle, message_id: &str) {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return;
+    };
+    if let Ok(mut pending) = state.pending_messages.lock() {
+        pending.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(message_id));
+    };
+    let _ = app.emit_to(
+        crate::overlay::MAIN_WINDOW_LABEL,
+        CHAT_OVERLAY_DISMISSED_EVENT,
+        serde_json::json!({ "messageId": message_id }),
+    );
 }
 
 /// Computes bottom-right screen coordinates for the chat overlay window inside
@@ -340,6 +451,7 @@ pub fn get_chat_overlay_messages(
         place_chat_overlay_bottom_right(window, ui_scale);
         let _ = window.set_always_on_top(true);
         let _ = window.set_skip_taskbar(true);
+        state.cursor_interactive.store(false, Ordering::Release);
         let _ = show_click_through_overlay_without_focus(window);
     }
     items
@@ -405,6 +517,7 @@ pub fn push_chat_overlay_message(
     place_chat_overlay_bottom_right(&chat_window, ui_scale);
     let _ = chat_window.set_always_on_top(true);
     let _ = chat_window.set_skip_taskbar(true);
+    state.cursor_interactive.store(false, Ordering::Release);
     show_click_through_overlay_without_focus(&chat_window)?;
 
     let _ = app.emit_to(&label, CHAT_OVERLAY_MESSAGE_EVENT, &payload);
@@ -440,6 +553,7 @@ pub fn hide_chat_overlay(
         if let Ok(mut rects) = state.hit_rects.lock() {
             rects.clear();
         }
+        state.cursor_interactive.store(false, Ordering::Release);
         active.take()
     } else {
         None
@@ -474,6 +588,7 @@ pub fn get_chat_overlay_live_voices(
         place_chat_overlay_bottom_right(window, ui_scale);
         let _ = window.set_always_on_top(true);
         let _ = window.set_skip_taskbar(true);
+        state.cursor_interactive.store(false, Ordering::Release);
         let _ = show_click_through_overlay_without_focus(window);
     }
     items
@@ -563,6 +678,7 @@ pub fn push_chat_overlay_live_voice(
         place_chat_overlay_bottom_right(&chat_window, ui_scale);
         let _ = chat_window.set_always_on_top(true);
         let _ = chat_window.set_skip_taskbar(true);
+        state.cursor_interactive.store(false, Ordering::Release);
         show_click_through_overlay_without_focus(&chat_window)?;
     }
 

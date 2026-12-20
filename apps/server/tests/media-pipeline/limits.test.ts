@@ -263,6 +263,18 @@ describe("Media Limits & Clamping (limits.ts)", () => {
         "ERROR: [tiktok] 123: Login required to view this video",
         /account authentication/i,
       ],
+      [
+        "ERROR: [Instagram] C1abcDEF234: There is no video in this post",
+        /does not contain a video/i,
+      ],
+      [
+        "ERROR: [Instagram] C1abcDEF234: Instagram sent an empty media response",
+        /account authentication/i,
+      ],
+      [
+        "ERROR: [Instagram] C1abcDEF234: Requested content is not available, rate-limit reached",
+        /rate-limiting/i,
+      ],
       ["ERROR: HTTP Error 429: Too Many Requests", /rate-limiting/i],
       ["ERROR: unable to download video data: HTTP Error 403: Forbidden", /HTTP 403/i],
       ["ERROR: [youtube] abc: Requested format is not available", /No compatible video format/i],

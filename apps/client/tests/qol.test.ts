@@ -95,13 +95,15 @@ describe("extractPastedMedia (Ctrl+V composer helper)", () => {
     });
   });
 
-  it("extracts supported URLs from YouTube, TikTok, Reddit, and Facebook including shortlinks", () => {
+  it("extracts supported URLs from YouTube, TikTok, Reddit, Facebook, and Instagram including shortlinks", () => {
     const supported = [
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
       "https://youtu.be/dQw4w9WgXcQ",
       "https://vm.tiktok.com/ZNe123456/",
       "https://redd.it/abc123",
       "https://fb.watch/xyz987/",
+      "https://www.instagram.com/reel/C1abcDEF234/",
+      "https://instagr.am/p/C1abcDEF234/",
     ];
 
     for (const url of supported) {

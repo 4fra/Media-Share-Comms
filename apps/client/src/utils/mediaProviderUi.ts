@@ -32,6 +32,12 @@ export const MEDIA_PROVIDER_META: Readonly<Record<MediaProvider, ProviderMeta>> 
     shortTag: "FB",
     accentColor: "#5aa2ff",
   },
+  instagram: {
+    id: "instagram",
+    label: "Instagram",
+    shortTag: "IG",
+    accentColor: "#e1306c",
+  },
 };
 
 export type LinkDetectionState =
@@ -42,7 +48,7 @@ export type LinkDetectionState =
 /**
  * Analyzes raw user input in the MED link field and classifies it as:
  * - "idle" when empty/whitespace
- * - "detected" when it matches an allowed provider (YouTube, TikTok, Reddit, Facebook)
+ * - "detected" when it matches an allowed provider (YouTube, TikTok, Reddit, Facebook, Instagram)
  * - "unsupported" for arbitrary words or non-allowlisted URLs
  */
 export function analyzeMediaLinkInput(rawInput: string): LinkDetectionState {

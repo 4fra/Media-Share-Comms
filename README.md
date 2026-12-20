@@ -1,6 +1,6 @@
 # Media Share Comms
 
-A self-hosted, Frutiger Aero desktop media-share communicator for friends. Send local videos, images/GIFs, or links (YouTube, TikTok, Reddit, Facebook) into shared rooms and play them simultaneously in a floating, non-focus-stealing, always-on-top overlay window.
+A self-hosted, Frutiger Aero desktop media-share communicator for friends. Send local videos, images/GIFs, or links (YouTube, TikTok, Reddit, Facebook, Instagram) into shared rooms and play them simultaneously in a floating, non-focus-stealing, always-on-top overlay window.
 
 ## Repository Structure
 
@@ -206,7 +206,7 @@ docker compose down -v       # stop containers AND wipe DB & media volumes
 If you prefer running the server directly on your host machine, you also need:
 - **PostgreSQL 16** running locally (update `DATABASE_URL` in `.env` accordingly)
 - **`ffmpeg`** and **`ffprobe`** on your `PATH`
-- **Latest `yt-dlp`** on your `PATH` (install via Python `pip install -U "yt-dlp[default]"` — **do not** use outdated distro packages like Debian's `apt install yt-dlp`, as YouTube/TikTok/Facebook break old versions)
+- **Latest `yt-dlp`** on your `PATH` (install via Python `pip install -U "yt-dlp[default]"` — **do not** use outdated distro packages like Debian's `apt install yt-dlp`, as YouTube/TikTok/Facebook/Instagram break old versions)
 - A writable local directory for `MEDIA_STORAGE_DIR` (e.g. `./storage` instead of `/app/storage`)
 
 Then run:
@@ -311,8 +311,8 @@ cargo test
 - **Linux (KDE Wayland) — Overlay position:** Wayland compositors restrict programmatic window positioning; the overlay window still appears on top without stealing focus and falls back cleanly if `outer_position` / `set_position` is ignored.
 - **Linux — `permission denied` on Docker socket:** Run `sudo usermod -aG docker "$USER"` and start a new login session.
 - **Links failing to download (`yt-dlp` errors):** Rebuild the server image (`docker compose build --no-cache server`) to pull the latest `yt-dlp` release from PyPI.
-- **YouTube bot verification (`Sign in to confirm you're not a bot`) or Reddit login wall (`Reddit blocked the request or requires login`):**
-  1. Export a Netscape `cookies.txt` containing your YouTube and/or Reddit cookies (e.g. using the *"Get cookies.txt LOCALLY"* browser extension — use a throwaway/secondary account if you prefer).
+- **YouTube bot verification (`Sign in to confirm you're not a bot`) or Reddit/Instagram login walls (`requires account authentication` / `Reddit blocked the request or requires login`):**
+  1. Export a Netscape `cookies.txt` containing your YouTube, Reddit, and/or Instagram cookies (e.g. using the *"Get cookies.txt LOCALLY"* browser extension — use a throwaway/secondary account if you prefer).
   2. Save it next to `docker-compose.yml` as `./cookies.txt` (gitignored, and ensure it is readable by the non-root container user `uid 1001`, e.g. `chmod 644 cookies.txt`), uncomment `- ./cookies.txt:/app/cookies.txt:ro` in `docker-compose.yml`, and set `YTDLP_COOKIES_FILE=/app/cookies.txt` in `.env`. (Reddit requests automatically pass `--impersonate chrome` alongside cookies when `curl_cffi` is available.)
   3. Restart the server: `docker compose up -d server`. (The server copies `cookies.txt` to a private per-job temp file in `/tmp` so the read-only mount stays untouched.)
 

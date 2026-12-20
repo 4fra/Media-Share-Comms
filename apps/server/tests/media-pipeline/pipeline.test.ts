@@ -554,7 +554,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       "--retries",
       "2",
       "--use-extractors",
-      "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo,-generic",
+      "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo,instagram,instagram:story,-generic",
       "--",
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s",
     ]);
@@ -1407,6 +1407,34 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
     );
     expect(buildYtDlpMetadataArgs(directVReddIt)).toContain(
+      ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
+    );
+
+    const canonicalInstagram: SafeMediaUrl = {
+      href: "https://www.instagram.com/reel/C1abcDEF234/",
+      hostname: "www.instagram.com",
+      provider: "instagram",
+      resolvedAddresses: ["157.240.1.174"],
+    };
+    const shareInstagram: SafeMediaUrl = {
+      href: "https://www.instagram.com/share/reel/BA123xyz/",
+      hostname: "www.instagram.com",
+      provider: "instagram",
+      resolvedAddresses: ["157.240.1.174"],
+    };
+    const shortInstagram: SafeMediaUrl = {
+      href: "https://instagr.am/p/C1abcDEF234/",
+      hostname: "instagr.am",
+      provider: "instagram",
+      resolvedAddresses: ["157.240.1.174"],
+    };
+    expect(buildYtDlpMetadataArgs(canonicalInstagram)).toContain(
+      ALLOWED_YTDLP_EXTRACTORS,
+    );
+    expect(buildYtDlpMetadataArgs(shareInstagram)).toContain(
+      ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
+    );
+    expect(buildYtDlpMetadataArgs(shortInstagram)).toContain(
       ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
     );
 

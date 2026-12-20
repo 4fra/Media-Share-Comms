@@ -62,7 +62,7 @@ export const envSchema = z.object({
         .filter(Boolean),
     ),
   CLIENT_LATEST_VERSION: z.string().min(1).default("0.1.0"),
-  /** Optional path to a Netscape cookies.txt file passed to yt-dlp (--cookies) for YouTube/Reddit auth. */
+  /** Optional path to a Netscape cookies.txt file passed to yt-dlp (--cookies) for YouTube/Reddit/Instagram auth. */
   YTDLP_COOKIES_FILE: z
     .string()
     .trim()

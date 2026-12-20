@@ -25,13 +25,15 @@ describe("analyzeMediaLinkInput", () => {
     }
   });
 
-  it("detects YouTube, TikTok and Facebook links", () => {
+  it("detects YouTube, TikTok, Facebook and Instagram links", () => {
     const cases = [
       { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", id: "youtube", label: "YouTube" },
       { url: "https://youtu.be/dQw4w9WgXcQ", id: "youtube", label: "YouTube" },
       { url: "https://www.tiktok.com/@user/video/1234567890", id: "tiktok", label: "TikTok" },
       { url: "https://www.facebook.com/watch/?v=123456", id: "facebook", label: "Facebook" },
       { url: "https://fb.watch/abc123/", id: "facebook", label: "Facebook" },
+      { url: "https://www.instagram.com/reel/C1abcDEF234/", id: "instagram", label: "Instagram" },
+      { url: "https://instagr.am/p/C1abcDEF234/", id: "instagram", label: "Instagram" },
     ] as const;
 
     for (const item of cases) {

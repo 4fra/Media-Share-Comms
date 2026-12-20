@@ -482,18 +482,28 @@ export function sanitizePublicErrorMessage(err: unknown): string {
         return "Reddit blocked the request or requires login from this server";
       }
       if (
+        stderrLower.includes("there is no video in this post") ||
+        (stderrLower.includes("[instagram]") &&
+          stderrLower.includes("no video in this post"))
+      ) {
+        return "This Instagram post does not contain a video";
+      }
+      if (
         stderrLower.includes("account authentication is required") ||
         stderrLower.includes("login required") ||
         stderrLower.includes("cookies-from-browser") ||
         stderrLower.includes("sign in to view") ||
-        stderrLower.includes("requires authentication")
+        stderrLower.includes("requires authentication") ||
+        stderrLower.includes("empty media response") ||
+        stderrLower.includes("instagram api is not granting access")
       ) {
         return "This media requires account authentication and cannot be fetched";
       }
       if (
         stderrLower.includes("http error 429") ||
         stderrLower.includes("too many requests") ||
-        stderrLower.includes("rate limit")
+        stderrLower.includes("rate limit") ||
+        stderrLower.includes("rate-limit")
       ) {
         return "The media provider is rate-limiting requests; please try again shortly";
       }

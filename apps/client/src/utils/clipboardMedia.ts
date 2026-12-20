@@ -55,7 +55,7 @@ function normalizeClipboardFile(file: File): File {
 }
 
 /**
- * Extracts either a pasted image/GIF/video file or a supported YouTube/TikTok/Reddit/Facebook
+ * Extracts either a pasted image/GIF/video file or a supported YouTube/TikTok/Reddit/Facebook/Instagram
  * URL from a DOM clipboard DataTransfer object.
  */
 export function extractPastedMedia(

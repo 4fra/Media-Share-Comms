@@ -442,6 +442,17 @@ export function isRedditGateRedirectPath(href: string): boolean {
   }
 }
 
+export function isInstagramGateRedirectPath(href: string): boolean {
+  try {
+    const pathname = new URL(href).pathname;
+    return /^\/(accounts\/login|accounts\/emailsignup|challenge)(\/|$)/i.test(
+      pathname,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const defaultRedirectFetch: RedirectFetchFn = async (
   url,
   method,
@@ -481,7 +492,7 @@ export interface ResolveSafeRedirectsOptions {
 
 /**
  * Resolves HTTP 3xx redirects (e.g. `vm.tiktok.com`, `vt.tiktok.com`, `fb.watch`,
- * `redd.it`, `v.redd.it`, `facebook.com/share/r/...`) safely on the server:
+ * `redd.it`, `v.redd.it`, `facebook.com/share/r/...`, `instagr.am`, `instagram.com/share/...`) safely on the server:
  * - Validates the initial URL AND every redirect target with `assertSafeMediaUrl`
  *   (strict HTTPS, allowlisted provider domain, DNS private-IP rejection).
  * - Enforces a strict hop ceiling (`MAX_REDIRECT_HOPS = 5`) and detects loops.
@@ -543,8 +554,10 @@ export async function resolveSafeMediaRedirects(
 
     const validatedNext = await assertSafeMediaUrl(nextUrl.href, dnsLookup);
     if (
-      current.provider === "reddit" &&
-      isRedditGateRedirectPath(validatedNext.href)
+      (current.provider === "reddit" &&
+        isRedditGateRedirectPath(validatedNext.href)) ||
+      (current.provider === "instagram" &&
+        isInstagramGateRedirectPath(validatedNext.href))
     ) {
       return current;
     }

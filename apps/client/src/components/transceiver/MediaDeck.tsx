@@ -699,8 +699,15 @@ export function MediaDeck({
     };
   }, [historyContextMenu]);
 
+  const isHistoryListVisible =
+    activeTab === "media" &&
+    !channelsModeOpen &&
+    !isVideoRecordingActive &&
+    !stagedClip;
+  const hasActiveQueueOrPlayback = nowPlaying !== null || queue.length > 0;
+
   useLayoutEffect(() => {
-    if (activeTab !== "media") {
+    if (!isHistoryListVisible) {
       return;
     }
     const scrollToBottom = () => {
@@ -711,7 +718,13 @@ export function MediaDeck({
     scrollToBottom();
     const rafId = window.requestAnimationFrame(scrollToBottom);
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeTab, activeRoom?.id, history.length, historyLoading]);
+  }, [
+    isHistoryListVisible,
+    activeRoom?.id,
+    history.length,
+    historyLoading,
+    hasActiveQueueOrPlayback,
+  ]);
 
   useEffect(() => {
     if (activeTab === "media" && activeRoom) {
@@ -2823,9 +2836,6 @@ export function MediaDeck({
                           Nieobsługiwany link
                         </span>
                       </div>
-                      <span style={{ fontSize: 9, opacity: 0.85, whiteSpace: "nowrap" }}>
-                        YT·TT·Reddit·FB
-                      </span>
                     </div>
                   ) : (
                     <div className="hw-provider-pill" role="status">
@@ -2838,9 +2848,6 @@ export function MediaDeck({
                           Oczekuje na link
                         </span>
                       </div>
-                      <span style={{ fontSize: 9, whiteSpace: "nowrap", flexShrink: 0 }}>
-                        YT·TT·Reddit·FB
-                      </span>
                     </div>
                   )}
                 </div>
