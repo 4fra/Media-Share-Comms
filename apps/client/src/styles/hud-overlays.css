@@ -964,7 +964,184 @@ body.chat-overlay-mode #root {
   }
 }
 
+/* ============================================================================
+ * 3. Tactical Voice Packet (RX·VOX) inside Walkie-Talkie HUD
+ * ========================================================================== */
+
+.hud-rx-tag--vox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  text-align: center;
+  flex-shrink: 0;
+  background: var(--hud-amber-bright);
+  color: var(--hud-text-on-amber);
+  box-shadow: 0 0 10px rgba(255, 210, 125, 0.55);
+}
+
+.hud-vox-duration {
+  margin-left: auto;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-amber-bright);
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.hud-vox-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.hud-vox-telemetry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--hud-text-meta);
+}
+
+.hud-vox-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+
+.hud-vox-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hud-amber-dim);
+}
+
+.hud-vox-dot.is-live {
+  background: #4ee88a;
+  box-shadow: 0 0 8px rgba(78, 232, 138, 0.85);
+  animation: hud-vox-pulse 900ms ease-in-out infinite;
+}
+
+.hud-vox-time {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
+
+.hud-vox-visualizer {
+  position: relative;
+  height: 28px;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 4px 6px;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(245, 166, 35, 0.06) 0px,
+      rgba(245, 166, 35, 0.06) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    rgba(6, 9, 7, 0.9);
+  border: 1px solid rgba(245, 166, 35, 0.34);
+  overflow: hidden;
+}
+
+.hud-vox-bar {
+  flex: 1;
+  min-width: 2px;
+  background: rgba(245, 166, 35, 0.28);
+  transition: height 90ms linear, background-color 110ms linear;
+}
+
+.hud-vox-bar.is-passed {
+  background: linear-gradient(
+    to top,
+    rgba(245, 166, 35, 0.78),
+    var(--hud-amber-bright)
+  );
+  box-shadow: 0 0 6px rgba(245, 166, 35, 0.45);
+}
+
+.hud-vox-bar.is-head {
+  background: #fff4df;
+  box-shadow: 0 0 10px rgba(255, 210, 125, 0.9);
+}
+
+.hud-vox-scanline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 22px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 210, 125, 0.32),
+    transparent
+  );
+  pointer-events: none;
+  opacity: 0;
+}
+
+.hud-vox-visualizer.is-live .hud-vox-scanline {
+  opacity: 1;
+  animation: hud-vox-scan 1.6s linear infinite;
+}
+
+.hud-vox-progress-track {
+  width: 100%;
+  height: 3px;
+  background: rgba(245, 166, 35, 0.16);
+  overflow: hidden;
+}
+
+.hud-vox-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--hud-amber), var(--hud-amber-bright));
+  box-shadow: 0 0 6px rgba(245, 166, 35, 0.65);
+  transition: width 120ms linear;
+}
+
+.hud-vox-caption {
+  font-family: var(--hud-font-content);
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--hud-text-main);
+  word-break: break-word;
+}
+
+@keyframes hud-vox-scan {
+  0% {
+    left: -24px;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+@keyframes hud-vox-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .hud-vox-dot.is-live,
+  .hud-vox-visualizer.is-live .hud-vox-scanline,
   .hud-media-frame,
   .hud-media-shell,
   .hud-sender-tag,

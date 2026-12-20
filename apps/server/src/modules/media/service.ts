@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  CHAT_MESSAGE_MAX_LENGTH,
   MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
+  MAX_VOICE_FILE_SIZE_BYTES,
+  MAX_VOICE_FILE_SIZE_MB,
+  chatAudioAttachmentSchema,
   enqueueJobResponseSchema,
   enqueueMediaResponseSchema,
   linkPreviewResponseSchema,
@@ -11,6 +15,7 @@ import {
   uploadMediaFieldsSchema,
   uploadMediaResponseSchema,
   wsServerMediaStatusSchema,
+  type ChatAudioAttachment,
   type EnqueueJobResponse,
   type EnqueueMediaResponse,
   type LinkPreviewResponse,
@@ -26,6 +31,8 @@ import {
   MediaValidationError,
   clampVideoDurationMs,
   clampVideoTrimRange,
+  clampVoiceDurationMs,
+  clampVoiceTrimRange,
   computePreviewDefaultRange,
   resolveImageDisplaySec,
   sanitizePublicErrorMessage,
@@ -34,6 +41,7 @@ import {
 } from "./limits.js";
 import {
   StoragePathError,
+  detectAudioFileMagicBytes,
   detectMediaFileMagicBytes,
   ensureStorageDirectories,
   generateSafeMediaFilename,
@@ -55,6 +63,7 @@ import {
   probeMediaDurationSec,
   probeMediaInfo,
   sanitizeImageOrGif,
+  transcodeAudioToWebm,
   transcodeVideoToWebm,
   type LinkMetadataResult,
   type MediaProcessRunner,
@@ -92,6 +101,26 @@ export interface ProcessUploadInput {
   startSec?: number;
   endSec?: number;
   displaySec?: number;
+}
+
+export interface ProcessVoiceUploadInput {
+  user: MediaSender;
+  roomId: string;
+  tempFilePath: string;
+  originalFileName: string;
+  sizeBytes: number;
+  source?: "voice" | "file";
+  text?: string;
+  title?: string;
+  startSec?: number;
+  endSec?: number;
+  waveform?: number[];
+}
+
+export interface ProcessedVoiceUploadResult {
+  roomId: string;
+  audio: ChatAudioAttachment;
+  text: string;
 }
 
 export interface EnqueueLinkInput {
@@ -582,6 +611,150 @@ export class MediaPipelineService {
       throw err;
     } finally {
       releaseSlot?.();
+      await safeUnlink(input.tempFilePath).catch(() => undefined);
+    }
+  }
+
+  async processUploadedVoiceMessage(
+    input: ProcessVoiceUploadInput,
+  ): Promise<ProcessedVoiceUploadResult> {
+    let outputFullPath: string | null = null;
+
+    try {
+      if (input.sizeBytes <= 0) {
+        throw new MediaValidationError("Uploaded audio file cannot be empty");
+      }
+      if (input.sizeBytes > MAX_VOICE_FILE_SIZE_BYTES) {
+        throw new MediaHttpError(
+          413,
+          "FILE_TOO_LARGE",
+          `Uploaded audio exceeds the maximum limit of ${MAX_VOICE_FILE_SIZE_MB} MB`,
+        );
+      }
+
+      const detected = await detectAudioFileMagicBytes(input.tempFilePath);
+      if (!detected) {
+        throw new MediaHttpError(
+          415,
+          "UNSUPPORTED_MEDIA_TYPE",
+          "Unsupported audio format. Only MP3, WAV, OGG, WebM, M4A, and FLAC files are allowed",
+        );
+      }
+
+      const room = await this.assertRoomAccess(input.roomId, input.user.id);
+
+      const probedInfo = await probeMediaInfo(this.runner, input.tempFilePath);
+      if (probedInfo.hasAudio === false) {
+        throw new MediaValidationError(
+          "Uploaded file does not contain an audio stream",
+        );
+      }
+
+      const voiceTrim = clampVoiceTrimRange({
+        startSec: input.startSec,
+        endSec: input.endSec,
+        sourceDurationSec: probedInfo.durationSec,
+        roomMaxVoiceSec: room.maxVoiceSec,
+      });
+
+      const safeFileName = sanitizeTitle(
+        input.originalFileName,
+        `voice.${detected.extension}`,
+      );
+      const fallbackTitle =
+        path.parse(safeFileName).name.trim() || "Głosówka";
+      const title = sanitizeTitle(input.title, fallbackTitle).slice(0, 120);
+      const cleanText = (input.text ?? "").trim().slice(0, CHAT_MESSAGE_MAX_LENGTH);
+
+      await ensureStorageDirectories(this.storageDir);
+
+      const outputFilename = generateSafeMediaFilename("webm");
+      outputFullPath = resolveSafeStoragePath(this.storageDir, outputFilename);
+
+      await transcodeAudioToWebm(
+        this.runner,
+        input.tempFilePath,
+        outputFullPath,
+        {
+          startSec: voiceTrim.startSec,
+          durationSec: voiceTrim.durationSec,
+        },
+      );
+
+      const outStat = await stat(outputFullPath);
+      if (outStat.size <= 0) {
+        throw new MediaHttpError(
+          502,
+          "MEDIA_PROCESSING_FAILED",
+          "Processed audio file is empty",
+        );
+      }
+      if (outStat.size > MAX_VOICE_FILE_SIZE_BYTES) {
+        throw new MediaHttpError(
+          413,
+          "FILE_TOO_LARGE",
+          `Processed audio exceeds the maximum limit of ${MAX_VOICE_FILE_SIZE_MB} MB`,
+        );
+      }
+
+      const finalDurationSec = await probeMediaDurationSec(
+        this.runner,
+        outputFullPath,
+      );
+      const durationMs = clampVoiceDurationMs(
+        finalDurationSec ?? voiceTrim.durationSec,
+        room.maxVoiceSec,
+      );
+
+      const now = this.now();
+      const expiresAt = new Date(
+        now.getTime() + this.retentionHours * 60 * 60 * 1000,
+      );
+
+      const { mediaItem } = await this.repository.createMediaOnly({
+        roomId: input.roomId,
+        userId: input.user.id,
+        kind: "audio",
+        source: "upload",
+        sourceUrl: null,
+        title,
+        filePath: outputFilename,
+        mimeType: "audio/webm",
+        sizeBytes: outStat.size,
+        durationMs,
+        expiresAt,
+      });
+
+      const sanitizedWaveform = Array.isArray(input.waveform)
+        ? input.waveform
+            .filter((n) => typeof n === "number" && Number.isFinite(n))
+            .slice(0, 48)
+            .map((n) => Math.max(0, Math.min(1, Number(n.toFixed(3)))))
+        : undefined;
+
+      const audio = chatAudioAttachmentSchema.parse({
+        mediaId: mediaItem.id,
+        mediaUrl: `/api/media/${mediaItem.id}`,
+        mimeType: mediaItem.mimeType,
+        durationMs,
+        source: input.source === "file" ? "file" : "voice",
+        title,
+        ...(sanitizedWaveform && sanitizedWaveform.length > 0
+          ? { waveform: sanitizedWaveform }
+          : {}),
+      });
+
+      return {
+        roomId: input.roomId,
+        audio,
+        text: cleanText,
+      };
+    } catch (err) {
+      if (outputFullPath) {
+        await safeUnlink(outputFullPath).catch(() => undefined);
+      }
+      throw err;
+    } finally {
       await safeUnlink(input.tempFilePath).catch(() => undefined);
     }
   }

@@ -12,6 +12,7 @@ import {
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
+  ChatAudioAttachment,
   ChatMessage,
   ClientWsMessage,
   PlaybackPayload,
@@ -865,6 +866,58 @@ export class WsHub implements WsHubCoordinator {
       notifiedClients,
       publishedAt,
     };
+  }
+
+  publishChatAudioMessage(input: {
+    roomId: string;
+    sender: ModerationActor;
+    audio: ChatAudioAttachment;
+    text?: string;
+  }): { ok: true; message: ChatMessage } | { ok: false; code: string; message: string } {
+    const nowMs = this.now();
+    const prevTimestamps = this.userChatTimestamps.get(input.sender.id) ?? [];
+    const recentTimestamps = prevTimestamps.filter(
+      (ts) => nowMs - ts < CHAT_RATE_LIMIT_WINDOW_MS,
+    );
+    if (recentTimestamps.length >= CHAT_RATE_LIMIT_MAX_MESSAGES) {
+      this.userChatTimestamps.set(input.sender.id, recentTimestamps);
+      return {
+        ok: false,
+        code: "CHAT_RATE_LIMITED",
+        message:
+          "Wysyłasz za szybko — odczekaj chwilę przed kolejną wiadomością.",
+      };
+    }
+
+    recentTimestamps.push(nowMs);
+    this.userChatTimestamps.set(input.sender.id, recentTimestamps);
+
+    const chatMessage: ChatMessage = {
+      id: randomUUID(),
+      roomId: input.roomId,
+      sender: {
+        id: input.sender.id,
+        username: input.sender.username,
+      },
+      text: (input.text ?? "").trim(),
+      audio: input.audio,
+      createdAt: new Date(nowMs).toISOString(),
+    };
+
+    const history = this.roomChatHistory.get(input.roomId) ?? [];
+    history.push(chatMessage);
+    if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
+      history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
+    }
+    this.roomChatHistory.set(input.roomId, history);
+
+    this.broadcastToRoom(input.roomId, {
+      type: "chat:message",
+      message: chatMessage,
+      serverTimeMs: nowMs,
+    });
+
+    return { ok: true, message: chatMessage };
   }
 
   shutdown(): void {

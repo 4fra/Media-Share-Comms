@@ -1,4 +1,9 @@
-import type { PresenceStatus, UserRole } from "@media-share/shared";
+import type {
+  ChatAudioAttachment,
+  ChatMessage,
+  PresenceStatus,
+  UserRole,
+} from "@media-share/shared";
 import type { ServerModuleContext } from "../../types.js";
 
 export interface ModerationActor {
@@ -85,6 +90,12 @@ export interface WsHubCoordinator {
   broadcastClientUpdate(
     input: BroadcastClientUpdateInput,
   ): BroadcastClientUpdateResult;
+  publishChatAudioMessage(input: {
+    roomId: string;
+    sender: ModerationActor;
+    audio: ChatAudioAttachment;
+    text?: string;
+  }): { ok: true; message: ChatMessage } | { ok: false; code: string; message: string };
 }
 
 const wsHubRegistry = new WeakMap<ServerModuleContext, WsHubCoordinator>();

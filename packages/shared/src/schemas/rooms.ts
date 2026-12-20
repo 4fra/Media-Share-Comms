@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_ROOM_CLIP_LIMIT_SEC,
+  MIN_ROOM_VOICE_LIMIT_SEC,
 } from "../constants.js";
 import {
   isoDateStringSchema,
@@ -30,6 +32,18 @@ export const roomMaxClipSecSchema = z
     `Room clip limit cannot exceed ${MAX_VIDEO_DURATION_SEC}s`,
   );
 
+export const roomMaxVoiceSecSchema = z
+  .number()
+  .int()
+  .min(
+    MIN_ROOM_VOICE_LIMIT_SEC,
+    `Room voice limit must be at least ${MIN_ROOM_VOICE_LIMIT_SEC}s`,
+  )
+  .max(
+    MAX_VOICE_DURATION_SEC,
+    `Room voice limit cannot exceed ${MAX_VOICE_DURATION_SEC}s`,
+  );
+
 export const roomSummarySchema = z.object({
   id: uuidSchema,
   slug: z.string().min(1).max(64),
@@ -38,6 +52,7 @@ export const roomSummarySchema = z.object({
   hasPassword: z.boolean(),
   ownerId: uuidSchema.nullable(),
   maxClipSec: roomMaxClipSecSchema,
+  maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
   memberCount: z.number().int().min(0),
   createdAt: isoDateStringSchema,
 });
@@ -62,6 +77,7 @@ export const createRoomRequestSchema = z.object({
   name: roomNameSchema,
   password: roomPasswordSchema.optional(),
   maxClipSec: roomMaxClipSecSchema.default(MAX_VIDEO_DURATION_SEC),
+  maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
 });
 export type CreateRoomRequest = z.infer<typeof createRoomRequestSchema>;
 
@@ -90,6 +106,7 @@ export const updateRoomSettingsRequestSchema = z
   .object({
     name: roomNameSchema.optional(),
     maxClipSec: roomMaxClipSecSchema.optional(),
+    maxVoiceSec: roomMaxVoiceSecSchema.optional(),
     /** Pass string to set/change password, null to make room open, omit to keep unchanged. */
     password: roomPasswordSchema.nullable().optional(),
   })
@@ -97,6 +114,7 @@ export const updateRoomSettingsRequestSchema = z
     (data) =>
       data.name !== undefined ||
       data.maxClipSec !== undefined ||
+      data.maxVoiceSec !== undefined ||
       data.password !== undefined,
     { message: "At least one room setting must be provided" },
   );

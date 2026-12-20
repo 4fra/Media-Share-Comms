@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_ROOM_CLIP_LIMIT_SEC,
+  MIN_ROOM_VOICE_LIMIT_SEC,
   changeServerPasswordRequestSchema,
   createRoomRequestSchema,
   updateRoomSettingsRequestSchema,
@@ -39,6 +41,7 @@ export function CreateRoomModal({
   const [isPrivate, setIsPrivate] = useState(false);
   const [password, setPassword] = useState("");
   const [maxClipSec, setMaxClipSec] = useState(MAX_VIDEO_DURATION_SEC);
+  const [maxVoiceSec, setMaxVoiceSec] = useState(MAX_VOICE_DURATION_SEC);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +52,7 @@ export function CreateRoomModal({
     const payload = {
       name: name.trim(),
       maxClipSec,
+      maxVoiceSec,
       password: isPrivate ? password : undefined,
     };
 
@@ -128,6 +132,25 @@ export function CreateRoomModal({
               />
               <span className="hw-field-hint">
                 Zakres: {MIN_ROOM_CLIP_LIMIT_SEC}s – {MAX_VIDEO_DURATION_SEC}s
+              </span>
+            </label>
+
+            <label className="hw-field-label">
+              <span>
+                Maksymalna długość głosówki (MSG):{" "}
+                <strong style={{ color: "#f5a623" }}>{maxVoiceSec}s</strong>
+              </span>
+              <input
+                type="range"
+                className="hw-range"
+                min={MIN_ROOM_VOICE_LIMIT_SEC}
+                max={MAX_VOICE_DURATION_SEC}
+                step={1}
+                value={maxVoiceSec}
+                onChange={(e) => setMaxVoiceSec(Number(e.target.value))}
+              />
+              <span className="hw-field-hint">
+                Zakres: {MIN_ROOM_VOICE_LIMIT_SEC}s – {MAX_VOICE_DURATION_SEC}s
               </span>
             </label>
 
@@ -278,6 +301,9 @@ export function RoomSettingsModal({
 }: RoomSettingsModalProps) {
   const [name, setName] = useState(room.name);
   const [maxClipSec, setMaxClipSec] = useState(room.maxClipSec);
+  const [maxVoiceSec, setMaxVoiceSec] = useState(
+    room.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
+  );
   const [passwordMode, setPasswordMode] = useState<PasswordChangeMode>("keep");
   const [roomPassword, setRoomPassword] = useState("");
   const [roomSaving, setRoomSaving] = useState(false);
@@ -302,6 +328,9 @@ export function RoomSettingsModal({
     }
     if (maxClipSec !== room.maxClipSec) {
       payload.maxClipSec = maxClipSec;
+    }
+    if (maxVoiceSec !== (room.maxVoiceSec ?? MAX_VOICE_DURATION_SEC)) {
+      payload.maxVoiceSec = maxVoiceSec;
     }
     if (passwordMode === "set") {
       payload.password = roomPassword;
@@ -426,6 +455,22 @@ export function RoomSettingsModal({
                 step={1}
                 value={maxClipSec}
                 onChange={(e) => setMaxClipSec(Number(e.target.value))}
+              />
+            </label>
+
+            <label className="hw-field-label">
+              <span>
+                Maksymalna długość głosówki (MSG):{" "}
+                <strong style={{ color: "#f5a623" }}>{maxVoiceSec}s</strong>
+              </span>
+              <input
+                type="range"
+                className="hw-range"
+                min={MIN_ROOM_VOICE_LIMIT_SEC}
+                max={MAX_VOICE_DURATION_SEC}
+                step={1}
+                value={maxVoiceSec}
+                onChange={(e) => setMaxVoiceSec(Number(e.target.value))}
               />
             </label>
 

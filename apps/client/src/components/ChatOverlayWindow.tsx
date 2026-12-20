@@ -1,9 +1,86 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
+import {
+  loadAudioSettings,
+  loadAuthToken,
+  loadServerUrl,
+} from "../services/storage";
+import { resolveAuthenticatedMediaUrl } from "../utils/mediaLimits";
 import "../styles/hud-overlays.css";
 
 const OVERLAY_MESSAGE_TTL_MS = 7000;
+const VOICE_OVERLAY_MIN_TTL_MS = 4500;
+const VOICE_OVERLAY_EXIT_BUFFER_MS = 2000;
+const VOX_BAR_COUNT = 24;
+export const MAX_CHAT_OVERLAY_ITEMS = 24;
+
+function isVoiceFileSource(audio: NonNullable<ChatMessage["audio"]>): boolean {
+  if (audio.source === "file") {
+    return true;
+  }
+  if (audio.source === "voice") {
+    return false;
+  }
+  const t = audio.title?.trim().toLowerCase() ?? "";
+  return t.length > 0 && t !== "głosówka";
+}
+
+/**
+ * Computes how long a Walkie-Talkie overlay packet remains visible.
+ * Voice messages stay visible for their full audio duration plus exit buffer.
+ */
+export function computeChatOverlayTtlMs(message: ChatMessage): number {
+  if (message.audio) {
+    return Math.max(
+      VOICE_OVERLAY_MIN_TTL_MS,
+      message.audio.durationMs + VOICE_OVERLAY_EXIT_BUFFER_MS,
+    );
+  }
+  return OVERLAY_MESSAGE_TTL_MS;
+}
+
+function formatVoiceSec(msOrSec: number, isMs = false): string {
+  const totalSec = Math.max(0, Math.round(isMs ? msOrSec / 1000 : msOrSec));
+  const min = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return `${String(min).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function resolveVoiceMediaUrl(rawMediaUrl: string): string {
+  if (/^https?:\/\//i.test(rawMediaUrl.trim())) {
+    return rawMediaUrl.trim();
+  }
+  return resolveAuthenticatedMediaUrl(
+    loadServerUrl(),
+    rawMediaUrl,
+    loadAuthToken() ?? "",
+  );
+}
+
+function buildBaselineBars(waveform?: readonly number[]): number[] {
+  if (waveform && waveform.length > 0) {
+    const out: number[] = [];
+    for (let i = 0; i < VOX_BAR_COUNT; i += 1) {
+      const idx = Math.min(
+        waveform.length - 1,
+        Math.floor((i / VOX_BAR_COUNT) * waveform.length),
+      );
+      out.push(Math.max(0.14, Math.min(1, waveform[idx] ?? 0.3)));
+    }
+    return out;
+  }
+  return Array.from({ length: VOX_BAR_COUNT }, (_, i) =>
+    Number((0.22 + 0.55 * Math.abs(Math.sin((i + 1) * 0.62))).toFixed(3)),
+  );
+}
 
 /**
  * Adds a Walkie-Talkie message to the screen overlay stack, deduplicating by `id`
@@ -12,7 +89,7 @@ const OVERLAY_MESSAGE_TTL_MS = 7000;
 export function pushWalkieTalkieOverlayItem(
   items: readonly ChatMessage[],
   message: ChatMessage,
-  maxItems = 4,
+  maxItems = MAX_CHAT_OVERLAY_ITEMS,
 ): ChatMessage[] {
   if (maxItems <= 0) {
     return [];
@@ -134,26 +211,274 @@ function TypewriterPacketText({ text }: { text: string }) {
   );
 }
 
+interface TacticalVoicePacketBodyProps {
+  message: ChatMessage;
+  shouldPlay: boolean;
+  onPlaybackEnded: (messageId: string) => void;
+}
+
+function TacticalVoicePacketBody({
+  message,
+  shouldPlay,
+  onPlaybackEnded,
+}: TacticalVoicePacketBodyProps) {
+  const audio = message.audio!;
+  const isFileSource = isVoiceFileSource(audio);
+  const waveformBars = useRef<number[]>(buildBaselineBars(audio.waveform));
+  const [currentSec, setCurrentSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(audio.durationMs / 1000);
+  const [playState, setPlayState] = useState<"queued" | "playing" | "ended">(
+    shouldPlay ? "playing" : "queued",
+  );
+  const [pulsePhase, setPulsePhase] = useState(0);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const endedReportedRef = useRef(false);
+
+  const resolvedUrl = resolveVoiceMediaUrl(audio.mediaUrl);
+
+  const reportEnded = useCallback(() => {
+    if (endedReportedRef.current) {
+      return;
+    }
+    endedReportedRef.current = true;
+    setPlayState("ended");
+    onPlaybackEnded(message.id);
+  }, [message.id, onPlaybackEnded]);
+
+  // Apply user's saved volume & mute settings
+  useEffect(() => {
+    const syncVolume = () => {
+      const el = audioRef.current;
+      if (!el) {
+        return;
+      }
+      const settings = loadAudioSettings();
+      el.muted = settings.muted;
+      el.volume = Math.max(0, Math.min(1, settings.volume));
+    };
+    syncVolume();
+    window.addEventListener("storage", syncVolume);
+    return () => {
+      window.removeEventListener("storage", syncVolume);
+    };
+  }, []);
+
+  // Start playback when it is this packet's turn in the sequential queue.
+  // Deliberately NO crossOrigin / AudioContext MediaElementSource so WebView2
+  // plays audio directly with full volume even without user gesture or CORS headers.
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || !shouldPlay || endedReportedRef.current) {
+      return;
+    }
+
+    const attemptPlay = () => {
+      if (endedReportedRef.current || !audioRef.current) {
+        return;
+      }
+      const settings = loadAudioSettings();
+      audioRef.current.muted = settings.muted;
+      audioRef.current.volume = Math.max(0, Math.min(1, settings.volume));
+      setPlayState("playing");
+      void audioRef.current.play().catch(() => {
+        // Retry once audio is ready if initial play raced with loading
+      });
+    };
+
+    const handleCanPlay = () => {
+      if (audioRef.current && audioRef.current.paused && !endedReportedRef.current) {
+        attemptPlay();
+      }
+    };
+
+    el.addEventListener("canplay", handleCanPlay);
+    attemptPlay();
+
+    return () => {
+      el.removeEventListener("canplay", handleCanPlay);
+    };
+  }, [shouldPlay]);
+
+  // Subtle living shimmer on the actual recorded waveform bars while playing
+  useEffect(() => {
+    if (playState !== "playing" || prefersReducedMotion()) {
+      return;
+    }
+    const tick = (now: number) => {
+      setPulsePhase(now / 260);
+      rafRef.current = window.requestAnimationFrame(tick);
+    };
+    rafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [playState]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+    };
+  }, []);
+
+  const progressRatio =
+    playState === "ended"
+      ? 1
+      : durationSec > 0
+        ? Math.max(0, Math.min(1, currentSec / durationSec))
+        : 0;
+  const progressPct = progressRatio * 100;
+  const playheadIdx = Math.min(
+    waveformBars.current.length - 1,
+    Math.floor(progressRatio * waveformBars.current.length),
+  );
+  const caption =
+    message.text.trim().length > 0
+      ? message.text.trim()
+      : audio.title && audio.title.trim().toLowerCase() !== "głosówka"
+        ? audio.title.trim()
+        : "";
+  const modeLabel = isFileSource ? "FILE" : "VOX";
+
+  return (
+    <div className="hud-vox-body">
+      <audio
+        ref={audioRef}
+        src={resolvedUrl}
+        preload="auto"
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setDurationSec(d);
+          }
+        }}
+        onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+        onEnded={reportEnded}
+        onError={reportEnded}
+      />
+
+      <div className="hud-vox-telemetry">
+        <span className="hud-vox-status">
+          <span
+            className={`hud-vox-dot${playState === "playing" ? " is-live" : ""}`}
+            aria-hidden="true"
+          />
+          {playState === "playing"
+            ? `${modeLabel} ACTIVE`
+            : playState === "queued"
+              ? `${modeLabel} QUEUED`
+              : `${modeLabel} COMPLETE`}
+        </span>
+        <span className="hud-vox-time">
+          {formatVoiceSec(currentSec)} / {formatVoiceSec(durationSec)}
+        </span>
+      </div>
+
+      <div
+        className={`hud-vox-visualizer${playState === "playing" ? " is-live" : ""}`}
+        aria-hidden="true"
+      >
+        <div className="hud-vox-scanline" />
+        {waveformBars.current.map((baseVal, idx) => {
+          const isPassed = idx / waveformBars.current.length <= progressRatio;
+          const distFromHead = Math.abs(idx - playheadIdx);
+          const subtleBreath =
+            playState === "playing"
+              ? distFromHead === 0
+                ? 1 + 0.16 * Math.abs(Math.sin(pulsePhase * 1.4))
+                : distFromHead === 1
+                  ? 1 + 0.08 * Math.abs(Math.sin(pulsePhase + idx * 0.5))
+                  : 1 + 0.03 * Math.sin(pulsePhase * 0.8 + idx * 0.4)
+              : 1;
+          const heightPct = Math.max(
+            14,
+            Math.min(100, Math.round(baseVal * subtleBreath * 100)),
+          );
+          return (
+            <span
+              key={idx}
+              className={`hud-vox-bar${isPassed ? " is-passed" : ""}${
+                playState === "playing" && distFromHead === 0 ? " is-head" : ""
+              }`}
+              style={{ height: `${heightPct}%` }}
+            />
+          );
+        })}
+      </div>
+
+      <div className="hud-vox-progress-track" aria-hidden="true">
+        <div
+          className="hud-vox-progress-fill"
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
+
+      {caption && <div className="hud-vox-caption">{caption}</div>}
+    </div>
+  );
+}
+
 interface WalkieTalkieOverlayStackProps {
   messages: readonly ChatMessage[];
   standalone?: boolean;
+  onPruneOldest?: (messageId: string) => void;
 }
 
 /**
- * Bottom-right Tactical Comms Packet stack for Walkie-Talkie messages.
+ * Bottom-right Tactical Comms Packet stack for Walkie-Talkie text & voice messages.
  * Supports both standalone Tauri click-through window and browser fallback.
+ * Messages stack up to the full screen height and only prune the oldest item
+ * once the stack exceeds the available viewport height.
  */
 export function WalkieTalkieOverlayStack({
-                                           messages,
-                                           standalone = false,
-                                         }: WalkieTalkieOverlayStackProps) {
+  messages,
+  standalone = false,
+  onPruneOldest,
+}: WalkieTalkieOverlayStackProps) {
+  const [completedVoiceIds, setCompletedVoiceIds] = useState<string[]>([]);
+  const stackRef = useRef<HTMLDivElement | null>(null);
+
+  const handleVoiceEnded = useCallback((id: string) => {
+    setCompletedVoiceIds((prev) =>
+      prev.includes(id) ? prev : [...prev.slice(-32), id],
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = stackRef.current;
+    if (!el || messages.length <= 1 || !onPruneOldest) {
+      return;
+    }
+    const maxHeight = Math.max(
+      160,
+      window.innerHeight - (standalone ? 14 : 36),
+    );
+    if (el.scrollHeight > maxHeight) {
+      const oldest = messages[0];
+      if (oldest) {
+        onPruneOldest(oldest.id);
+      }
+    }
+  }, [messages, onPruneOldest, standalone]);
+
   if (messages.length === 0) {
     return null;
   }
 
-  const ttlStyle = {
-    "--hud-ttl-ms": `${OVERLAY_MESSAGE_TTL_MS}ms`,
-  } as CSSProperties;
+  // First active voice message that hasn't finished yet gets playback priority
+  const activeVoiceId =
+    messages.find(
+      (m) => Boolean(m.audio) && !completedVoiceIds.includes(m.id),
+    )?.id ?? null;
 
   return (
     <aside
@@ -161,9 +486,15 @@ export function WalkieTalkieOverlayStack({
       aria-live="polite"
       aria-label="Nakładka Walkie-Talkie"
     >
-      <div className="hud-chat-stack">
+      <div ref={stackRef} className="hud-chat-stack">
         {messages.map((msg) => {
           const timeStr = formatBurstTime(msg.createdAt);
+          const isVoice = Boolean(msg.audio);
+          const isFile = msg.audio ? isVoiceFileSource(msg.audio) : false;
+          const ttlStyle = {
+            "--hud-ttl-ms": `${computeChatOverlayTtlMs(msg)}ms`,
+          } as CSSProperties;
+
           return (
             <div
               key={msg.id}
@@ -176,17 +507,35 @@ export function WalkieTalkieOverlayStack({
                   <div className="hud-packet-inner">
                     <div className="hud-packet-header-wrap">
                       <header className="hud-packet-header">
-                        <span className="hud-rx-tag">RX</span>
+                        <span
+                          className={`hud-rx-tag${isVoice ? " hud-rx-tag--vox" : ""}`}
+                        >
+                          {isVoice ? (isFile ? "RX·FILE" : "RX·VOX") : "RX"}
+                        </span>
                         {timeStr && (
                           <span className="hud-packet-time">// {timeStr}</span>
                         )}
                         <span className="hud-packet-sender">
                           {msg.sender.username}
                         </span>
+                        {msg.audio && (
+                          <span className="hud-vox-duration">
+                            {formatVoiceSec(msg.audio.durationMs, true)}
+                          </span>
+                        )}
                       </header>
                     </div>
                     <div className="hud-packet-body-wrap">
-                      <TypewriterPacketText key={msg.id} text={msg.text} />
+                      {msg.audio ? (
+                        <TacticalVoicePacketBody
+                          key={msg.id}
+                          message={msg}
+                          shouldPlay={activeVoiceId === msg.id}
+                          onPlaybackEnded={handleVoiceEnded}
+                        />
+                      ) : (
+                        <TypewriterPacketText key={msg.id} text={msg.text} />
+                      )}
                     </div>
                     <div className="hud-packet-ttl-slot" aria-hidden="true">
                       <div className="hud-packet-ttl-track">
@@ -228,7 +577,11 @@ export function ChatOverlayWindow() {
       }
       hadMessagesRef.current = true;
       setMessages((prev) => {
-        const next = pushWalkieTalkieOverlayItem(prev, message, 4);
+        const next = pushWalkieTalkieOverlayItem(
+          prev,
+          message,
+          MAX_CHAT_OVERLAY_ITEMS,
+        );
         const activeIds = new Set(next.map((item) => item.id));
         for (const [id, timerId] of timersRef.current.entries()) {
           if (!activeIds.has(id)) {
@@ -254,7 +607,7 @@ export function ChatOverlayWindow() {
           }
           return remaining;
         });
-      }, OVERLAY_MESSAGE_TTL_MS);
+      }, computeChatOverlayTtlMs(message));
 
       timersRef.current.set(message.id, timerId);
     };
@@ -295,9 +648,24 @@ export function ChatOverlayWindow() {
     };
   }, []);
 
+  const handlePruneOldest = useCallback((messageId: string) => {
+    const timer = timersRef.current.get(messageId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(messageId);
+    }
+    setMessages((prev) => prev.filter((item) => item.id !== messageId));
+  }, []);
+
   if (messages.length === 0) {
     return null;
   }
 
-  return <WalkieTalkieOverlayStack messages={messages} standalone />;
+  return (
+    <WalkieTalkieOverlayStack
+      messages={messages}
+      standalone
+      onPruneOldest={handlePruneOldest}
+    />
+  );
 }

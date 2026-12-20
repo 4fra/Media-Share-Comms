@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   StoragePathError,
+  detectAudioFromMagicBytes,
   detectMediaFromMagicBytes,
   generateSafeMediaFilename,
   resolveSafeStoragePath,
@@ -131,6 +132,51 @@ describe("Magic Bytes & Safe Storage (magicBytes.ts)", () => {
       expect(detectMediaFromMagicBytes(heic)).toBeNull();
       expect(detectMediaFromMagicBytes(Buffer.alloc(0))).toBeNull();
       expect(detectMediaFromMagicBytes(Buffer.from("ab"))).toBeNull();
+    });
+  });
+
+  describe("detectAudioFromMagicBytes", () => {
+    it("detects MP3 (ID3 and MPEG sync), WAV, OGG, FLAC, WebM, and M4A", () => {
+      expect(
+        detectAudioFromMagicBytes(Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "latin1")),
+      ).toEqual({ kind: "audio", mimeType: "audio/mpeg", extension: "mp3" });
+
+      expect(
+        detectAudioFromMagicBytes(Buffer.from([0xff, 0xfb, 0x90, 0x64])),
+      ).toEqual({ kind: "audio", mimeType: "audio/mpeg", extension: "mp3" });
+
+      expect(
+        detectAudioFromMagicBytes(Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "latin1")),
+      ).toEqual({ kind: "audio", mimeType: "audio/wav", extension: "wav" });
+
+      expect(
+        detectAudioFromMagicBytes(Buffer.from("OggS\x00\x02\x00\x00", "latin1")),
+      ).toEqual({ kind: "audio", mimeType: "audio/ogg", extension: "ogg" });
+
+      expect(
+        detectAudioFromMagicBytes(Buffer.from("fLaC\x00\x00\x00\x22", "latin1")),
+      ).toEqual({ kind: "audio", mimeType: "audio/flac", extension: "flac" });
+
+      expect(
+        detectAudioFromMagicBytes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f])),
+      ).toEqual({ kind: "audio", mimeType: "audio/webm", extension: "webm" });
+
+      const m4a = Buffer.from([
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20,
+      ]);
+      expect(detectAudioFromMagicBytes(m4a)).toEqual({
+        kind: "audio",
+        mimeType: "audio/mp4",
+        extension: "m4a",
+      });
+    });
+
+    it("rejects non-audio files (PNG, ELF, HTML)", () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+      expect(detectAudioFromMagicBytes(png)).toBeNull();
+      expect(detectAudioFromMagicBytes(elf)).toBeNull();
+      expect(detectAudioFromMagicBytes(Buffer.from("<html></html>"))).toBeNull();
     });
   });
 

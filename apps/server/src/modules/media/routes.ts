@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -5,15 +6,19 @@ import path from "node:path";
 import {
   MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
+  MAX_VOICE_FILE_SIZE_BYTES,
   enqueueMediaRequestSchema,
   getMediaParamsSchema,
   linkPreviewRequestSchema,
   roomHistoryQuerySchema,
   roomIdParamsSchema,
+  uploadVoiceMessageResponseSchema,
   uuidSchema,
+  type ChatMessage,
 } from "@media-share/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AuthenticatedContext, ServerModuleContext } from "../../types.js";
+import { getWsHub } from "../ws/coordinator.js";
 import {
   MediaHttpError,
   MediaValidationError,
@@ -332,6 +337,153 @@ export function registerMediaRoutes(
       });
 
       return reply.code(201).send(result);
+    } catch (err) {
+      if (tempFilePath !== null) {
+        await safeUnlink(tempFilePath).catch(() => undefined);
+      }
+      return handleRouteError(request, reply, err);
+    }
+  });
+
+  // POST /api/chat/voice
+  app.post("/api/chat/voice", async (request, reply) => {
+    const authCtx = await requireAuth(request, reply, ctx);
+    if (!authCtx) {
+      return reply;
+    }
+
+    if (!request.isMultipart()) {
+      return sendApiError(
+        reply,
+        400,
+        "VALIDATION_ERROR",
+        "Request must be multipart/form-data",
+      );
+    }
+
+    let tempFilePath: string | null = null;
+    let originalFileName = "voice";
+    let uploadedBytes = 0;
+    const fields: Record<string, string> = {};
+
+    try {
+      const { tmpRoot } = await ensureStorageDirectories(
+        ctx.env.MEDIA_STORAGE_DIR,
+      );
+
+      for await (const part of request.parts()) {
+        if (part.type === "file") {
+          if (tempFilePath !== null) {
+            part.file.resume();
+            throw new MediaValidationError(
+              "Only one audio file can be uploaded per request",
+            );
+          }
+
+          originalFileName = part.filename || "voice";
+          const candidatePath = path.join(
+            tmpRoot,
+            generateSafeMediaFilename("tmp"),
+          );
+          tempFilePath = candidatePath;
+          uploadedBytes = await streamUploadPartToTempFile(
+            part.file,
+            candidatePath,
+            MAX_VOICE_FILE_SIZE_BYTES,
+          );
+        } else {
+          fields[part.fieldname] =
+            typeof part.value === "string"
+              ? part.value
+              : String(part.value ?? "");
+        }
+      }
+
+      if (tempFilePath === null) {
+        throw new MediaValidationError("An audio file must be uploaded");
+      }
+
+      const roomIdCheck = uuidSchema.safeParse(fields.roomId);
+      if (!roomIdCheck.success) {
+        throw new MediaValidationError("A valid roomId UUID is required");
+      }
+
+      const startSec = parseOptionalNumericField(fields.startSec, "startSec");
+      const endSec = parseOptionalNumericField(fields.endSec, "endSec");
+      const rawTitle = fields.title?.trim();
+      const title = rawTitle && rawTitle.length > 0 ? rawTitle : undefined;
+      const rawText = fields.text?.trim();
+      const text = rawText && rawText.length > 0 ? rawText : undefined;
+      const source: "voice" | "file" =
+        fields.source === "file" ? "file" : "voice";
+
+      let waveform: number[] | undefined;
+      if (fields.waveform && fields.waveform.trim().length > 0) {
+        try {
+          const parsedWaveform = JSON.parse(fields.waveform) as unknown;
+          if (Array.isArray(parsedWaveform)) {
+            waveform = parsedWaveform.filter(
+              (v): v is number => typeof v === "number" && Number.isFinite(v),
+            );
+          }
+        } catch {
+          // Ignore malformed optional waveform
+        }
+      }
+
+      const filePathToProcess = tempFilePath;
+      tempFilePath = null;
+
+      const processed = await service.processUploadedVoiceMessage({
+        user: {
+          id: authCtx.user.id,
+          username: authCtx.user.username,
+        },
+        roomId: roomIdCheck.data,
+        tempFilePath: filePathToProcess,
+        originalFileName,
+        sizeBytes: uploadedBytes,
+        source,
+        text,
+        title,
+        startSec,
+        endSec,
+        waveform,
+      });
+
+      const wsHub = getWsHub(ctx);
+      let chatMessage: ChatMessage;
+      if (wsHub) {
+        const published = wsHub.publishChatAudioMessage({
+          roomId: processed.roomId,
+          sender: {
+            id: authCtx.user.id,
+            username: authCtx.user.username,
+          },
+          audio: processed.audio,
+          text: processed.text,
+        });
+        if (!published.ok) {
+          return sendApiError(reply, 429, published.code, published.message);
+        }
+        chatMessage = published.message;
+      } else {
+        chatMessage = {
+          id: randomUUID(),
+          roomId: processed.roomId,
+          sender: {
+            id: authCtx.user.id,
+            username: authCtx.user.username,
+          },
+          text: processed.text,
+          audio: processed.audio,
+          createdAt: new Date().toISOString(),
+        };
+      }
+
+      return reply
+        .code(201)
+        .send(uploadVoiceMessageResponseSchema.parse({ message: chatMessage }));
     } catch (err) {
       if (tempFilePath !== null) {
         await safeUnlink(tempFilePath).catch(() => undefined);

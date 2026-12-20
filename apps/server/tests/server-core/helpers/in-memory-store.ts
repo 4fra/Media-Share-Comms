@@ -3,6 +3,7 @@ import {
   DEFAULT_ROOM_NAME,
   DEFAULT_ROOM_SLUG,
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   serverWsMessageSchema,
 } from "@media-share/shared";
 import type {
@@ -147,6 +148,7 @@ export class InMemoryStore
       passwordHash: null,
       ownerId: adminUser?.id ?? null,
       maxClipSec: MAX_VIDEO_DURATION_SEC,
+      maxVoiceSec: MAX_VOICE_DURATION_SEC,
       createdAt: nowDate,
       updatedAt: nowDate,
     };
@@ -367,6 +369,7 @@ export class InMemoryStore
       passwordHash: params.passwordHash,
       ownerId: params.ownerId,
       maxClipSec: params.maxClipSec,
+      maxVoiceSec: params.maxVoiceSec,
       createdAt: nowDate,
       updatedAt: nowDate,
     };
@@ -390,6 +393,10 @@ export class InMemoryStore
         params.maxClipSec !== undefined
           ? params.maxClipSec
           : existing.maxClipSec,
+      maxVoiceSec:
+        params.maxVoiceSec !== undefined
+          ? params.maxVoiceSec
+          : existing.maxVoiceSec,
       passwordHash:
         params.passwordHash !== undefined
           ? params.passwordHash

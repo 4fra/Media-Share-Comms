@@ -19,9 +19,9 @@ pub const MIN_UI_SCALE: f64 = 0.6;
 pub const MAX_UI_SCALE: f64 = 1.2;
 
 pub const MAIN_WINDOW_WIDTH_LOGICAL: f64 = 500.0;
-pub const MAIN_WINDOW_HEIGHT_LOGICAL: f64 = 990.0;
+pub const MAIN_WINDOW_HEIGHT_LOGICAL: f64 = 1000.0;
 pub const MAIN_WINDOW_MIN_WIDTH_LOGICAL: f64 = 460.0;
-pub const MAIN_WINDOW_MIN_HEIGHT_LOGICAL: f64 = 810.0;
+pub const MAIN_WINDOW_MIN_HEIGHT_LOGICAL: f64 = 820.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UiScaleFile {

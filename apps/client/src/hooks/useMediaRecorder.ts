@@ -1,0 +1,675 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export type RecorderMode = "video" | "audio";
+export type RecorderStatus =
+  | "idle"
+  | "requesting"
+  | "ready"
+  | "recording"
+  | "paused"
+  | "stopped"
+  | "error";
+
+export interface RecordedResult {
+  file: File;
+  objectUrl: string;
+  durationSec: number;
+  mimeType: string;
+  waveform: number[];
+}
+
+export interface UseMediaRecorderOptions {
+  mode: RecorderMode;
+  maxDurationSec: number;
+  onFinished?: (result: RecordedResult) => void;
+}
+
+// Prefer VP8+Opus over VP9 for WebView2/Chromium MediaRecorder stability
+// (VP9 software encoding frequently produces broken clusters/seeks in WebView2).
+const VIDEO_MIME_CANDIDATES = [
+  "video/webm;codecs=vp8,opus",
+  "video/webm",
+  "video/mp4",
+  "video/webm;codecs=vp9,opus",
+];
+
+const AUDIO_MIME_CANDIDATES = [
+  "audio/webm;codecs=opus",
+  "audio/ogg;codecs=opus",
+  "audio/webm",
+  "audio/mp4",
+];
+
+function pickSupportedMimeType(mode: RecorderMode): string | undefined {
+  if (typeof MediaRecorder === "undefined") {
+    return undefined;
+  }
+  const candidates =
+    mode === "video" ? VIDEO_MIME_CANDIDATES : AUDIO_MIME_CANDIDATES;
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return undefined;
+}
+
+function downsampleWaveform(samples: readonly number[], targetBins = 32): number[] {
+  if (samples.length === 0) {
+    return [];
+  }
+  if (samples.length <= targetBins) {
+    return samples.map((v) => Number(Math.max(0.08, Math.min(1, v)).toFixed(3)));
+  }
+  const out: number[] = [];
+  const step = samples.length / targetBins;
+  for (let i = 0; i < targetBins; i += 1) {
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let peak = 0;
+    for (let j = start; j < end && j < samples.length; j += 1) {
+      const val = samples[j] ?? 0;
+      if (val > peak) {
+        peak = val;
+      }
+    }
+    out.push(Number(Math.max(0.08, Math.min(1, peak)).toFixed(3)));
+  }
+  return out;
+}
+
+function formatRecordingDate(date: Date): string {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const min = String(date.getMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}_${hh}-${min}`;
+}
+
+function mapMediaDeviceError(err: unknown, mode: RecorderMode): string {
+  if (err instanceof DOMException) {
+    if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+      return mode === "video"
+        ? "Brak uprawnień do kamery lub mikrofonu. Zezwól na dostęp w ustawieniach systemu/przeglądarki."
+        : "Brak uprawnień do mikrofonu. Zezwól na dostęp w ustawieniach systemu/przeglądarki.";
+    }
+    if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+      return mode === "video"
+        ? "Nie znaleziono kamery lub mikrofonu."
+        : "Nie znaleziono mikrofonu.";
+    }
+    if (err.name === "NotReadableError" || err.name === "TrackStartError") {
+      return mode === "video"
+        ? "Kamera lub mikrofon są obecnie używane przez inną aplikację."
+        : "Mikrofon jest obecnie używany przez inną aplikację.";
+    }
+    if (err.name === "OverconstrainedError") {
+      return "Nie udało się uruchomić urządzenia nagrywającego w wymaganej konfiguracji.";
+    }
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return "Nie udało się rozpocząć nagrywania.";
+}
+
+export function useMediaRecorder({
+  mode,
+  maxDurationSec,
+  onFinished,
+}: UseMediaRecorderOptions) {
+  const [status, setStatus] = useState<RecorderStatus>("idle");
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [hasAudioTrack, setHasAudioTrack] = useState(true);
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const timerIdRef = useRef<number | null>(null);
+  const activeSegmentStartRef = useRef<number | null>(null);
+  const accumulatedMsRef = useRef<number>(0);
+  const statusRef = useRef<RecorderStatus>("idle");
+  const cancelledRef = useRef<boolean>(false);
+  const waveformSamplesRef = useRef<number[]>([]);
+  const lastSampleTsRef = useRef<number>(0);
+  const pendingStopResolverRef = useRef<((res: RecordedResult | null) => void) | null>(null);
+  const onFinishedRef = useRef(onFinished);
+  const maxDurationSecRef = useRef(maxDurationSec);
+
+  onFinishedRef.current = onFinished;
+  maxDurationSecRef.current = maxDurationSec;
+
+  const setStatusSynced = useCallback((next: RecorderStatus) => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
+
+  const stopTimer = useCallback(() => {
+    if (timerIdRef.current !== null) {
+      window.clearInterval(timerIdRef.current);
+      timerIdRef.current = null;
+    }
+  }, []);
+
+  const stopMeterAndTimers = useCallback(() => {
+    stopTimer();
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
+    analyserRef.current = null;
+    setMicLevel(0);
+  }, [stopTimer]);
+
+  const releaseStream = useCallback(() => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+    setStream(null);
+  }, []);
+
+  const computeCurrentElapsedMs = useCallback((): number => {
+    const segStart = activeSegmentStartRef.current;
+    if (segStart !== null && statusRef.current === "recording") {
+      return accumulatedMsRef.current + Math.max(0, performance.now() - segStart);
+    }
+    return accumulatedMsRef.current;
+  }, []);
+
+  const stop = useCallback((): Promise<RecordedResult | null> => {
+    const recorder = recorderRef.current;
+    if (
+      !recorder ||
+      (recorder.state !== "recording" && recorder.state !== "paused")
+    ) {
+      return Promise.resolve(null);
+    }
+
+    if (activeSegmentStartRef.current !== null && statusRef.current === "recording") {
+      accumulatedMsRef.current += Math.max(
+        0,
+        performance.now() - activeSegmentStartRef.current,
+      );
+      activeSegmentStartRef.current = null;
+    }
+
+    return new Promise<RecordedResult | null>((resolve) => {
+      pendingStopResolverRef.current = resolve;
+      try {
+        recorder.stop();
+      } catch {
+        pendingStopResolverRef.current = null;
+        stopMeterAndTimers();
+        releaseStream();
+        setStatusSynced("idle");
+        resolve(null);
+      }
+    });
+  }, [releaseStream, setStatusSynced, stopMeterAndTimers]);
+
+  const cancel = useCallback(() => {
+    cancelledRef.current = true;
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (
+      recorder &&
+      (recorder.state === "recording" || recorder.state === "paused")
+    ) {
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore stop errors during cancel
+      }
+    }
+    if (pendingStopResolverRef.current) {
+      pendingStopResolverRef.current(null);
+      pendingStopResolverRef.current = null;
+    }
+    stopMeterAndTimers();
+    releaseStream();
+    chunksRef.current = [];
+    waveformSamplesRef.current = [];
+    accumulatedMsRef.current = 0;
+    activeSegmentStartRef.current = null;
+    setElapsedMs(0);
+    setError(null);
+    setStatusSynced("idle");
+  }, [releaseStream, setStatusSynced, stopMeterAndTimers]);
+
+  const beginMediaRecorderOnStream = useCallback(
+    (mediaStream: MediaStream) => {
+      chunksRef.current = [];
+      waveformSamplesRef.current = [];
+      accumulatedMsRef.current = 0;
+      lastSampleTsRef.current = 0;
+      setElapsedMs(0);
+
+      const chosenMime = pickSupportedMimeType(mode);
+      let recorder: MediaRecorder;
+      try {
+        recorder = chosenMime
+          ? new MediaRecorder(mediaStream, {
+              mimeType: chosenMime,
+              ...(mode === "video"
+                ? { videoBitsPerSecond: 1_500_000, audioBitsPerSecond: 96_000 }
+                : { audioBitsPerSecond: 64_000 }),
+            })
+          : new MediaRecorder(mediaStream);
+      } catch (err) {
+        stopMeterAndTimers();
+        releaseStream();
+        setError(mapMediaDeviceError(err, mode));
+        setStatusSynced("error");
+        return;
+      }
+
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        stopMeterAndTimers();
+        releaseStream();
+        recorderRef.current = null;
+        setError("Wystąpił błąd podczas nagrywania.");
+        setStatusSynced("error");
+        if (pendingStopResolverRef.current) {
+          pendingStopResolverRef.current(null);
+          pendingStopResolverRef.current = null;
+        }
+      };
+
+      recorder.onstop = () => {
+        stopMeterAndTimers();
+        releaseStream();
+        recorderRef.current = null;
+
+        if (cancelledRef.current) {
+          chunksRef.current = [];
+          if (pendingStopResolverRef.current) {
+            pendingStopResolverRef.current(null);
+            pendingStopResolverRef.current = null;
+          }
+          return;
+        }
+
+        const finalMime =
+          recorder.mimeType ||
+          chosenMime ||
+          (mode === "video" ? "video/webm" : "audio/webm");
+        const blob = new Blob(chunksRef.current, { type: finalMime });
+        chunksRef.current = [];
+
+        const totalMs = Math.max(500, accumulatedMsRef.current);
+        const durationSec = Math.max(0.5, Math.round(totalMs / 100) / 10);
+        const ext = finalMime.includes("mp4")
+          ? mode === "video"
+            ? "mp4"
+            : "m4a"
+          : finalMime.includes("ogg")
+            ? "ogg"
+            : "webm";
+        const dateStamp = formatRecordingDate(new Date());
+        const fileName =
+          mode === "video"
+            ? `${dateStamp}-TRANSMITION.${ext}`
+            : `glosowka-${dateStamp}.${ext}`;
+        const file = new File([blob], fileName, { type: finalMime });
+        const objectUrl = URL.createObjectURL(blob);
+        const waveform = downsampleWaveform(waveformSamplesRef.current, 32);
+
+        const result: RecordedResult = {
+          file,
+          objectUrl,
+          durationSec,
+          mimeType: finalMime,
+          waveform,
+        };
+
+        setStatusSynced("stopped");
+        if (pendingStopResolverRef.current) {
+          const resolver = pendingStopResolverRef.current;
+          pendingStopResolverRef.current = null;
+          resolver(result);
+        }
+        onFinishedRef.current?.(result);
+      };
+
+      activeSegmentStartRef.current = performance.now();
+      setStatusSynced("recording");
+      recorder.start();
+
+      timerIdRef.current = window.setInterval(() => {
+        const current = computeCurrentElapsedMs();
+        setElapsedMs(current);
+        const limitMs = Math.max(1, maxDurationSecRef.current) * 1000;
+        if (statusRef.current === "recording" && current >= limitMs) {
+          void stop();
+        }
+      }, 100);
+    },
+    [
+      computeCurrentElapsedMs,
+      mode,
+      releaseStream,
+      setStatusSynced,
+      stop,
+      stopMeterAndTimers,
+    ],
+  );
+
+  const attachMicMeter = useCallback((mediaStream: MediaStream) => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
+    analyserRef.current = null;
+
+    if (mediaStream.getAudioTracks().length === 0) {
+      return;
+    }
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) {
+        return;
+      }
+      const audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(mediaStream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.65;
+      source.connect(analyser);
+      audioCtxRef.current = audioCtx;
+      analyserRef.current = analyser;
+
+      const dataArray = new Uint8Array(analyser.fftSize);
+      const tickMeter = () => {
+        if (!analyserRef.current) {
+          return;
+        }
+        if (statusRef.current === "paused") {
+          setMicLevel(0);
+        } else {
+          analyserRef.current.getByteTimeDomainData(dataArray);
+          let sumSq = 0;
+          for (let i = 0; i < dataArray.length; i += 1) {
+            const centered = ((dataArray[i] ?? 128) - 128) / 128;
+            sumSq += centered * centered;
+          }
+          const rms = Math.sqrt(sumSq / dataArray.length);
+          const normalized = Math.min(1, Math.pow(rms * 3.6, 0.78));
+          setMicLevel(normalized);
+
+          const now = performance.now();
+          if (
+            statusRef.current === "recording" &&
+            now - lastSampleTsRef.current >= 90
+          ) {
+            lastSampleTsRef.current = now;
+            waveformSamplesRef.current.push(normalized);
+          }
+        }
+        rafIdRef.current = window.requestAnimationFrame(tickMeter);
+      };
+      rafIdRef.current = window.requestAnimationFrame(tickMeter);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  /**
+   * Opens camera/microphone stream and live VU meter.
+   * When `autoStart` is true (e.g. MSG voice), recording begins immediately;
+   * otherwise enters `ready` standby state until `startRecording()` is called.
+   */
+  const prepare = useCallback(
+    async (options?: { autoStart?: boolean }) => {
+      if (
+        statusRef.current === "requesting" ||
+        statusRef.current === "ready" ||
+        statusRef.current === "recording" ||
+        statusRef.current === "paused"
+      ) {
+        return;
+      }
+
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== "function"
+      ) {
+        setError(
+          "Twoja przeglądarka lub system nie obsługuje nagrywania z urządzeń.",
+        );
+        setStatusSynced("error");
+        return;
+      }
+
+      if (typeof MediaRecorder === "undefined") {
+        setError(
+          "Nagrywanie MediaRecorder nie jest obsługiwane w tym środowisku.",
+        );
+        setStatusSynced("error");
+        return;
+      }
+
+      cancelledRef.current = false;
+      setError(null);
+      setElapsedMs(0);
+      accumulatedMsRef.current = 0;
+      activeSegmentStartRef.current = null;
+      chunksRef.current = [];
+      waveformSamplesRef.current = [];
+      lastSampleTsRef.current = 0;
+      setStatusSynced("requesting");
+
+      let mediaStream: MediaStream;
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia(
+          mode === "video"
+            ? {
+                video: {
+                  width: { ideal: 960 },
+                  height: { ideal: 540 },
+                  frameRate: { ideal: 30, max: 30 },
+                },
+                audio: {
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                },
+              }
+            : {
+                video: false,
+                audio: {
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                },
+              },
+        );
+      } catch (err) {
+        if (cancelledRef.current) {
+          return;
+        }
+        setError(mapMediaDeviceError(err, mode));
+        setStatusSynced("error");
+        return;
+      }
+
+      if (cancelledRef.current) {
+        for (const track of mediaStream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+
+      streamRef.current = mediaStream;
+      setStream(mediaStream);
+      setHasAudioTrack(mediaStream.getAudioTracks().length > 0);
+      attachMicMeter(mediaStream);
+
+      if (options?.autoStart) {
+        beginMediaRecorderOnStream(mediaStream);
+      } else {
+        setStatusSynced("ready");
+      }
+    },
+    [attachMicMeter, beginMediaRecorderOnStream, mode, setStatusSynced],
+  );
+
+  /**
+   * Starts MediaRecorder capture from `ready` standby state.
+   * For video, reacquires a fresh MediaStream so Chromium/WebView2 resets WebM
+   * frame timestamps to 0.0s instead of carrying over standby preview elapsed time.
+   */
+  const startRecording = useCallback(async () => {
+    const existingStream = streamRef.current;
+    if (!existingStream || statusRef.current !== "ready") {
+      return;
+    }
+
+    if (mode === "video") {
+      for (const track of existingStream.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+      try {
+        const freshStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 960 },
+            height: { ideal: 540 },
+            frameRate: { ideal: 30, max: 30 },
+          },
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        if (cancelledRef.current) {
+          for (const track of freshStream.getTracks()) {
+            track.stop();
+          }
+          return;
+        }
+        streamRef.current = freshStream;
+        setStream(freshStream);
+        setHasAudioTrack(freshStream.getAudioTracks().length > 0);
+        attachMicMeter(freshStream);
+        beginMediaRecorderOnStream(freshStream);
+      } catch (err) {
+        stopMeterAndTimers();
+        releaseStream();
+        setError(mapMediaDeviceError(err, mode));
+        setStatusSynced("error");
+      }
+      return;
+    }
+
+    beginMediaRecorderOnStream(existingStream);
+  }, [
+    attachMicMeter,
+    beginMediaRecorderOnStream,
+    mode,
+    releaseStream,
+    setStatusSynced,
+    stopMeterAndTimers,
+  ]);
+
+  const pause = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state !== "recording") {
+      return;
+    }
+    if (activeSegmentStartRef.current !== null) {
+      accumulatedMsRef.current += Math.max(
+        0,
+        performance.now() - activeSegmentStartRef.current,
+      );
+      activeSegmentStartRef.current = null;
+      setElapsedMs(accumulatedMsRef.current);
+    }
+    try {
+      recorder.pause();
+      setStatusSynced("paused");
+    } catch {
+      // Some platforms may not support pause
+    }
+  }, [setStatusSynced]);
+
+  const resume = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state !== "paused") {
+      return;
+    }
+    try {
+      recorder.resume();
+      activeSegmentStartRef.current = performance.now();
+      setStatusSynced("recording");
+    } catch {
+      // Ignore resume errors
+    }
+  }, [setStatusSynced]);
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      if (
+        recorder &&
+        (recorder.state === "recording" || recorder.state === "paused")
+      ) {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopMeterAndTimers();
+      releaseStream();
+    };
+  }, [releaseStream, stopMeterAndTimers]);
+
+  return {
+    status,
+    stream,
+    elapsedMs,
+    elapsedSec: elapsedMs / 1000,
+    micLevel,
+    hasAudioTrack,
+    error,
+    prepare,
+    startRecording,
+    pause,
+    resume,
+    stop,
+    cancel,
+  };
+}

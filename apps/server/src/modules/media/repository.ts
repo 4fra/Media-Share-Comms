@@ -38,6 +38,7 @@ export const DELETED_USER_FALLBACK: MediaSender = {
 export interface RoomAccessRecord {
   id: string;
   maxClipSec: number;
+  maxVoiceSec: number;
 }
 
 export interface CreateMediaAndEnqueueInput {
@@ -76,6 +77,9 @@ export interface MediaRepository {
   createMediaAndEnqueue: (
     input: CreateMediaAndEnqueueInput,
   ) => Promise<{ mediaItem: MediaItemRow; queueEntry: QueueEntryRow }>;
+  createMediaOnly: (
+    input: CreateMediaAndEnqueueInput,
+  ) => Promise<{ mediaItem: MediaItemRow }>;
   enqueueExistingMedia: (input: {
     roomId: string;
     mediaItemId: string;
@@ -147,6 +151,7 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
         .select({
           id: rooms.id,
           maxClipSec: rooms.maxClipSec,
+          maxVoiceSec: rooms.maxVoiceSec,
         })
         .from(rooms)
         .where(eq(rooms.id, roomId))
@@ -192,6 +197,33 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
           ),
         );
       return Number(row?.activeCount ?? 0);
+    },
+
+    async createMediaOnly(
+      input: CreateMediaAndEnqueueInput,
+    ): Promise<{ mediaItem: MediaItemRow }> {
+      const [mediaItem] = await db
+        .insert(mediaItems)
+        .values({
+          roomId: input.roomId,
+          uploadedByUserId: input.userId,
+          kind: input.kind,
+          source: input.source,
+          sourceUrl: input.sourceUrl,
+          title: input.title,
+          filePath: input.filePath,
+          mimeType: input.mimeType,
+          sizeBytes: input.sizeBytes,
+          durationMs: input.durationMs,
+          expiresAt: input.expiresAt,
+        })
+        .returning();
+
+      if (!mediaItem) {
+        throw new Error("Failed to insert media item");
+      }
+
+      return { mediaItem };
     },
 
     async createMediaAndEnqueue(

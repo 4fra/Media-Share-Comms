@@ -4,6 +4,7 @@ import {
   DEFAULT_ROOM_NAME,
   DEFAULT_ROOM_SLUG,
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
 } from "@media-share/shared";
 import argon2 from "argon2";
 import { eq } from "drizzle-orm";
@@ -117,6 +118,7 @@ export async function runSeed(
         passwordHash: null,
         ownerId: adminUserId,
         maxClipSec: MAX_VIDEO_DURATION_SEC,
+        maxVoiceSec: MAX_VOICE_DURATION_SEC,
       })
       .onConflictDoNothing({ target: rooms.slug })
       .returning({ id: rooms.id });

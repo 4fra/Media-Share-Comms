@@ -5,6 +5,12 @@ export const MIN_VIDEO_DURATION_SEC = 1;
 export const MAX_VIDEO_DURATION_SEC = 60;
 export const MIN_ROOM_CLIP_LIMIT_SEC = 5;
 
+export const MIN_VOICE_DURATION_SEC = 1;
+export const MAX_VOICE_DURATION_SEC = 60;
+export const MIN_ROOM_VOICE_LIMIT_SEC = 5;
+export const MAX_VOICE_FILE_SIZE_MB = 15;
+export const MAX_VOICE_FILE_SIZE_BYTES = MAX_VOICE_FILE_SIZE_MB * 1024 * 1024;
+
 export const MIN_IMAGE_DISPLAY_SEC = 3;
 export const MAX_IMAGE_DISPLAY_SEC = 15;
 export const DEFAULT_IMAGE_DISPLAY_SEC = 5;
@@ -71,6 +77,15 @@ export const ALLOWED_IMAGE_MIME_TYPES = [
   "image/png",
   "image/webp",
   "image/gif",
+] as const;
+
+export const ALLOWED_AUDIO_MIME_TYPES = [
+  "audio/mpeg",
+  "audio/wav",
+  "audio/ogg",
+  "audio/webm",
+  "audio/mp4",
+  "audio/flac",
 ] as const;
 
 export const ALLOWED_UPLOAD_MIME_TYPES = [

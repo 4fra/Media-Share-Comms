@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CHAT_ROOM_HISTORY_LIMIT,
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
+  MIN_VOICE_DURATION_SEC,
   PREBUFFER_LEAD_MS,
 } from "@media-share/shared";
 import type {
@@ -22,7 +24,9 @@ import { AuthScreen } from "./components/AuthScreen";
 import type { StartupAuthState } from "./components/AuthScreen";
 import {
   ChatOverlayWindow,
+  MAX_CHAT_OVERLAY_ITEMS,
   WalkieTalkieOverlayStack,
+  computeChatOverlayTtlMs,
   pushWalkieTalkieOverlayItem,
 } from "./components/ChatOverlayWindow";
 import type { ActiveMediaJob } from "./components/MediaComposer";
@@ -53,6 +57,7 @@ import type {
   LcdNotice,
   SubmitFilePayload,
   SubmitLinkPayload,
+  SubmitVoicePayload,
 } from "./components/transceiver/MediaDeck";
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
@@ -196,6 +201,7 @@ function MainApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
   const [mediaSubmitting, setMediaSubmitting] = useState(false);
+  const [voiceSubmitting, setVoiceSubmitting] = useState(false);
   const [transientNotice, setTransientNotice] = useState<string | null>(null);
   const transientNoticeTimerRef = useRef<number | null>(null);
   const [incomingDropFile, setIncomingDropFile] = useState<IncomingDropFile | null>(
@@ -303,39 +309,42 @@ function MainApp() {
     chatOverlayIdsRef.current = [];
   }, []);
 
-  const scheduleChatOverlayExitSound = useCallback((messageId: string) => {
-    const prevIds = chatOverlayIdsRef.current;
-    const nextIds = prevIds.includes(messageId)
-      ? prevIds.slice(-4)
-      : [...prevIds, messageId].slice(-4);
-    chatOverlayIdsRef.current = nextIds;
+  const scheduleChatOverlayExitSound = useCallback(
+    (messageId: string, ttlMs = CHAT_OVERLAY_TTL_MS) => {
+      const prevIds = chatOverlayIdsRef.current;
+      const nextIds = prevIds.includes(messageId)
+        ? prevIds.slice(-MAX_CHAT_OVERLAY_ITEMS)
+        : [...prevIds, messageId].slice(-MAX_CHAT_OVERLAY_ITEMS);
+      chatOverlayIdsRef.current = nextIds;
 
-    const activeIdSet = new Set(nextIds);
-    for (const [id, timerId] of chatOverlayOutTimersRef.current.entries()) {
-      if (!activeIdSet.has(id)) {
-        window.clearTimeout(timerId);
-        chatOverlayOutTimersRef.current.delete(id);
+      const activeIdSet = new Set(nextIds);
+      for (const [id, timerId] of chatOverlayOutTimersRef.current.entries()) {
+        if (!activeIdSet.has(id)) {
+          window.clearTimeout(timerId);
+          chatOverlayOutTimersRef.current.delete(id);
+        }
       }
-    }
 
-    const existingTimer = chatOverlayOutTimersRef.current.get(messageId);
-    if (existingTimer !== undefined) {
-      window.clearTimeout(existingTimer);
-    }
-
-    const delayMs = Math.max(0, CHAT_OVERLAY_TTL_MS - CHAT_OVERLAY_EXIT_LEAD_MS);
-    const timerId = window.setTimeout(() => {
-      chatOverlayOutTimersRef.current.delete(messageId);
-      chatOverlayIdsRef.current = chatOverlayIdsRef.current.filter(
-        (id) => id !== messageId,
-      );
-      if (presenceRef.current !== "afk") {
-        retroSounds.playMessageOut();
+      const existingTimer = chatOverlayOutTimersRef.current.get(messageId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
       }
-    }, delayMs);
 
-    chatOverlayOutTimersRef.current.set(messageId, timerId);
-  }, []);
+      const delayMs = Math.max(0, ttlMs - CHAT_OVERLAY_EXIT_LEAD_MS);
+      const timerId = window.setTimeout(() => {
+        chatOverlayOutTimersRef.current.delete(messageId);
+        chatOverlayIdsRef.current = chatOverlayIdsRef.current.filter(
+          (id) => id !== messageId,
+        );
+        if (presenceRef.current !== "afk") {
+          retroSounds.playMessageOut();
+        }
+      }, delayMs);
+
+      chatOverlayOutTimersRef.current.set(messageId, timerId);
+    },
+    [],
+  );
 
   const clearAllChatOverlays = useCallback(() => {
     clearChatOverlayOutTimers();
@@ -349,7 +358,11 @@ function MainApp() {
 
   const pushBrowserChatOverlay = useCallback((message: ChatMessage) => {
     setBrowserChatOverlayItems((prev) => {
-      const next = pushWalkieTalkieOverlayItem(prev, message, 4);
+      const next = pushWalkieTalkieOverlayItem(
+        prev,
+        message,
+        MAX_CHAT_OVERLAY_ITEMS,
+      );
       const nextIds = new Set(next.map((item) => item.id));
       for (const [id, timerId] of browserChatOverlayTimersRef.current.entries()) {
         if (!nextIds.has(id)) {
@@ -365,12 +378,13 @@ function MainApp() {
       window.clearTimeout(existingTimer);
     }
 
+    const ttlMs = computeChatOverlayTtlMs(message);
     const timerId = window.setTimeout(() => {
       browserChatOverlayTimersRef.current.delete(message.id);
       setBrowserChatOverlayItems((prev) =>
         prev.filter((item) => item.id !== message.id),
       );
-    }, CHAT_OVERLAY_TTL_MS);
+    }, ttlMs);
 
     browserChatOverlayTimersRef.current.set(message.id, timerId);
   }, []);
@@ -1381,7 +1395,10 @@ function MainApp() {
             });
             if (presenceRef.current !== "afk") {
               retroSounds.playMessageIn();
-              scheduleChatOverlayExitSound(msg.message.id);
+              scheduleChatOverlayExitSound(
+                msg.message.id,
+                computeChatOverlayTtlMs(msg.message),
+              );
               if (isTauri) {
                 void nativeBridge.pushChatOverlayMessage(msg.message);
               } else {
@@ -2016,6 +2033,58 @@ function MainApp() {
     }
   }
 
+  async function handleSendVoiceMessage(
+    payload: SubmitVoicePayload,
+  ): Promise<boolean> {
+    if (!activeRoom || !token || voiceSubmitting) {
+      return false;
+    }
+    setVoiceSubmitting(true);
+    setBannerError(null);
+    const displayLabel = payload.title?.trim() || "Głosówka";
+    showTransientNotice(`Wysyłanie głosówki: ${displayLabel}`, 12000);
+    try {
+      const roomMaxVoice = Math.max(
+        MIN_VOICE_DURATION_SEC,
+        Math.min(
+          MAX_VOICE_DURATION_SEC,
+          activeRoom.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
+        ),
+      );
+      const startSec = Math.max(0, payload.startSec ?? 0);
+      const endSec = Math.max(
+        startSec + MIN_VOICE_DURATION_SEC,
+        Math.min(startSec + roomMaxVoice, payload.endSec ?? roomMaxVoice),
+      );
+      await apiClient.uploadVoiceMessage(serverBaseUrl, token, {
+        file: payload.file,
+        roomId: activeRoom.id,
+        source: payload.source,
+        ...(payload.title ? { title: payload.title } : {}),
+        ...(payload.text ? { text: payload.text } : {}),
+        startSec,
+        endSec,
+        ...(payload.waveform && payload.waveform.length > 0
+          ? { waveform: payload.waveform }
+          : {}),
+      });
+      retroSounds.playMessageOut();
+      showTransientNotice("Wysłano wiadomość głosową.", 2500);
+      return true;
+    } catch (err) {
+      retroSounds.playErrorBonk();
+      setTransientNotice(null);
+      setBannerError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Nie udało się wysłać wiadomości głosowej.",
+      );
+      return false;
+    } finally {
+      setVoiceSubmitting(false);
+    }
+  }
+
   // --- Auth screen ---
   if (!user || !token) {
     return (
@@ -2592,6 +2661,7 @@ function MainApp() {
           activeJobs={activeJobs}
           chatMessages={chatMessages}
           mediaSubmitting={mediaSubmitting}
+          voiceSubmitting={voiceSubmitting}
           notice={lcdNotice}
           incomingDropFile={incomingDropFile}
           onDismissNotice={() => {
@@ -2628,11 +2698,24 @@ function MainApp() {
             void handleModClearQueue();
           }}
           onSendChatMessage={handleSendChatMessage}
+          onSendVoiceMessage={handleSendVoiceMessage}
         />
       </WalkieTalkieShell>
 
       {!isTauri && browserChatOverlayItems.length > 0 && (
-        <WalkieTalkieOverlayStack messages={browserChatOverlayItems} />
+        <WalkieTalkieOverlayStack
+          messages={browserChatOverlayItems}
+          onPruneOldest={(messageId) => {
+            const timer = browserChatOverlayTimersRef.current.get(messageId);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              browserChatOverlayTimersRef.current.delete(messageId);
+            }
+            setBrowserChatOverlayItems((prev) =>
+              prev.filter((item) => item.id !== messageId),
+            );
+          }}
+        />
       )}
 
       {!isTauri && (

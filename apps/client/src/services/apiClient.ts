@@ -34,6 +34,7 @@ import {
   updateRoomSettingsRequestSchema,
   updateRoomSettingsResponseSchema,
   uploadMediaResponseSchema,
+  uploadVoiceMessageResponseSchema,
   voteSkipRequestSchema,
   voteSkipResponseSchema,
 } from "@media-share/shared";
@@ -74,6 +75,7 @@ import type {
   UpdateRoomSettingsRequest,
   UpdateRoomSettingsResponse,
   UploadMediaResponse,
+  UploadVoiceMessageResponse,
   VoteSkipRequest,
   VoteSkipResponse,
 } from "@media-share/shared";
@@ -127,6 +129,17 @@ export interface UploadLocalMediaParams {
   startSec?: number;
   endSec?: number;
   displaySec?: number;
+}
+
+export interface UploadVoiceMessageParams {
+  file: File;
+  roomId: string;
+  source?: "voice" | "file";
+  title?: string;
+  text?: string;
+  startSec?: number;
+  endSec?: number;
+  waveform?: number[];
 }
 
 interface ParseableSchema<T> {
@@ -508,6 +521,65 @@ export const apiClient = {
         response.status,
         "INVALID_RESPONSE",
         "Nieprawidłowa odpowiedź serwera po wysłaniu pliku.",
+      );
+    }
+    return parsed.data;
+  },
+
+  async uploadVoiceMessage(
+    baseUrl: string,
+    token: string,
+    params: UploadVoiceMessageParams,
+  ): Promise<UploadVoiceMessageResponse> {
+    const formData = new FormData();
+    formData.append("roomId", params.roomId);
+    if (params.source) {
+      formData.append("source", params.source);
+    }
+    if (params.title && params.title.trim().length > 0) {
+      formData.append("title", params.title.trim());
+    }
+    if (params.text && params.text.trim().length > 0) {
+      formData.append("text", params.text.trim());
+    }
+    if (params.startSec !== undefined && params.endSec !== undefined) {
+      formData.append("startSec", String(params.startSec));
+      formData.append("endSec", String(params.endSec));
+    }
+    if (params.waveform && params.waveform.length > 0) {
+      formData.append("waveform", JSON.stringify(params.waveform));
+    }
+    formData.append("file", params.file, params.file.name);
+
+    let response: Response;
+    try {
+      response = await fetch(buildApiUrl(baseUrl, "/api/chat/voice"), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+        },
+        body: formData,
+      });
+    } catch {
+      throw new ApiClientError(
+        0,
+        "NETWORK_ERROR",
+        "Błąd połączenia podczas wysyłania głosówki.",
+      );
+    }
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    const raw: unknown = await response.json();
+    const parsed = uploadVoiceMessageResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiClientError(
+        response.status,
+        "INVALID_RESPONSE",
+        "Nieprawidłowa odpowiedź serwera po wysłaniu głosówki.",
       );
     }
     return parsed.data;

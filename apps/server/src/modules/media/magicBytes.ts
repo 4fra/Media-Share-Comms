@@ -2,16 +2,24 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, unlink } from "node:fs/promises";
 import path from "node:path";
 import type {
+  ALLOWED_AUDIO_MIME_TYPES,
   ALLOWED_UPLOAD_MIME_TYPES,
   MediaKind,
 } from "@media-share/shared";
 
 export type AllowedUploadMimeType = (typeof ALLOWED_UPLOAD_MIME_TYPES)[number];
+export type AllowedAudioMimeType = (typeof ALLOWED_AUDIO_MIME_TYPES)[number];
 
 export interface DetectedMediaFormat {
   kind: MediaKind;
   mimeType: AllowedUploadMimeType;
   extension: "mp4" | "mov" | "webm" | "mkv" | "jpg" | "png" | "webp" | "gif";
+}
+
+export interface DetectedAudioFormat {
+  kind: "audio";
+  mimeType: AllowedAudioMimeType;
+  extension: "mp3" | "wav" | "ogg" | "webm" | "m4a" | "flac";
 }
 
 export type SafeOutputExtension = "webm" | "webp" | "png" | "gif" | "tmp";
@@ -30,7 +38,23 @@ const GIF87A_MAGIC = [0x47, 0x49, 0x46, 0x38, 0x37, 0x61] as const;
 const GIF89A_MAGIC = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61] as const;
 const RIFF_MAGIC = [0x52, 0x49, 0x46, 0x46] as const;
 const WEBP_MAGIC = [0x57, 0x45, 0x42, 0x50] as const;
+const WAVE_MAGIC = [0x57, 0x41, 0x56, 0x45] as const;
 const FTYP_MAGIC = [0x66, 0x74, 0x79, 0x70] as const;
+const ID3_MAGIC = [0x49, 0x44, 0x33] as const;
+const OGG_MAGIC = [0x4f, 0x67, 0x67, 0x53] as const;
+const FLAC_MAGIC = [0x66, 0x4c, 0x61, 0x43] as const;
+
+const ALLOWED_AUDIO_MP4_BRANDS = new Set<string>([
+  "M4A ",
+  "M4B ",
+  "isom",
+  "iso2",
+  "mp41",
+  "mp42",
+  "dash",
+  "3gp4",
+  "3gp5",
+]);
 
 const ALLOWED_MP4_MAJOR_BRANDS = new Set<string>([
   "isom",
@@ -175,6 +199,88 @@ export async function detectMediaFileMagicBytes(
       return null;
     }
     return detectMediaFromMagicBytes(buffer.subarray(0, bytesRead));
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Detects an allowed audio format strictly by inspecting file header magic bytes.
+ * Supports MP3 (ID3 or MPEG frame sync), WAV (RIFF..WAVE), OGG, FLAC, WebM/Opus (EBML), and M4A/MP4 audio.
+ */
+export function detectAudioFromMagicBytes(
+  header: Uint8Array,
+): DetectedAudioFormat | null {
+  if (header.length < 3) {
+    return null;
+  }
+
+  // MP3 with ID3v2 tag: "ID3"
+  if (matchesBytesAt(header, 0, ID3_MAGIC)) {
+    return { kind: "audio", mimeType: "audio/mpeg", extension: "mp3" };
+  }
+
+  // Raw MP3 MPEG-1/2 Layer III frame sync: 0xFF followed by 0xE0..0xFF (specifically E2/E3/F2/F3/FA/FB)
+  const b0 = header[0] ?? 0;
+  const b1 = header[1] ?? 0;
+  if (b0 === 0xff && (b1 & 0xe0) === 0xe0 && (b1 & 0x06) !== 0) {
+    return { kind: "audio", mimeType: "audio/mpeg", extension: "mp3" };
+  }
+
+  // WAV: RIFF....WAVE
+  if (
+    header.length >= 12 &&
+    matchesBytesAt(header, 0, RIFF_MAGIC) &&
+    matchesBytesAt(header, 8, WAVE_MAGIC)
+  ) {
+    return { kind: "audio", mimeType: "audio/wav", extension: "wav" };
+  }
+
+  // OGG (Opus/Vorbis): "OggS"
+  if (matchesBytesAt(header, 0, OGG_MAGIC)) {
+    return { kind: "audio", mimeType: "audio/ogg", extension: "ogg" };
+  }
+
+  // FLAC: "fLaC"
+  if (matchesBytesAt(header, 0, FLAC_MAGIC)) {
+    return { kind: "audio", mimeType: "audio/flac", extension: "flac" };
+  }
+
+  // WebM / Matroska audio (EBML): 1A 45 DF A3
+  if (matchesBytesAt(header, 0, EBML_MAGIC)) {
+    return { kind: "audio", mimeType: "audio/webm", extension: "webm" };
+  }
+
+  // M4A / MP4 audio: ISO BMFF `ftyp` box at offset 4
+  if (header.length >= 12 && matchesBytesAt(header, 4, FTYP_MAGIC)) {
+    const view = new DataView(header.buffer, header.byteOffset, 4);
+    const boxSize = view.getUint32(0, false);
+    if (boxSize !== 0 && boxSize !== 1 && boxSize < 12) {
+      return null;
+    }
+    const majorBrand = readAsciiSlice(header, 8, 12);
+    if (ALLOWED_AUDIO_MP4_BRANDS.has(majorBrand)) {
+      return { kind: "audio", mimeType: "audio/mp4", extension: "m4a" };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Reads the first 64 bytes of a file on disk and validates its audio magic bytes.
+ */
+export async function detectAudioFileMagicBytes(
+  filePath: string,
+): Promise<DetectedAudioFormat | null> {
+  const handle = await open(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(64);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead === 0) {
+      return null;
+    }
+    return detectAudioFromMagicBytes(buffer.subarray(0, bytesRead));
   } finally {
     await handle.close();
   }

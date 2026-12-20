@@ -2,7 +2,9 @@ import {
   DEFAULT_IMAGE_DISPLAY_SEC,
   MAX_FILE_SIZE_MB,
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
+  MIN_VOICE_DURATION_SEC,
   imageDisplaySecSchema,
 } from "@media-share/shared";
 
@@ -145,6 +147,40 @@ export function clampVideoTrimRange(
     durationSec,
     effectiveMaxSec,
   };
+}
+
+export interface ClampVoiceTrimInput {
+  startSec?: number;
+  endSec?: number;
+  sourceDurationSec?: number | null;
+  roomMaxVoiceSec: number;
+}
+
+export function clampVoiceTrimRange(
+  input: ClampVoiceTrimInput,
+): ClampedVideoTrim {
+  const effectiveMaxSec = Math.max(
+    MIN_VOICE_DURATION_SEC,
+    Math.min(MAX_VOICE_DURATION_SEC, input.roomMaxVoiceSec),
+  );
+  return clampVideoTrimRange({
+    startSec: input.startSec,
+    endSec: input.endSec,
+    sourceDurationSec: input.sourceDurationSec,
+    roomMaxClipSec: effectiveMaxSec,
+  });
+}
+
+export function clampVoiceDurationMs(
+  durationSec: number,
+  roomMaxVoiceSec: number,
+): number {
+  const maxSec = Math.max(
+    MIN_VOICE_DURATION_SEC,
+    Math.min(MAX_VOICE_DURATION_SEC, roomMaxVoiceSec),
+  );
+  const safeSec = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 1;
+  return Math.max(200, Math.min(Math.round(safeSec * 1000), maxSec * 1000));
 }
 
 /**

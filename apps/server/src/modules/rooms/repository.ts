@@ -17,6 +17,7 @@ export interface RoomRecord {
   passwordHash: string | null;
   ownerId: string | null;
   maxClipSec: number;
+  maxVoiceSec: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -57,11 +58,13 @@ export interface CreateRoomRecordParams {
   passwordHash: string | null;
   ownerId: string;
   maxClipSec: number;
+  maxVoiceSec: number;
 }
 
 export interface UpdateRoomSettingsRecordParams {
   name?: string;
   maxClipSec?: number;
+  maxVoiceSec?: number;
   passwordHash?: string | null;
   updatedAt: Date;
 }
@@ -119,6 +122,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           passwordHash: rooms.passwordHash,
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
+          maxVoiceSec: rooms.maxVoiceSec,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -136,6 +140,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           passwordHash: rooms.passwordHash,
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
+          maxVoiceSec: rooms.maxVoiceSec,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -155,6 +160,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           passwordHash: rooms.passwordHash,
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
+          maxVoiceSec: rooms.maxVoiceSec,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -175,6 +181,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             passwordHash: params.passwordHash,
             ownerId: params.ownerId,
             maxClipSec: params.maxClipSec,
+            maxVoiceSec: params.maxVoiceSec,
           })
           .returning({
             id: rooms.id,
@@ -184,6 +191,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             passwordHash: rooms.passwordHash,
             ownerId: rooms.ownerId,
             maxClipSec: rooms.maxClipSec,
+            maxVoiceSec: rooms.maxVoiceSec,
             createdAt: rooms.createdAt,
             updatedAt: rooms.updatedAt,
           });
@@ -214,6 +222,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
       const updatePayload: {
         name?: string;
         maxClipSec?: number;
+        maxVoiceSec?: number;
         passwordHash?: string | null;
         updatedAt: Date;
       } = {
@@ -225,6 +234,9 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
       }
       if (params.maxClipSec !== undefined) {
         updatePayload.maxClipSec = params.maxClipSec;
+      }
+      if (params.maxVoiceSec !== undefined) {
+        updatePayload.maxVoiceSec = params.maxVoiceSec;
       }
       if (params.passwordHash !== undefined) {
         updatePayload.passwordHash = params.passwordHash;
@@ -242,6 +254,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           passwordHash: rooms.passwordHash,
           ownerId: rooms.ownerId,
           maxClipSec: rooms.maxClipSec,
+          maxVoiceSec: rooms.maxVoiceSec,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         });

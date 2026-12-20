@@ -31,6 +31,7 @@ import {
   canModerateRoom,
   canTargetForModeration,
   clampRoomMaxClipSec,
+  clampRoomMaxVoiceSec,
   generateCandidateSlug,
   slugifyRoomName,
 } from "./permissions.js";
@@ -145,6 +146,7 @@ export function toRoomSummary(
     hasPassword: room.passwordHash !== null,
     ownerId: room.ownerId,
     maxClipSec: clampRoomMaxClipSec(room.maxClipSec),
+    maxVoiceSec: clampRoomMaxVoiceSec(room.maxVoiceSec),
     memberCount,
     createdAt: room.createdAt.toISOString(),
   };
@@ -232,6 +234,7 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
           ? await hashPassword(input.password)
           : null;
       const maxClipSec = clampRoomMaxClipSec(input.maxClipSec);
+      const maxVoiceSec = clampRoomMaxVoiceSec(input.maxVoiceSec);
       const baseSlug = slugifyRoomName(input.name);
 
       let slug = await resolveUniqueSlug(input.name);
@@ -243,6 +246,7 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
             passwordHash,
             ownerId: actor.id,
             maxClipSec,
+            maxVoiceSec,
           });
           return {
             room: toRoomSummary(created, getOnlineCount(created.id)),
@@ -335,6 +339,10 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         maxClipSec:
           input.maxClipSec !== undefined
             ? clampRoomMaxClipSec(input.maxClipSec)
+            : undefined,
+        maxVoiceSec:
+          input.maxVoiceSec !== undefined
+            ? clampRoomMaxVoiceSec(input.maxVoiceSec)
             : undefined,
         passwordHash,
         updatedAt: new Date(getNowMs()),

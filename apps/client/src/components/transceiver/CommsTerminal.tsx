@@ -1,6 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary } from "@media-share/shared";
+import {
+  loadAudioSettings,
+  loadAuthToken,
+  loadServerUrl,
+} from "../../services/storage";
 import type { WsConnectionStatus } from "../../services/wsClient";
+import { resolveAuthenticatedMediaUrl } from "../../utils/mediaLimits";
 
 export interface CommsTerminalProps {
   messages: ChatMessage[];
@@ -16,14 +22,92 @@ function formatChatTime(createdAt: string): string {
   return `${hh}:${mm}`;
 }
 
+function formatVoiceDuration(durationMs: number): string {
+  const totalSec = Math.max(0, Math.round(durationMs / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function resolveVoiceUrl(rawMediaUrl: string): string {
+  if (/^https?:\/\//i.test(rawMediaUrl.trim())) {
+    return rawMediaUrl.trim();
+  }
+  return resolveAuthenticatedMediaUrl(
+    loadServerUrl(),
+    rawMediaUrl,
+    loadAuthToken() ?? "",
+  );
+}
+
 export function CommsTerminal({ messages }: CommsTerminalProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [progressRatio, setProgressRatio] = useState(0);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages.length]);
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleToggleVoicePlay = (msg: ChatMessage) => {
+    if (!msg.audio) {
+      return;
+    }
+
+    if (playingId === msg.id && audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+      setPlayingId(null);
+      setProgressRatio(0);
+      return;
+    }
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+
+    const audio = new Audio(resolveVoiceUrl(msg.audio.mediaUrl));
+    const settings = loadAudioSettings();
+    audio.muted = settings.muted;
+    audio.volume = Math.max(0, Math.min(1, settings.volume));
+    audioRef.current = audio;
+    setPlayingId(msg.id);
+    setProgressRatio(0);
+
+    audio.ontimeupdate = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setProgressRatio(
+          Math.max(0, Math.min(1, audio.currentTime / audio.duration)),
+        );
+      }
+    };
+    audio.onended = () => {
+      setPlayingId((curr) => (curr === msg.id ? null : curr));
+      setProgressRatio(0);
+    };
+    audio.onerror = () => {
+      setPlayingId((curr) => (curr === msg.id ? null : curr));
+      setProgressRatio(0);
+    };
+
+    void audio.play().catch(() => {
+      setPlayingId(null);
+      setProgressRatio(0);
+    });
+  };
 
   return (
     <div
@@ -45,7 +129,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
           overflowY: "auto",
           display: "flex",
           flexDirection: "column",
-          gap: 4,
+          gap: 5,
           fontSize: 11,
           lineHeight: 1.35,
           paddingRight: 2,
@@ -54,13 +138,124 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
         {messages.length === 0 ? (
           <span className="hw-lcd-dim">Brak wiadomości w pokoju.</span>
         ) : (
-          messages.map((msg) => (
-            <div key={msg.id} style={{ wordBreak: "break-word" }}>
-              <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
-              <span style={{ fontWeight: 700 }}>{msg.sender.username}: </span>
-              <span>{msg.text}</span>
-            </div>
-          ))
+          messages.map((msg) => {
+            if (msg.audio) {
+              const isPlaying = playingId === msg.id;
+              const label =
+                msg.text.trim().length > 0
+                  ? msg.text.trim()
+                  : msg.audio.title && msg.audio.title.trim().length > 0
+                    ? msg.audio.title.trim()
+                    : "Głosówka";
+              return (
+                <div
+                  key={msg.id}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 3,
+                    padding: "4px 6px",
+                    backgroundColor: isPlaying
+                      ? "rgba(245, 166, 35, 0.14)"
+                      : "rgba(245, 166, 35, 0.06)",
+                    borderLeft: "2px solid #f5a623",
+                    borderRadius: 2,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      minWidth: 0,
+                    }}
+                  >
+                    <span className="hw-lcd-dim" style={{ flexShrink: 0 }}>
+                      {formatChatTime(msg.createdAt)}
+                    </span>
+                    <span style={{ fontWeight: 700, flexShrink: 0 }}>
+                      {msg.sender.username}:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleVoicePlay(msg)}
+                      aria-label={isPlaying ? "Zatrzymaj głosówkę" : "Odtwórz głosówkę"}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        minWidth: 74,
+                        gap: 4,
+                        background: "rgba(245, 166, 35, 0.2)",
+                        border: "1px solid rgba(245, 166, 35, 0.45)",
+                        borderRadius: 2,
+                        color: "#ffd27d",
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span>{isPlaying ? "❚❚" : "▶"}</span>
+                      <span>
+                        {msg.audio.source === "file" ||
+                        (msg.audio.source === undefined &&
+                          Boolean(
+                            msg.audio.title &&
+                              msg.audio.title.trim().length > 0 &&
+                              msg.audio.title.trim().toLowerCase() !== "głosówka",
+                          ))
+                          ? "FILE"
+                          : "VOX"}{" "}
+                        {formatVoiceDuration(msg.audio.durationMs)}
+                      </span>
+                    </button>
+                    <span
+                      className="hw-lcd-dim"
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        fontSize: 10,
+                      }}
+                      title={label}
+                    >
+                      {label}
+                    </span>
+                  </div>
+                  {isPlaying && (
+                    <div
+                      style={{
+                        height: 2,
+                        width: "100%",
+                        backgroundColor: "rgba(245, 166, 35, 0.18)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: "100%",
+                          width: `${Math.round(progressRatio * 100)}%`,
+                          backgroundColor: "#f5a623",
+                          transition: "width 120ms linear",
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div key={msg.id} style={{ wordBreak: "break-word" }}>
+                <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
+                <span style={{ fontWeight: 700 }}>{msg.sender.username}: </span>
+                <span>{msg.text}</span>
+              </div>
+            );
+          })
         )}
       </div>
     </div>

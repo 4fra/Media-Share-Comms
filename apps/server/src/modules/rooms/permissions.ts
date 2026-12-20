@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import {
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_ROOM_CLIP_LIMIT_SEC,
+  MIN_ROOM_VOICE_LIMIT_SEC,
 } from "@media-share/shared";
 import type { UserRole } from "@media-share/shared";
 
@@ -83,6 +85,17 @@ export function clampRoomMaxClipSec(value: number): number {
   return Math.min(
     MAX_VIDEO_DURATION_SEC,
     Math.max(MIN_ROOM_CLIP_LIMIT_SEC, rounded),
+  );
+}
+
+export function clampRoomMaxVoiceSec(value: number | undefined | null): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return MAX_VOICE_DURATION_SEC;
+  }
+  const rounded = Math.round(value);
+  return Math.min(
+    MAX_VOICE_DURATION_SEC,
+    Math.max(MIN_ROOM_VOICE_LIMIT_SEC, rounded),
   );
 }
 

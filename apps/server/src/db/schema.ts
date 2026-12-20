@@ -1,4 +1,7 @@
-import { MAX_VIDEO_DURATION_SEC } from "@media-share/shared";
+import {
+  MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
+} from "@media-share/shared";
 import {
   bigint,
   boolean,
@@ -14,7 +17,12 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const userRoleEnum = pgEnum("user_role", ["admin", "user"]);
-export const mediaKindEnum = pgEnum("media_kind", ["video", "image", "gif"]);
+export const mediaKindEnum = pgEnum("media_kind", [
+  "video",
+  "image",
+  "gif",
+  "audio",
+]);
 export const mediaSourceEnum = pgEnum("media_source", ["upload", "link"]);
 export const queueStatusEnum = pgEnum("queue_status", [
   "queued",
@@ -84,6 +92,7 @@ export const rooms = pgTable("rooms", {
     onDelete: "set null",
   }),
   maxClipSec: integer("max_clip_sec").notNull().default(MAX_VIDEO_DURATION_SEC),
+  maxVoiceSec: integer("max_voice_sec").notNull().default(MAX_VOICE_DURATION_SEC),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

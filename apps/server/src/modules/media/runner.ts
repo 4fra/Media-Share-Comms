@@ -634,13 +634,20 @@ function buildTranscodeArgs(
   options: TranscodeVideoOptions,
   useLoudnorm: boolean,
 ): string[] {
-  const args: string[] = ["-nostdin", "-y", "-loglevel", "error"];
+  const args: string[] = [
+    "-nostdin",
+    "-y",
+    "-loglevel",
+    "error",
+    "-fflags",
+    "+genpts",
+  ];
 
   if (options.startSec !== undefined && options.startSec > 0) {
     args.push("-ss", formatSecondsArg(options.startSec));
   }
 
-  const videoFilter = `fps=fps=min(${MAX_VIDEO_FPS}\\,source_fps),scale='min(${MAX_VIDEO_WIDTH},iw)':'min(${MAX_VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`;
+  const videoFilter = `setpts=PTS-STARTPTS,fps=fps=min(${MAX_VIDEO_FPS}\\,if(gt(source_fps\\,0)\\,source_fps\\,${MAX_VIDEO_FPS})),scale='min(${MAX_VIDEO_WIDTH},iw)':'min(${MAX_VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`;
 
   args.push(
     "-i",
@@ -691,7 +698,9 @@ function buildTranscodeArgs(
   if (options.hasAudio !== false) {
     args.push(
       "-af",
-      useLoudnorm ? "loudnorm=I=-16:TP=-1.5:LRA=11" : "aresample=48000",
+      useLoudnorm
+        ? "asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11"
+        : "asetpts=PTS-STARTPTS,aresample=48000",
       "-c:a",
       "libopus",
       "-ar",
@@ -728,6 +737,78 @@ export async function transcodeVideoToWebm(
       !err.killed
     ) {
       const fallbackArgs = buildTranscodeArgs(
+        inputPath,
+        outputPath,
+        options,
+        false,
+      );
+      await runner.execFile("ffmpeg", fallbackArgs, {
+        timeoutMs: TRANSCODE_TIMEOUT_MS,
+        maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export interface TranscodeAudioOptions {
+  startSec?: number;
+  durationSec: number;
+}
+
+function buildTranscodeAudioArgs(
+  inputPath: string,
+  outputPath: string,
+  options: TranscodeAudioOptions,
+  useLoudnorm: boolean,
+): string[] {
+  const args: string[] = ["-nostdin", "-y", "-loglevel", "error"];
+
+  if (options.startSec !== undefined && options.startSec > 0) {
+    args.push("-ss", formatSecondsArg(options.startSec));
+  }
+
+  args.push(
+    "-i",
+    inputPath,
+    "-t",
+    formatSecondsArg(options.durationSec),
+    "-vn",
+    "-map",
+    "0:a:0",
+    "-map_metadata",
+    "-1",
+    "-af",
+    useLoudnorm ? "loudnorm=I=-16:TP=-1.5:LRA=11" : "aresample=48000",
+    "-c:a",
+    "libopus",
+    "-ar",
+    "48000",
+    "-b:a",
+    "64k",
+    "-f",
+    "webm",
+    outputPath,
+  );
+  return args;
+}
+
+export async function transcodeAudioToWebm(
+  runner: MediaProcessRunner,
+  inputPath: string,
+  outputPath: string,
+  options: TranscodeAudioOptions,
+): Promise<void> {
+  const args = buildTranscodeAudioArgs(inputPath, outputPath, options, true);
+  try {
+    await runner.execFile("ffmpeg", args, {
+      timeoutMs: TRANSCODE_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    });
+  } catch (err) {
+    if (err instanceof ProcessExecutionError && !err.killed) {
+      const fallbackArgs = buildTranscodeAudioArgs(
         inputPath,
         outputPath,
         options,

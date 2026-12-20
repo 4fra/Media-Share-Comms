@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CHAT_MESSAGE_MAX_LENGTH,
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
+  MIN_VOICE_DURATION_SEC,
   detectMediaProvider,
 } from "@media-share/shared";
 import type {
@@ -14,7 +16,12 @@ import type {
   UserPublic,
   VoteSkipState,
 } from "@media-share/shared";
+import { useMediaRecorder } from "../../hooks/useMediaRecorder";
 import type { WsConnectionStatus } from "../../services/wsClient";
+import {
+  extractWaveformFromAudioFile,
+  sliceWaveformForTrim,
+} from "../../utils/audioWaveform";
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
@@ -22,6 +29,7 @@ import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
 import { CommsTerminal } from "./CommsTerminal";
+import { MicLevelMeter } from "./MicLevelMeter";
 
 export type HandheldLcdTab = "media" | "chat";
 
@@ -43,6 +51,16 @@ export interface SubmitFilePayload {
   startSec?: number;
   endSec?: number;
   displaySec?: number;
+}
+
+export interface SubmitVoicePayload {
+  file: File;
+  source?: "voice" | "file";
+  title?: string;
+  text?: string;
+  startSec?: number;
+  endSec?: number;
+  waveform?: number[];
 }
 
 export interface IncomingDropFile {
@@ -69,6 +87,7 @@ export interface MediaDeckProps {
   activeJobs: ActiveMediaJob[];
   chatMessages: ChatMessage[];
   mediaSubmitting: boolean;
+  voiceSubmitting: boolean;
   notice: LcdNotice | null;
   incomingDropFile: IncomingDropFile | null;
   onDismissNotice: () => void;
@@ -83,6 +102,7 @@ export interface MediaDeckProps {
   onModSkip: (entryId?: string) => void;
   onModClearQueue: () => void;
   onSendChatMessage: (text: string) => boolean;
+  onSendVoiceMessage: (payload: SubmitVoicePayload) => Promise<boolean>;
 }
 
 type StagedFileClip = {
@@ -95,6 +115,20 @@ type StagedFileClip = {
   startSec: number;
   endSec: number;
   displaySec: number;
+  fromRecording?: boolean;
+};
+
+type StagedVoiceClip = {
+  file: File;
+  objectUrl: string;
+  source: "file" | "recording";
+  redirectedFromMed: boolean;
+  title: string;
+  caption: string;
+  durationSec: number | null;
+  startSec: number;
+  endSec: number;
+  waveform: number[];
 };
 
 type StagedLinkClip = {
@@ -142,6 +176,9 @@ function defaultTitleFromUrl(rawUrl: string): string {
   }
 }
 
+const AUDIO_FILE_EXT_RE = /\.(mp3|wav|ogg|opus|m4a|flac|aac)$/i;
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+
 function detectFileMediaKind(file: File): "video" | "audio" | "image" {
   if (file.type.startsWith("image/")) {
     return "image";
@@ -149,7 +186,58 @@ function detectFileMediaKind(file: File): "video" | "audio" | "image" {
   if (file.type.startsWith("audio/")) {
     return "audio";
   }
+  if (file.type.startsWith("video/")) {
+    return "video";
+  }
+  if (AUDIO_FILE_EXT_RE.test(file.name)) {
+    return "audio";
+  }
+  if (IMAGE_FILE_EXT_RE.test(file.name)) {
+    return "image";
+  }
   return "video";
+}
+
+function formatTimerSec(sec: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
+  const min = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${String(min).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function MicGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      style={{ display: "block" }}
+    >
+      <rect
+        x="5.5"
+        y="1.5"
+        width="5"
+        height="8"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M3.2 7.5C3.2 10.15 5.35 12.2 8 12.2C10.65 12.2 12.8 10.15 12.8 7.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M8 12.2V14.5M5.5 14.5H10.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
 function roundTenth(value: number): number {
@@ -186,6 +274,7 @@ export function MediaDeck({
   activeJobs,
   chatMessages,
   mediaSubmitting,
+  voiceSubmitting,
   notice,
   incomingDropFile,
   onDismissNotice,
@@ -200,12 +289,18 @@ export function MediaDeck({
   onModSkip,
   onModClearQueue,
   onSendChatMessage,
+  onSendVoiceMessage,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
   const [chatDraft, setChatDraft] = useState("");
   const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
+  const [stagedVoiceClip, setStagedVoiceClip] = useState<StagedVoiceClip | null>(
+    null,
+  );
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewCurrentSec, setPreviewCurrentSec] = useState(0);
+  const [voicePreviewPlaying, setVoicePreviewPlaying] = useState(false);
+  const [voicePreviewCurrentSec, setVoicePreviewCurrentSec] = useState(0);
   const [hasUnreadChat, setHasUnreadChat] = useState(false);
   const [copiedErrorToast, setCopiedErrorToast] = useState(false);
 
@@ -213,6 +308,10 @@ export function MediaDeck({
   const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaPreviewRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const liveCameraRef = useRef<HTMLVideoElement | null>(null);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sendVideoOnStopRef = useRef(false);
+  const sendVoiceOnStopRef = useRef(false);
   const previewReqSeqRef = useRef(0);
   const copiedToastTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
@@ -226,6 +325,129 @@ export function MediaDeck({
     MIN_VIDEO_DURATION_SEC,
     Math.min(MAX_VIDEO_DURATION_SEC, activeRoom?.maxClipSec ?? MAX_VIDEO_DURATION_SEC),
   );
+  const roomMaxVoiceSec = Math.max(
+    MIN_VOICE_DURATION_SEC,
+    Math.min(
+      MAX_VOICE_DURATION_SEC,
+      activeRoom?.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
+    ),
+  );
+
+  const videoRecorder = useMediaRecorder({
+    mode: "video",
+    maxDurationSec: roomMaxClipSec,
+    onFinished: (result) => {
+      const clampedEnd = roundTenth(
+        Math.max(
+          MIN_VIDEO_DURATION_SEC,
+          Math.min(result.durationSec, roomMaxClipSec),
+        ),
+      );
+      if (sendVideoOnStopRef.current) {
+        sendVideoOnStopRef.current = false;
+        URL.revokeObjectURL(result.objectUrl);
+        void onSelectFile({
+          file: result.file,
+          title: stripExtension(result.file.name).slice(0, 255),
+          startSec: 0,
+          endSec: clampedEnd,
+        });
+        return;
+      }
+      previewReqSeqRef.current += 1;
+      setLinkInput("");
+      setPreviewPlaying(false);
+      setPreviewCurrentSec(0);
+      setStagedClip({
+        kind: "file",
+        file: result.file,
+        objectUrl: result.objectUrl,
+        mediaKind: "video",
+        title: stripExtension(result.file.name).slice(0, 255),
+        durationSec: result.durationSec,
+        startSec: 0,
+        endSec: clampedEnd,
+        displaySec: clampImageDisplaySec(6),
+        fromRecording: true,
+      });
+    },
+  });
+
+  const voiceRecorder = useMediaRecorder({
+    mode: "audio",
+    maxDurationSec: roomMaxVoiceSec,
+    onFinished: (result) => {
+      const clampedEnd = roundTenth(
+        Math.max(
+          MIN_VOICE_DURATION_SEC,
+          Math.min(result.durationSec, roomMaxVoiceSec),
+        ),
+      );
+      if (sendVoiceOnStopRef.current) {
+        sendVoiceOnStopRef.current = false;
+        URL.revokeObjectURL(result.objectUrl);
+        void onSendVoiceMessage({
+          file: result.file,
+          source: "voice",
+          title: "Głosówka",
+          startSec: 0,
+          endSec: clampedEnd,
+          waveform: result.waveform,
+        });
+        return;
+      }
+      setVoicePreviewPlaying(false);
+      setVoicePreviewCurrentSec(0);
+      setStagedVoiceClip({
+        file: result.file,
+        objectUrl: result.objectUrl,
+        source: "recording",
+        redirectedFromMed: false,
+        title: "Głosówka",
+        caption: "",
+        durationSec: result.durationSec,
+        startSec: 0,
+        endSec: clampedEnd,
+        waveform: result.waveform,
+      });
+    },
+  });
+
+  const isVideoRecordingActive =
+    videoRecorder.status === "requesting" ||
+    videoRecorder.status === "ready" ||
+    videoRecorder.status === "recording" ||
+    videoRecorder.status === "paused";
+  const isVoiceRecordingActive =
+    voiceRecorder.status === "requesting" ||
+    voiceRecorder.status === "ready" ||
+    voiceRecorder.status === "recording" ||
+    voiceRecorder.status === "paused";
+
+  // Attach live camera MediaStream to top LCD video element
+  useEffect(() => {
+    const el = liveCameraRef.current;
+    if (!el) {
+      return;
+    }
+    if (videoRecorder.stream) {
+      el.srcObject = videoRecorder.stream;
+      void el.play().catch(() => undefined);
+    } else {
+      el.srcObject = null;
+    }
+  }, [videoRecorder.stream, isVideoRecordingActive]);
+
+  // Revoke staged voice object URL whenever it changes or unmounts
+  useEffect(() => {
+    if (!stagedVoiceClip) {
+      return;
+    }
+    const url = stagedVoiceClip.objectUrl;
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [stagedVoiceClip?.objectUrl ?? null]);
 
   // Auto-refresh history when MED view is active or room changes
   useEffect(() => {
@@ -250,11 +472,51 @@ export function MediaDeck({
     [linkInput],
   );
 
-  // Stage local file and ensure MED tab is active so preview + trim controls are visible
+  // Stage local file: audio files redirect to MSG preview; video/image stay in MED
   const stageLocalFile = useCallback(
     (file: File) => {
       const mediaKind = detectFileMediaKind(file);
       const objectUrl = URL.createObjectURL(file);
+
+      if (mediaKind === "audio") {
+        videoRecorder.cancel();
+        voiceRecorder.cancel();
+        previewReqSeqRef.current += 1;
+        setStagedClip(null);
+        setLinkInput("");
+        setPreviewPlaying(false);
+        setPreviewCurrentSec(0);
+        setVoicePreviewPlaying(false);
+        setVoicePreviewCurrentSec(0);
+        setStagedVoiceClip({
+          file,
+          objectUrl,
+          source: "file",
+          redirectedFromMed: activeTab === "media",
+          title: stripExtension(file.name).slice(0, 120),
+          caption: "",
+          durationSec: null,
+          startSec: 0,
+          endSec: roomMaxVoiceSec,
+          waveform: [],
+        });
+        void extractWaveformFromAudioFile(file, 32).then((peaks) => {
+          if (peaks.length === 0) {
+            return;
+          }
+          setStagedVoiceClip((prev) =>
+            prev && prev.objectUrl === objectUrl
+              ? { ...prev, waveform: peaks }
+              : prev,
+          );
+        });
+        if (activeTab !== "chat") {
+          onChangeTab("chat");
+        }
+        return;
+      }
+
+      videoRecorder.cancel();
       previewReqSeqRef.current += 1;
       setLinkInput("");
       setPreviewPlaying(false);
@@ -274,7 +536,14 @@ export function MediaDeck({
         onChangeTab("media");
       }
     },
-    [activeTab, onChangeTab, roomMaxClipSec],
+    [
+      activeTab,
+      onChangeTab,
+      roomMaxClipSec,
+      roomMaxVoiceSec,
+      videoRecorder,
+      voiceRecorder,
+    ],
   );
 
   const stageLinkUrl = useCallback(
@@ -655,6 +924,162 @@ export function MediaDeck({
     setPreviewCurrentSec(0);
   };
 
+  const handleStartVideoRecording = () => {
+    if (!activeRoom || mediaSubmitting) {
+      return;
+    }
+    handleCancelStaged();
+    voiceRecorder.cancel();
+    sendVideoOnStopRef.current = false;
+    void videoRecorder.prepare();
+  };
+
+  const handleStopAndSendVideoNow = () => {
+    if (!activeRoom || mediaSubmitting) {
+      return;
+    }
+    sendVideoOnStopRef.current = true;
+    void videoRecorder.stop();
+  };
+
+  const handleStopVideoToPreview = () => {
+    sendVideoOnStopRef.current = false;
+    void videoRecorder.stop();
+  };
+
+  const handleStartVoiceRecording = () => {
+    if (!activeRoom || wsStatus !== "connected" || voiceSubmitting) {
+      return;
+    }
+    videoRecorder.cancel();
+    setStagedVoiceClip(null);
+    setVoicePreviewPlaying(false);
+    setVoicePreviewCurrentSec(0);
+    sendVoiceOnStopRef.current = false;
+    void voiceRecorder.prepare({ autoStart: true });
+  };
+
+  const handleStopAndSendVoiceNow = () => {
+    if (!activeRoom || voiceSubmitting) {
+      return;
+    }
+    sendVoiceOnStopRef.current = true;
+    void voiceRecorder.stop();
+  };
+
+  const handleStopVoiceToPreview = () => {
+    sendVoiceOnStopRef.current = false;
+    void voiceRecorder.stop();
+  };
+
+  const handleCancelStagedVoice = () => {
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+    }
+    setStagedVoiceClip(null);
+    setVoicePreviewPlaying(false);
+    setVoicePreviewCurrentSec(0);
+  };
+
+  const updateVoiceTrimStart = (rawStart: number) => {
+    setStagedVoiceClip((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      const dur = prev.durationSec ?? roomMaxVoiceSec;
+      const maxStart = Math.max(0, dur - MIN_VOICE_DURATION_SEC);
+      const startSec = roundTenth(Math.max(0, Math.min(rawStart, maxStart)));
+      let endSec = prev.endSec;
+      if (endSec < startSec + MIN_VOICE_DURATION_SEC) {
+        endSec = roundTenth(Math.min(dur, startSec + MIN_VOICE_DURATION_SEC));
+      }
+      if (endSec - startSec > roomMaxVoiceSec) {
+        endSec = roundTenth(Math.min(dur, startSec + roomMaxVoiceSec));
+      }
+      if (voiceAudioRef.current) {
+        voiceAudioRef.current.currentTime = startSec;
+      }
+      setVoicePreviewCurrentSec(startSec);
+      return { ...prev, startSec, endSec };
+    });
+  };
+
+  const updateVoiceTrimEnd = (rawEnd: number) => {
+    setStagedVoiceClip((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      const dur = prev.durationSec ?? roomMaxVoiceSec;
+      const clampedEnd = roundTenth(
+        Math.max(MIN_VOICE_DURATION_SEC, Math.min(rawEnd, dur)),
+      );
+      let startSec = prev.startSec;
+      if (clampedEnd < startSec + MIN_VOICE_DURATION_SEC) {
+        startSec = roundTenth(Math.max(0, clampedEnd - MIN_VOICE_DURATION_SEC));
+      }
+      if (clampedEnd - startSec > roomMaxVoiceSec) {
+        startSec = roundTenth(Math.max(0, clampedEnd - roomMaxVoiceSec));
+      }
+      return { ...prev, startSec, endSec: clampedEnd };
+    });
+  };
+
+  const handleToggleVoicePreviewPlay = () => {
+    const el = voiceAudioRef.current;
+    if (!el || !stagedVoiceClip) {
+      return;
+    }
+    if (el.paused) {
+      if (
+        el.currentTime < stagedVoiceClip.startSec ||
+        el.currentTime >= stagedVoiceClip.endSec - 0.05
+      ) {
+        el.currentTime = stagedVoiceClip.startSec;
+      }
+      void el.play().catch(() => undefined);
+    } else {
+      el.pause();
+    }
+  };
+
+  const handleConfirmStagedVoiceSend = async () => {
+    if (!stagedVoiceClip || !activeRoom || voiceSubmitting) {
+      return;
+    }
+    const clip = stagedVoiceClip;
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+    }
+    const startSec = roundTenth(Math.max(0, clip.startSec));
+    const endSec = roundTenth(
+      Math.max(
+        startSec + MIN_VOICE_DURATION_SEC,
+        Math.min(startSec + roomMaxVoiceSec, clip.endSec),
+      ),
+    );
+    const trimmedWaveform = sliceWaveformForTrim(
+      clip.waveform,
+      clip.durationSec,
+      startSec,
+      endSec,
+      28,
+    );
+    const ok = await onSendVoiceMessage({
+      file: clip.file,
+      source: clip.source === "file" ? "file" : "voice",
+      title: clip.title.trim() || undefined,
+      text: clip.caption.trim() || undefined,
+      startSec,
+      endSec,
+      waveform: trimmedWaveform.length > 0 ? trimmedWaveform : undefined,
+    });
+    if (ok) {
+      setStagedVoiceClip(null);
+      setVoicePreviewPlaying(false);
+      setVoicePreviewCurrentSec(0);
+    }
+  };
+
   const hasVotedSkip = voteSkip
     ? voteSkip.voterUserIds.includes(currentUser.id)
     : false;
@@ -749,6 +1174,124 @@ export function MediaDeck({
           >
             {activeTab === "chat" ? (
               <CommsTerminal messages={chatMessages} />
+            ) : isVideoRecordingActive ? (
+              /* Live Camera Preview on Top LCD while Recording Video */
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    position: "relative",
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 0,
+                    backgroundColor: "#050607",
+                    border:
+                      videoRecorder.status === "recording"
+                        ? "1px solid rgba(229, 82, 72, 0.72)"
+                        : "1px solid rgba(245, 166, 35, 0.45)",
+                    borderRadius: 3,
+                    overflow: "hidden",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {videoRecorder.status === "requesting" ? (
+                    <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
+                      Uruchamianie kamery i mikrofonu...
+                    </span>
+                  ) : (
+                    <video
+                      ref={liveCameraRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        transform: "scaleX(-1)",
+                      }}
+                    />
+                  )}
+
+                  {/* Top-left REC / PAUZA HUD badge */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 6,
+                      left: 6,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 5,
+                      padding: "2px 7px",
+                      borderRadius: 3,
+                      backgroundColor: "rgba(8, 11, 9, 0.82)",
+                      border:
+                        videoRecorder.status === "recording"
+                          ? "1px solid rgba(229, 82, 72, 0.65)"
+                          : "1px solid rgba(245, 166, 35, 0.45)",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      color:
+                        videoRecorder.status === "recording"
+                          ? "#ff8f87"
+                          : "#ffd27d",
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        backgroundColor:
+                          videoRecorder.status === "recording"
+                            ? "#e55248"
+                            : "#f5a623",
+                        boxShadow:
+                          videoRecorder.status === "recording"
+                            ? "0 0 8px #e55248"
+                            : "none",
+                      }}
+                    />
+                    <span>
+                      {videoRecorder.status === "paused"
+                        ? "PAUZA"
+                        : videoRecorder.status === "requesting"
+                          ? "KAMERA..."
+                          : videoRecorder.status === "ready"
+                            ? "GOTOWY"
+                            : "REC"}
+                    </span>
+                  </div>
+
+                  {/* Top-right elapsed seconds counter */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 6,
+                      right: 6,
+                      padding: "2px 7px",
+                      borderRadius: 3,
+                      backgroundColor: "rgba(8, 11, 9, 0.82)",
+                      border: "1px solid rgba(245, 166, 35, 0.35)",
+                      fontSize: 10,
+                      fontVariantNumeric: "tabular-nums",
+                      color: "#ffd27d",
+                    }}
+                  >
+                    {formatTimerSec(videoRecorder.elapsedSec)} /{" "}
+                    {formatTimerSec(roomMaxClipSec)}
+                  </div>
+                </div>
+              </div>
             ) : stagedClip ? (
               <div
                 style={{
@@ -793,12 +1336,13 @@ export function MediaDeck({
                     />
                   ) : stagedClip.kind === "file" && stagedClip.mediaKind === "video" ? (
                     <video
+                      key={stagedClip.objectUrl}
                       ref={(el) => {
                         mediaPreviewRef.current = el;
                       }}
                       src={stagedClip.objectUrl}
                       playsInline
-                      preload="metadata"
+                      preload="auto"
                       onLoadedMetadata={(e) => {
                         const dur = e.currentTarget.duration;
                         if (Number.isFinite(dur) && dur > 0) {
@@ -818,12 +1362,26 @@ export function MediaDeck({
                       }}
                       onPlay={() => setPreviewPlaying(true)}
                       onPause={() => setPreviewPlaying(false)}
+                      onEnded={() => {
+                        setPreviewPlaying(false);
+                        setPreviewCurrentSec(stagedClip.startSec);
+                      }}
                       onTimeUpdate={(e) => {
                         const t = e.currentTarget.currentTime;
                         setPreviewCurrentSec(t);
-                        if (t >= stagedClip.endSec) {
+                        const isRecordedFile =
+                          stagedClip.kind === "file" &&
+                          Boolean(stagedClip.fromRecording);
+                        if (!isRecordedFile && t >= stagedClip.endSec) {
                           e.currentTarget.pause();
                           e.currentTarget.currentTime = stagedClip.startSec;
+                        } else if (
+                          isRecordedFile &&
+                          stagedClip.durationSec &&
+                          stagedClip.endSec < stagedClip.durationSec - 0.15 &&
+                          t >= stagedClip.endSec
+                        ) {
+                          e.currentTarget.pause();
                         }
                       }}
                       style={{
@@ -896,6 +1454,10 @@ export function MediaDeck({
                       preload="metadata"
                       onPlay={() => setPreviewPlaying(true)}
                       onPause={() => setPreviewPlaying(false)}
+                      onEnded={() => {
+                        setPreviewPlaying(false);
+                        setPreviewCurrentSec(stagedClip.startSec);
+                      }}
                       onTimeUpdate={(e) => {
                         const t = e.currentTarget.currentTime;
                         setPreviewCurrentSec(t);
@@ -1345,6 +1907,238 @@ export function MediaDeck({
           }}
         >
           {activeTab === "media" ? (
+            isVideoRecordingActive || videoRecorder.status === "error" ? (
+              /* MED Bottom LCD: Active Video Recording Controls + Vertical Mic VU Meter */
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: "flex",
+                  gap: 8,
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 6,
+                  }}
+                >
+                  {/* Header + Timer */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
+                      paddingBottom: 4,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        letterSpacing: "0.08em",
+                        color:
+                          videoRecorder.status === "recording"
+                            ? "#ff8f87"
+                            : "#ffd27d",
+                      }}
+                    >
+                      {videoRecorder.status === "error"
+                        ? "BŁĄD NAGRYWANIA"
+                        : videoRecorder.status === "paused"
+                          ? "NAGRYWANIE · PAUZA"
+                          : videoRecorder.status === "requesting"
+                            ? "INICJALIZACJA KAMERY..."
+                            : videoRecorder.status === "ready"
+                              ? "KAMERA GOTOWA"
+                              : "● NAGRYWANIE WIDEO"}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 700,
+                        fontVariantNumeric: "tabular-nums",
+                        color: "#ffd27d",
+                      }}
+                    >
+                      {formatTimerSec(videoRecorder.elapsedSec)}
+                      <span className="hw-lcd-dim" style={{ fontSize: 10 }}>
+                        {" "}
+                        / {formatTimerSec(roomMaxClipSec)}
+                      </span>
+                    </span>
+                  </div>
+
+                  {videoRecorder.status === "error" ? (
+                    <div
+                      style={{
+                        flex: 1,
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ fontSize: 10.5, color: "#ff9c95", lineHeight: 1.35 }}>
+                        {videoRecorder.error ?? "Nie udało się uruchomić nagrywania."}
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <TactileKey
+                          type="button"
+                          onClick={() => videoRecorder.cancel()}
+                          style={{ minHeight: 28, padding: "2px 10px", fontSize: 9.5 }}
+                        >
+                          Wróć
+                        </TactileKey>
+                        <TactileKey
+                          type="button"
+                          className="hw-key--amber"
+                          onClick={handleStartVideoRecording}
+                          style={{ flex: 1, minHeight: 28, fontSize: 9.5 }}
+                        >
+                          Spróbuj ponownie
+                        </TactileKey>
+                      </div>
+                    </div>
+                  ) : videoRecorder.status === "ready" ||
+                    videoRecorder.status === "requesting" ? (
+                    /* Standby Mode: Camera & Mic live preview — user clicks Nagraj to start */
+                    <>
+                      <div
+                        className="hw-lcd-dim"
+                        style={{
+                          fontSize: 10,
+                          lineHeight: 1.35,
+                          textAlign: "center",
+                          padding: "2px 4px",
+                        }}
+                      >
+                        {videoRecorder.status === "requesting"
+                          ? "Łączenie z kamerą i mikrofonem..."
+                          : "Sprawdź kadr na górnym ekranie i poziom mikrofonu po prawej, a potem kliknij Nagraj."}
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <TactileKey
+                          type="button"
+                          onClick={() => videoRecorder.cancel()}
+                          style={{
+                            minHeight: 30,
+                            padding: "2px 10px",
+                            fontSize: 9.5,
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          Anuluj
+                        </TactileKey>
+
+                        <TactileKey
+                          type="button"
+                          className="hw-key--amber"
+                          disabled={videoRecorder.status !== "ready"}
+                          onClick={() => videoRecorder.startRecording()}
+                          style={{
+                            flex: 1,
+                            minHeight: 30,
+                            fontSize: 10,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          ● Nagraj
+                        </TactileKey>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Middle Row: Pause/Resume + Stop/Preview */}
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr 1fr",
+                          gap: 6,
+                        }}
+                      >
+                        <TactileKey
+                          type="button"
+                          onClick={
+                            videoRecorder.status === "paused"
+                              ? videoRecorder.resume
+                              : videoRecorder.pause
+                          }
+                          style={{ minHeight: 32, fontSize: 9.5 }}
+                        >
+                          {videoRecorder.status === "paused"
+                            ? "▶ Wznów"
+                            : "❚❚ Pauza"}
+                        </TactileKey>
+
+                        <TactileKey
+                          type="button"
+                          disabled={videoRecorder.elapsedSec < 0.4}
+                          onClick={handleStopVideoToPreview}
+                          style={{ minHeight: 32, fontSize: 9.5 }}
+                        >
+                          ■ Edytuj
+                        </TactileKey>
+                      </div>
+
+                      {/* Bottom Row: Cancel + Send immediately */}
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <TactileKey
+                          type="button"
+                          onClick={() => videoRecorder.cancel()}
+                          style={{
+                            minHeight: 30,
+                            padding: "2px 10px",
+                            fontSize: 9.5,
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          Anuluj
+                        </TactileKey>
+
+                        <TactileKey
+                          type="button"
+                          className="hw-key--amber"
+                          disabled={
+                            !activeRoom ||
+                            mediaSubmitting ||
+                            videoRecorder.elapsedSec < 0.4
+                          }
+                          onClick={handleStopAndSendVideoNow}
+                          style={{
+                            flex: 1,
+                            minHeight: 30,
+                            fontSize: 10,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
+                        </TactileKey>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Vertical Microphone Level Meter on the right side */}
+                <MicLevelMeter
+                  level={videoRecorder.micLevel}
+                  paused={videoRecorder.status === "paused"}
+                  hasAudio={videoRecorder.hasAudioTrack}
+                  orientation="vertical"
+                />
+              </div>
+            ) : (
             <div
               style={{
                 flex: 1,
@@ -1355,17 +2149,33 @@ export function MediaDeck({
                 overflow: "hidden",
               }}
             >
-              {/* Link Input + Plik Button Row Inside Bottom LCD */}
+              {/* Row 1: Plik (left) + Link Input (right) | Row 2: Nagraj (left, under Plik) + Source Status Pill (right) */}
               <form
                 onSubmit={handleUplinkBarSubmit}
                 style={{
-                  display: "flex",
+                  display: "grid",
+                  gridTemplateColumns: "82px 1fr",
+                  gap: "5px 6px",
                   alignItems: "center",
-                  gap: 5,
                   minWidth: 0,
                   flexShrink: 0,
                 }}
               >
+                <TactileKey
+                  type="button"
+                  disabled={!activeRoom || mediaSubmitting}
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{
+                    width: "100%",
+                    minHeight: 30,
+                    padding: "2px 8px",
+                    fontSize: 9.5,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Plik
+                </TactileKey>
+
                 <input
                   ref={linkInputRef}
                   type="text"
@@ -1376,140 +2186,145 @@ export function MediaDeck({
                   aria-label="Link do mediów"
                   disabled={!activeRoom || mediaSubmitting}
                   className="hw-lcd-input"
-                  style={{ flex: 1, minWidth: 0 }}
+                  style={{ width: "100%", minWidth: 0 }}
                 />
 
                 <TactileKey
                   type="button"
                   disabled={!activeRoom || mediaSubmitting}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={handleStartVideoRecording}
+                  title="Otwórz kamerę i nagraj wiadomość wideo"
                   style={{
-                    minHeight: 30,
-                    padding: "2px 10px",
+                    width: "100%",
+                    minHeight: 28,
+                    padding: "2px 8px",
                     fontSize: 9.5,
                     whiteSpace: "nowrap",
-                    flexShrink: 0,
                   }}
                 >
-                  Plik
+                  ● Nagraj
                 </TactileKey>
-              </form>
 
-              {/* Service / Source Indicator */}
-              {stagedClip?.kind === "file" ? (
-                <div className="hw-provider-pill hw-provider-pill--file" role="status">
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <span
-                      className="hw-provider-dot"
-                      style={{
-                        backgroundColor: "#f5a623",
-                        boxShadow: "0 0 6px rgba(245, 166, 35, 0.8)",
-                      }}
-                    />
-                    <span
-                      style={{
-                        fontWeight: 700,
-                        whiteSpace: "nowrap",
-                      }}
+                {/* Service / Source Indicator (directly to the right of Nagraj) */}
+                <div style={{ minWidth: 0, overflow: "hidden" }}>
+                  {stagedClip?.kind === "file" ? (
+                    <div className="hw-provider-pill hw-provider-pill--file" role="status">
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <span
+                          className="hw-provider-dot"
+                          style={{
+                            backgroundColor: "#f5a623",
+                            boxShadow: "0 0 6px rgba(245, 166, 35, 0.8)",
+                          }}
+                        />
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          PLIK ·{" "}
+                          {stagedClip.mediaKind === "image"
+                            ? "OBRAZ"
+                            : stagedClip.mediaKind === "audio"
+                              ? "AUDIO"
+                              : "WIDEO"}
+                        </span>
+                      </div>
+                      <span
+                        className="hw-lcd-dim"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          textAlign: "right",
+                        }}
+                        title={stagedClip.file.name}
+                      >
+                        {stagedClip.file.name}
+                      </span>
+                    </div>
+                  ) : linkDetection.status === "detected" ? (
+                    <div
+                      className="hw-provider-pill hw-provider-pill--detected"
+                      role="status"
                     >
-                      PLIK ·{" "}
-                      {stagedClip.mediaKind === "image"
-                        ? "OBRAZ"
-                        : stagedClip.mediaKind === "audio"
-                          ? "AUDIO"
-                          : "WIDEO"}
-                    </span>
-                  </div>
-                  <span
-                    className="hw-lcd-dim"
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      textAlign: "right",
-                    }}
-                    title={stagedClip.file.name}
-                  >
-                    {stagedClip.file.name}
-                  </span>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          minWidth: 0,
+                        }}
+                      >
+                        <span
+                          className="hw-provider-dot"
+                          style={{
+                            backgroundColor: linkDetection.provider.accentColor,
+                            boxShadow: `0 0 6px ${linkDetection.provider.accentColor}`,
+                          }}
+                        />
+                        <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                          {linkDetection.provider.label.toUpperCase()}
+                        </span>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          color: "#9de8b8",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {stagedClip?.kind === "link" && stagedClip.loadingPreview
+                          ? "Pobieranie..."
+                          : "Gotowy"}
+                      </span>
+                    </div>
+                  ) : linkDetection.status === "unsupported" ? (
+                    <div
+                      className="hw-provider-pill hw-provider-pill--unsupported"
+                      role="status"
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span
+                          className="hw-provider-dot"
+                          style={{ backgroundColor: "#d43f35" }}
+                        />
+                        <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                          Nieobsługiwany link
+                        </span>
+                      </div>
+                      <span style={{ fontSize: 9, opacity: 0.85, whiteSpace: "nowrap" }}>
+                        YT·TT·Reddit·FB
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="hw-provider-pill" role="status">
+                      <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+                        <span
+                          className="hw-provider-dot"
+                          style={{ backgroundColor: "rgba(245, 166, 35, 0.28)" }}
+                        />
+                        <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          Oczekuje na link
+                        </span>
+                      </div>
+                      <span style={{ fontSize: 9, whiteSpace: "nowrap", flexShrink: 0 }}>
+                        YT·TT·Reddit·FB
+                      </span>
+                    </div>
+                  )}
                 </div>
-              ) : linkDetection.status === "detected" ? (
-                <div
-                  className="hw-provider-pill hw-provider-pill--detected"
-                  role="status"
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                      minWidth: 0,
-                    }}
-                  >
-                    <span
-                      className="hw-provider-dot"
-                      style={{
-                        backgroundColor: linkDetection.provider.accentColor,
-                        boxShadow: `0 0 6px ${linkDetection.provider.accentColor}`,
-                      }}
-                    />
-                    <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
-                      {linkDetection.provider.label.toUpperCase()}
-                    </span>
-                  </div>
-                  <span
-                    style={{
-                      fontSize: 9.5,
-                      color: "#9de8b8",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {stagedClip?.kind === "link" && stagedClip.loadingPreview
-                      ? "Wykryto · pobieranie..."
-                      : "Wykryto serwis · gotowy"}
-                  </span>
-                </div>
-              ) : linkDetection.status === "unsupported" ? (
-                <div
-                  className="hw-provider-pill hw-provider-pill--unsupported"
-                  role="status"
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span
-                      className="hw-provider-dot"
-                      style={{ backgroundColor: "#d43f35" }}
-                    />
-                    <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
-                      Nieobsługiwany link
-                    </span>
-                  </div>
-                  <span style={{ fontSize: 9.5, opacity: 0.85, whiteSpace: "nowrap" }}>
-                    YT · TT · Reddit · FB
-                  </span>
-                </div>
-              ) : (
-                <div className="hw-provider-pill" role="status">
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span
-                      className="hw-provider-dot"
-                      style={{ backgroundColor: "rgba(245, 166, 35, 0.28)" }}
-                    />
-                    <span style={{ whiteSpace: "nowrap" }}>Oczekuje na link</span>
-                  </div>
-                  <span style={{ fontSize: 9.5, whiteSpace: "nowrap" }}>
-                    YT · TT · Reddit · FB
-                  </span>
-                </div>
-              )}
+              </form>
 
               {/* Middle Scrollable Zone: Trim/Title Controls when Staged, or Idle Hint */}
               <div
@@ -1758,8 +2573,613 @@ export function MediaDeck({
                 </TactileKey>
               </div>
             </div>
+            )
+          ) : isVoiceRecordingActive || voiceRecorder.status === "error" ? (
+            /* MSG Bottom Screen: Active Voice Recording UI */
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                gap: 6,
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
+                  paddingBottom: 4,
+                  flexShrink: 0,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    letterSpacing: "0.08em",
+                    color:
+                      voiceRecorder.status === "recording"
+                        ? "#ff8f87"
+                        : "#ffd27d",
+                  }}
+                >
+                  {voiceRecorder.status === "error"
+                    ? "BŁĄD MIKROFONU"
+                    : voiceRecorder.status === "paused"
+                      ? "GŁOSÓWKA · PAUZA"
+                      : voiceRecorder.status === "requesting"
+                        ? "URUCHAMIANIE MIKROFONU..."
+                        : voiceRecorder.status === "ready"
+                          ? "MIKROFON GOTOWY"
+                          : "● NAGRYWANIE GŁOSÓWKI"}
+                </span>
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    fontVariantNumeric: "tabular-nums",
+                    color: "#ffd27d",
+                  }}
+                >
+                  {formatTimerSec(voiceRecorder.elapsedSec)}
+                  <span className="hw-lcd-dim" style={{ fontSize: 9.5 }}>
+                    {" "}
+                    / {formatTimerSec(roomMaxVoiceSec)}
+                  </span>
+                </span>
+              </div>
+
+              {voiceRecorder.status === "error" ? (
+                <div
+                  style={{
+                    flex: 1,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, color: "#ff9c95", lineHeight: 1.35 }}>
+                    {voiceRecorder.error ?? "Nie udało się uruchomić mikrofonu."}
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <TactileKey
+                      type="button"
+                      onClick={() => voiceRecorder.cancel()}
+                      style={{ minHeight: 28, padding: "2px 10px", fontSize: 9.5 }}
+                    >
+                      Wróć
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      className="hw-key--amber"
+                      onClick={handleStartVoiceRecording}
+                      style={{ flex: 1, minHeight: 28, fontSize: 9.5 }}
+                    >
+                      Spróbuj ponownie
+                    </TactileKey>
+                  </div>
+                </div>
+              ) : voiceRecorder.status === "ready" ||
+                voiceRecorder.status === "requesting" ? (
+                <>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span className="hw-lcd-dim" style={{ fontSize: 9 }}>
+                      MIC
+                    </span>
+                    <MicLevelMeter
+                      level={voiceRecorder.micLevel}
+                      paused={false}
+                      hasAudio={voiceRecorder.hasAudioTrack}
+                      orientation="horizontal"
+                      segments={18}
+                    />
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <TactileKey
+                      type="button"
+                      onClick={() => voiceRecorder.cancel()}
+                      style={{
+                        minHeight: 30,
+                        padding: "2px 10px",
+                        fontSize: 9.5,
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Anuluj
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      className="hw-key--amber"
+                      disabled={voiceRecorder.status !== "ready"}
+                      onClick={() => voiceRecorder.startRecording()}
+                      style={{
+                        flex: 1,
+                        minHeight: 30,
+                        fontSize: 10,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      ● Nagraj
+                    </TactileKey>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span className="hw-lcd-dim" style={{ fontSize: 9 }}>
+                      MIC
+                    </span>
+                    <MicLevelMeter
+                      level={voiceRecorder.micLevel}
+                      paused={voiceRecorder.status === "paused"}
+                      hasAudio={voiceRecorder.hasAudioTrack}
+                      orientation="horizontal"
+                      segments={18}
+                    />
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 6,
+                    }}
+                  >
+                    <TactileKey
+                      type="button"
+                      onClick={
+                        voiceRecorder.status === "paused"
+                          ? voiceRecorder.resume
+                          : voiceRecorder.pause
+                      }
+                      style={{ minHeight: 30, fontSize: 9.5 }}
+                    >
+                      {voiceRecorder.status === "paused"
+                        ? "▶ Wznów"
+                        : "❚❚ Pauza"}
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      disabled={voiceRecorder.elapsedSec < 0.4}
+                      onClick={handleStopVoiceToPreview}
+                      style={{ minHeight: 30, fontSize: 9.5 }}
+                    >
+                      ■ Edytuj
+                    </TactileKey>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <TactileKey
+                      type="button"
+                      onClick={() => voiceRecorder.cancel()}
+                      style={{
+                        minHeight: 30,
+                        padding: "2px 10px",
+                        fontSize: 9.5,
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Anuluj
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      className="hw-key--amber"
+                      disabled={
+                        !activeRoom ||
+                        voiceSubmitting ||
+                        voiceRecorder.elapsedSec < 0.4
+                      }
+                      onClick={handleStopAndSendVoiceNow}
+                      style={{
+                        flex: 1,
+                        minHeight: 30,
+                        fontSize: 10,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {voiceSubmitting ? "Wysyłanie..." : "Wyślij głosówkę"}
+                    </TactileKey>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : stagedVoiceClip ? (
+            /* MSG Bottom Screen: Tactical Audio Preview & Trim Panel (from MED redirect or Mic Recording) */
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                gap: 5,
+                overflow: "hidden",
+              }}
+            >
+              <audio
+                ref={voiceAudioRef}
+                src={stagedVoiceClip.objectUrl}
+                preload="metadata"
+                onLoadedMetadata={(e) => {
+                  const dur = e.currentTarget.duration;
+                  if (Number.isFinite(dur) && dur > 0) {
+                    const roundedDur = roundTenth(dur);
+                    setStagedVoiceClip((prev) => {
+                      if (!prev) {
+                        return prev;
+                      }
+                      return {
+                        ...prev,
+                        durationSec: roundedDur,
+                        startSec: 0,
+                        endSec: roundTenth(Math.min(roundedDur, roomMaxVoiceSec)),
+                      };
+                    });
+                  }
+                }}
+                onPlay={() => setVoicePreviewPlaying(true)}
+                onPause={() => setVoicePreviewPlaying(false)}
+                onEnded={() => setVoicePreviewPlaying(false)}
+                onTimeUpdate={(e) => {
+                  const t = e.currentTarget.currentTime;
+                  setVoicePreviewCurrentSec(t);
+                  if (t >= stagedVoiceClip.endSec) {
+                    e.currentTarget.pause();
+                    e.currentTarget.currentTime = stagedVoiceClip.startSec;
+                  }
+                }}
+              />
+
+              {/* Header */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  fontSize: 9.5,
+                  letterSpacing: "0.06em",
+                  textTransform: "uppercase",
+                  borderBottom: "1px solid rgba(245, 166, 35, 0.18)",
+                  paddingBottom: 3,
+                  flexShrink: 0,
+                }}
+              >
+                <span style={{ color: "#ffd27d", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {stagedVoiceClip.redirectedFromMed
+                    ? "AUDIO · PRZENIESIONO Z MED"
+                    : stagedVoiceClip.source === "recording"
+                      ? "GŁOSÓWKA · PODGLĄD"
+                      : `AUDIO · ${stagedVoiceClip.file.name}`}
+                </span>
+                <span
+                  className="hw-lcd-dim"
+                  style={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}
+                >
+                  {roundTenth(
+                    Math.max(0, stagedVoiceClip.endSec - stagedVoiceClip.startSec),
+                  )}
+                  s / {roomMaxVoiceSec}s
+                </span>
+              </div>
+
+              {/* Scrollable preview + trim controls */}
+              <div
+                className="hw-lcd-scroll"
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                  paddingRight: 2,
+                }}
+              >
+                {/* Play/Pause + mini waveform/progress bar */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "4px 6px",
+                    backgroundColor: "rgba(5, 7, 6, 0.78)",
+                    border: "1px solid rgba(245, 166, 35, 0.25)",
+                    borderRadius: 3,
+                  }}
+                >
+                  <TactileKey
+                    type="button"
+                    onClick={handleToggleVoicePreviewPlay}
+                    aria-label={voicePreviewPlaying ? "Pauza" : "Odtwórz"}
+                    style={{
+                      minHeight: 24,
+                      minWidth: 28,
+                      padding: "2px 7px",
+                      fontSize: 10,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {voicePreviewPlaying ? "❚❚" : "▶"}
+                  </TactileKey>
+
+                  <div
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: "flex",
+                      alignItems: "flex-end",
+                      gap: 2,
+                      height: 20,
+                    }}
+                  >
+                    {(stagedVoiceClip.waveform.length > 0
+                      ? sliceWaveformForTrim(
+                          stagedVoiceClip.waveform,
+                          stagedVoiceClip.durationSec,
+                          stagedVoiceClip.startSec,
+                          stagedVoiceClip.endSec,
+                          24,
+                        )
+                      : Array.from({ length: 24 }, () => 0.22)
+                    ).map((bar, idx, arr) => {
+                      const span = Math.max(
+                        0.1,
+                        stagedVoiceClip.endSec - stagedVoiceClip.startSec,
+                      );
+                      const progress = Math.max(
+                        0,
+                        Math.min(
+                          1,
+                          (voicePreviewCurrentSec - stagedVoiceClip.startSec) / span,
+                        ),
+                      );
+                      const headIdx = Math.min(
+                        arr.length - 1,
+                        Math.floor(progress * arr.length),
+                      );
+                      const filled = idx / arr.length <= progress;
+                      const isHead = voicePreviewPlaying && idx === headIdx;
+                      return (
+                        <span
+                          key={idx}
+                          style={{
+                            flex: 1,
+                            height: `${Math.max(16, Math.round(bar * (isHead ? 115 : 100)))}%`,
+                            borderRadius: 1,
+                            backgroundColor: isHead
+                              ? "#fff4df"
+                              : filled
+                                ? "#f5a623"
+                                : "rgba(245, 166, 35, 0.26)",
+                            boxShadow: isHead
+                              ? "0 0 8px rgba(255, 210, 125, 0.9)"
+                              : "none",
+                            transition: "height 80ms linear, background-color 100ms linear",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <span
+                    style={{
+                      fontSize: 9.5,
+                      color: "#ffd27d",
+                      fontVariantNumeric: "tabular-nums",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {formatSeconds(voicePreviewCurrentSec)}
+                  </span>
+                </div>
+
+                {/* Compact Od - Do Trim Controls */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 3,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 4,
+                      fontSize: 9.5,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <span className="hw-lcd-dim">Od</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={
+                          stagedVoiceClip.durationSec
+                            ? Math.max(
+                                0,
+                                stagedVoiceClip.durationSec - MIN_VOICE_DURATION_SEC,
+                              )
+                            : undefined
+                        }
+                        step={0.5}
+                        value={stagedVoiceClip.startSec}
+                        onChange={(e) =>
+                          updateVoiceTrimStart(Number(e.target.value) || 0)
+                        }
+                        className="hw-lcd-input"
+                        style={{ width: 50, height: 22, padding: "0 4px" }}
+                      />
+                      <span className="hw-lcd-dim">– Do</span>
+                      <input
+                        type="number"
+                        min={MIN_VOICE_DURATION_SEC}
+                        max={stagedVoiceClip.durationSec ?? undefined}
+                        step={0.5}
+                        value={stagedVoiceClip.endSec}
+                        onChange={(e) =>
+                          updateVoiceTrimEnd(
+                            Number(e.target.value) || MIN_VOICE_DURATION_SEC,
+                          )
+                        }
+                        className="hw-lcd-input"
+                        style={{ width: 50, height: 22, padding: "0 4px" }}
+                      />
+                    </div>
+                    <span
+                      className="hw-lcd-dim"
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        maxWidth: 110,
+                      }}
+                      title={stagedVoiceClip.file.name}
+                    >
+                      {stagedVoiceClip.title}
+                    </span>
+                  </div>
+
+                  {stagedVoiceClip.durationSec !== null &&
+                    stagedVoiceClip.durationSec > MIN_VOICE_DURATION_SEC && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr 1fr",
+                          gap: 8,
+                        }}
+                      >
+                        <input
+                          type="range"
+                          aria-label="Początek przycięcia głosówki"
+                          min={0}
+                          max={Math.max(
+                            0,
+                            stagedVoiceClip.durationSec - MIN_VOICE_DURATION_SEC,
+                          )}
+                          step={0.1}
+                          value={stagedVoiceClip.startSec}
+                          onChange={(e) =>
+                            updateVoiceTrimStart(Number(e.target.value))
+                          }
+                          className="hw-fader-input"
+                        />
+                        <input
+                          type="range"
+                          aria-label="Koniec przycięcia głosówki"
+                          min={MIN_VOICE_DURATION_SEC}
+                          max={stagedVoiceClip.durationSec}
+                          step={0.1}
+                          value={stagedVoiceClip.endSec}
+                          onChange={(e) =>
+                            updateVoiceTrimEnd(Number(e.target.value))
+                          }
+                          className="hw-fader-input"
+                        />
+                      </div>
+                    )}
+                </div>
+
+                {/* Optional caption input */}
+                <input
+                  type="text"
+                  maxLength={CHAT_MESSAGE_MAX_LENGTH}
+                  value={stagedVoiceClip.caption}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStagedVoiceClip((prev) =>
+                      prev ? { ...prev, caption: val } : prev,
+                    );
+                  }}
+                  placeholder="Opcjonalny podpis do głosówki..."
+                  className="hw-lcd-input"
+                  style={{ width: "100%", height: 24, fontSize: 10 }}
+                />
+              </div>
+
+              {/* Bottom Action Bar: Anuluj + (Ponów) + Wyślij */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexShrink: 0,
+                }}
+              >
+                <TactileKey
+                  type="button"
+                  disabled={voiceSubmitting}
+                  onClick={handleCancelStagedVoice}
+                  style={{
+                    minHeight: 30,
+                    padding: "2px 10px",
+                    fontSize: 9.5,
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  Anuluj
+                </TactileKey>
+
+                {stagedVoiceClip.source === "recording" && (
+                  <TactileKey
+                    type="button"
+                    disabled={voiceSubmitting}
+                    onClick={handleStartVoiceRecording}
+                    title="Nagraj głosówkę ponownie"
+                    style={{
+                      minHeight: 30,
+                      padding: "2px 8px",
+                      fontSize: 9.5,
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
+                    }}
+                  >
+                    ● Ponów
+                  </TactileKey>
+                )}
+
+                <TactileKey
+                  type="button"
+                  className="hw-key--amber"
+                  disabled={!activeRoom || voiceSubmitting}
+                  onClick={() => void handleConfirmStagedVoiceSend()}
+                  style={{
+                    flex: 1,
+                    minHeight: 30,
+                    fontSize: 10,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {voiceSubmitting ? "Wysyłanie..." : "Wyślij"}
+                </TactileKey>
+              </div>
+            </div>
           ) : (
-            /* MSG Bottom Screen: 2-line Textarea + Wyślij */
+            /* MSG Bottom Screen: 2-line Textarea + Mic Button + Wyślij */
             <form
               onSubmit={handleChatBarSubmit}
               style={{
@@ -1824,6 +3244,27 @@ export function MediaDeck({
                 }}
               >
                 <TactileKey
+                  type="button"
+                  disabled={
+                    !activeRoom || wsStatus !== "connected" || voiceSubmitting
+                  }
+                  onClick={handleStartVoiceRecording}
+                  aria-label="Nagraj wiadomość głosową"
+                  title={`Nagraj głosówkę (maks. ${roomMaxVoiceSec}s)`}
+                  style={{
+                    minHeight: 30,
+                    minWidth: 36,
+                    padding: "2px 9px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <MicGlyph size={14} />
+                </TactileKey>
+
+                <TactileKey
                   type="submit"
                   className="hw-key--amber"
                   disabled={
@@ -1866,6 +3307,12 @@ export function MediaDeck({
             onClick={() => {
               if (stagedClip) {
                 handleCancelStaged();
+              }
+              if (isVideoRecordingActive) {
+                videoRecorder.cancel();
+              }
+              if (isVoiceRecordingActive) {
+                voiceRecorder.cancel();
               }
               onChangeTab(activeTab === "media" ? "chat" : "media");
             }}

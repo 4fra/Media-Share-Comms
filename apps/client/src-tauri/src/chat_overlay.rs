@@ -24,9 +24,9 @@ pub const CHAT_OVERLAY_MESSAGE_EVENT: &str = "chat_overlay:message";
 pub const CHAT_OVERLAY_CLEAR_EVENT: &str = "chat_overlay:clear";
 
 pub const CHAT_OVERLAY_WIDTH_LOGICAL: u32 = 380;
-pub const CHAT_OVERLAY_HEIGHT_LOGICAL: u32 = 340;
+pub const CHAT_OVERLAY_HEIGHT_LOGICAL: u32 = 860;
 pub const CHAT_OVERLAY_MARGIN_LOGICAL: i32 = 18;
-const MAX_PENDING_CHAT_MESSAGES: usize = 4;
+const MAX_PENDING_CHAT_MESSAGES: usize = 24;
 
 pub fn is_chat_overlay_window_label(label: &str) -> bool {
     label == CHAT_OVERLAY_WINDOW_LABEL || label.starts_with(CHAT_OVERLAY_LABEL_PREFIX)
@@ -101,8 +101,8 @@ fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow, ui_scale: f64) {
     let scale = display_scale * ui_scale;
 
     let width = ((f64::from(CHAT_OVERLAY_WIDTH_LOGICAL) * scale).round() as u32).max(1);
-    let height = ((f64::from(CHAT_OVERLAY_HEIGHT_LOGICAL) * scale).round() as u32).max(1);
     let margin = (f64::from(CHAT_OVERLAY_MARGIN_LOGICAL) * scale).round() as i32;
+    let height = (i64::from(monitor.height) - i64::from(margin) * 2).max(1) as u32;
     let (x, y) = compute_bottom_right_chat_position(monitor, width, height, margin);
 
     if let Err(err) = chat_window.set_size(Size::Physical(PhysicalSize::new(width, height))) {
