@@ -85,6 +85,7 @@ import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
 import type { WsConnectionStatus } from "./services/wsClient";
 import {
+  CLIENT_VERSION,
   clampImageDisplaySec,
   resolveAuthenticatedMediaUrl,
   shouldPlayOverlayForEvent,
@@ -187,6 +188,7 @@ function MainApp() {
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>(`v${CLIENT_VERSION}`);
 
   // --- Mutable refs for WS & Tray listeners ---
   const wsClientRef = useRef<RealtimeWsClient | null>(null);
@@ -831,6 +833,17 @@ function MainApp() {
     void nativeBridge.setPresenceInTray(presenceRef.current);
 
     if (isTauri) {
+      void nativeBridge
+        .getAppVersion()
+        .then((version) => {
+          const trimmed = version.trim();
+          if (trimmed.length > 0) {
+            setAppVersion(trimmed.startsWith("v") ? trimmed : `v${trimmed}`);
+          }
+        })
+        .catch(() => {
+          // Keep Vite package version fallback.
+        });
       void nativeBridge
         .getAutostartEnabled()
         .then((enabled) => setAutostartEnabled(enabled))
@@ -2137,7 +2150,7 @@ function MainApp() {
                       }}
                     >
                       <span style={{ fontSize: 12, color: "#8b939c" }}>
-                        {updateFeedback ?? "Wersja aplikacji: v0.1.0"}
+                        {updateFeedback ?? `Wersja aplikacji: ${appVersion}`}
                       </span>
                       <TactileKey
                         disabled={checkingUpdate}

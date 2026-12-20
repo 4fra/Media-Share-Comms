@@ -5,6 +5,7 @@ import type { AuthResponse } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
 import { normalizeServerBaseUrl } from "../services/storage";
+import { CLIENT_VERSION } from "../utils/mediaLimits";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
 
@@ -153,7 +154,7 @@ export function AuthScreen({
               MEDIA SHARE
             </span>
             <span className="hw-badge" data-tauri-drag-region>
-              v0.1.0
+              v{CLIENT_VERSION}
             </span>
           </span>
 

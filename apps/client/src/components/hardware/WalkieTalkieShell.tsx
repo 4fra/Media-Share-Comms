@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { retroSounds } from "../../services/retroSounds";
 import type { WsConnectionStatus } from "../../services/wsClient";
+import { CLIENT_VERSION } from "../../utils/mediaLimits";
 import { LedPip } from "./LedPip";
 import { TactileKey } from "./TactileKey";
 
@@ -270,10 +271,10 @@ export function WalkieTalkieShell({
 
   const connectionTelemetry =
     wsStatus === "connected"
-      ? `Połączono · ${clockRttMs}ms · v0.1.0`
+      ? `Połączono · ${clockRttMs}ms`
       : wsStatus === "connecting"
-        ? "Łączenie... · v0.1.0"
-        : "Rozłączono · v0.1.0";
+        ? "Łączenie..."
+        : "Rozłączono";
 
   const volumePct = muted ? 0 : Math.round(volume * 100);
   const sfxPct = Math.round(sfxVolume * 100);

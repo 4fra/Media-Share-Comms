@@ -98,6 +98,11 @@ jobs:
       - name: Build shared workspace package
         run: pnpm --filter @media-share/shared build
 
+      - name: Sync version from GitHub tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: node scripts/bump-version.mjs "${{ github.ref_name }}"
+
       - name: Bump version from workflow_dispatch input
         if: github.event_name == 'workflow_dispatch' && inputs.version != ''
         shell: bash

@@ -80,7 +80,9 @@ pub fn classify_updater_error(raw: &str) -> String {
 
 #[tauri::command]
 pub fn get_app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    option_env!("APP_DISPLAY_VERSION")
+        .unwrap_or(concat!("v", env!("CARGO_PKG_VERSION")))
+        .to_string()
 }
 
 #[tauri::command]

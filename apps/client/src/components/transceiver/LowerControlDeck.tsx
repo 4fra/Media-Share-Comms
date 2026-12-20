@@ -30,10 +30,10 @@ export function LowerControlDeck({
 
   const connectionTooltip =
     wsStatus === "connected"
-      ? `Połączono · ${clockRttMs}ms · v0.1.0`
+      ? `Połączono · ${clockRttMs}ms`
       : wsStatus === "connecting"
-        ? "Łączenie... · v0.1.0"
-        : "Rozłączono · v0.1.0";
+        ? "Łączenie..."
+        : "Rozłączono";
 
   const presenceLed: "green" | "amber" | "red" =
     wsStatus === "disconnected"

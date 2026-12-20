@@ -12,6 +12,7 @@ import {
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart";
+import { CLIENT_VERSION } from "../utils/mediaLimits";
 import { clampUiScale, loadUiScale, saveUiScale } from "./storage";
 import type { AeroTheme } from "./storage";
 
@@ -744,7 +745,7 @@ export const nativeBridge: NativeBridge = {
 
   async getAppVersion() {
     if (!isTauriEnvironment()) {
-      return "0.1.0";
+      return `v${CLIENT_VERSION}`;
     }
     return invoke<string>("get_app_version");
   },
