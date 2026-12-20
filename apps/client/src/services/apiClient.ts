@@ -101,6 +101,21 @@ export class ApiClientError extends Error {
   }
 }
 
+export function isServerUnavailableError(err: unknown): boolean {
+  if (!(err instanceof ApiClientError)) {
+    return false;
+  }
+  if (err.code === "NETWORK_ERROR" || err.status === 0) {
+    return true;
+  }
+  return err.status === 502 || err.status === 503 || err.status === 504;
+}
+
+export interface ServerHealthResponse {
+  status: "ok";
+  serverTimeMs: number;
+}
+
 export type EnqueueLinkResult =
   | { kind: "job"; job: MediaJobStatus }
   | { kind: "enqueued"; mediaItem: MediaItemSummary; queueEntry: QueueEntry };
@@ -167,6 +182,7 @@ async function requestJson<T>(
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     token?: string;
     body?: unknown;
+    timeoutMs?: number;
     schema: ParseableSchema<T>;
   },
 ): Promise<T> {
@@ -180,12 +196,22 @@ async function requestJson<T>(
     headers["Content-Type"] = "application/json";
   }
 
+  const controller =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? new AbortController()
+      : null;
+  const timeoutId =
+    controller !== null
+      ? globalThis.setTimeout(() => controller.abort(), options.timeoutMs)
+      : null;
+
   let response: Response;
   try {
     response = await fetch(buildApiUrl(baseUrl, path), {
       method: options.method,
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller?.signal,
     });
   } catch {
     throw new ApiClientError(
@@ -193,6 +219,10 @@ async function requestJson<T>(
       "NETWORK_ERROR",
       "Nie udało się połączyć z serwerem. Sprawdź adres URL i połączenie sieciowe.",
     );
+  } finally {
+    if (timeoutId !== null) {
+      globalThis.clearTimeout(timeoutId);
+    }
   }
 
   if (!response.ok) {
@@ -212,6 +242,39 @@ async function requestJson<T>(
 }
 
 export const apiClient = {
+  async checkHealth(
+    baseUrl: string,
+    timeoutMs = 4_000,
+  ): Promise<ServerHealthResponse> {
+    return requestJson<ServerHealthResponse>(baseUrl, "/health", {
+      method: "GET",
+      timeoutMs,
+      schema: {
+        safeParse(
+          data: unknown,
+        ): { success: true; data: ServerHealthResponse } | { success: false } {
+          if (
+            typeof data === "object" &&
+            data !== null &&
+            "status" in data &&
+            (data as { status: unknown }).status === "ok" &&
+            "serverTimeMs" in data &&
+            typeof (data as { serverTimeMs: unknown }).serverTimeMs === "number"
+          ) {
+            return {
+              success: true,
+              data: {
+                status: "ok",
+                serverTimeMs: (data as { serverTimeMs: number }).serverTimeMs,
+              },
+            };
+          }
+          return { success: false };
+        },
+      },
+    });
+  },
+
   async register(baseUrl: string, body: RegisterRequest): Promise<AuthResponse> {
     const validated = registerRequestSchema.parse(body);
     return requestJson(baseUrl, "/api/auth/register", {

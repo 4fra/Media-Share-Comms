@@ -19,6 +19,7 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { AuthScreen } from "./components/AuthScreen";
+import type { StartupAuthState } from "./components/AuthScreen";
 import {
   ChatOverlayWindow,
   WalkieTalkieOverlayStack,
@@ -42,6 +43,7 @@ import type {
   PresenceToastTone,
 } from "./components/PresenceToastStack";
 import { ChassisPlate } from "./components/hardware/ChassisPlate";
+import { LedPip } from "./components/hardware/LedPip";
 import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
@@ -55,10 +57,15 @@ import type {
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
-import { ApiClientError, apiClient } from "./services/apiClient";
+import {
+  ApiClientError,
+  apiClient,
+  isServerUnavailableError,
+} from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
 import { retroSounds } from "./services/retroSounds";
+import { ServerWaiter } from "./services/serverWaiter";
 import {
   applyDocumentTheme,
   clampUiScale,
@@ -67,6 +74,7 @@ import {
   loadAuthToken,
   loadLastRoomId,
   loadPresenceStatus,
+  loadSavedCredentials,
   loadServerUrl,
   loadSfxVolume,
   loadTheme,
@@ -83,7 +91,7 @@ import {
 } from "./services/storage";
 import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
-import type { WsConnectionStatus } from "./services/wsClient";
+import type { WsConnectionStatus, WsReconnectState } from "./services/wsClient";
 import {
   CLIENT_VERSION,
   clampImageDisplaySec,
@@ -124,9 +132,18 @@ function MainApp() {
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
   const [token, setToken] = useState<string | null>(() => loadAuthToken());
   const [user, setUser] = useState<UserPublic | null>(null);
-  const [restoringSession, setRestoringSession] = useState<boolean>(
-    () => loadAuthToken() !== null,
-  );
+  const [startupAuthState, setStartupAuthState] = useState<StartupAuthState>(() => {
+    const savedToken = loadAuthToken();
+    if (!savedToken) {
+      return { status: "idle" };
+    }
+    return {
+      status: "checking",
+      serverUrl: loadServerUrl(),
+      message: "Automatyczne logowanie z zapisanej sesji...",
+    };
+  });
+  const startupWaiterRef = useRef<ServerWaiter | null>(null);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
 
   // --- Audio, SFX, Theme, Presence, Tray & Autostart ---
@@ -143,6 +160,8 @@ function MainApp() {
 
   // --- Realtime & Room state ---
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("disconnected");
+  const [wsReconnectState, setWsReconnectState] = useState<WsReconnectState | null>(null);
+  const [wsReconnectNowMs, setWsReconnectNowMs] = useState<number>(() => Date.now());
   const [clockRttMs, setClockRttMs] = useState<number>(0);
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
@@ -931,15 +950,111 @@ function MainApp() {
   useEffect(() => {
     const savedToken = loadAuthToken();
     if (!savedToken) {
-      setRestoringSession(false);
+      setStartupAuthState({ status: "idle" });
       return;
     }
     const savedUrl = loadServerUrl();
     let cancelled = false;
 
-    void apiClient
-      .getMe(savedUrl, savedToken)
-      .then((me) => {
+    const stopStartupWaiter = () => {
+      startupWaiterRef.current?.stop();
+      startupWaiterRef.current = null;
+    };
+
+    const startWaitingForServer = (message: string) => {
+      if (cancelled) {
+        return;
+      }
+      stopStartupWaiter();
+      const waiter = new ServerWaiter({
+        serverUrl: savedUrl,
+        onStatusChange: (state) => {
+          if (cancelled) {
+            return;
+          }
+          setStartupAuthState({
+            status: "waiting",
+            serverUrl: savedUrl,
+            attempt: state.attempt,
+            checking: state.checking,
+            nextRetryAtMs: state.nextRetryAtMs,
+            message,
+          });
+        },
+        onServerReady: async () => {
+          if (cancelled) {
+            return;
+          }
+          await attemptRestoreSession(true);
+        },
+      });
+      startupWaiterRef.current = waiter;
+      waiter.start();
+    };
+
+    const attemptAutoRelogin = async () => {
+      const savedCreds = loadSavedCredentials(savedUrl);
+      if (!savedCreds) {
+        clearAuthToken();
+        setToken(null);
+        setUser(null);
+        setStartupAuthState({ status: "idle" });
+        setSessionMessage("Zapisana sesja wygasła — zaloguj się ponownie.");
+        return;
+      }
+
+      setStartupAuthState({
+        status: "checking",
+        serverUrl: savedUrl,
+        message: "Odświeżanie sesji zapisanymi danymi...",
+      });
+
+      try {
+        const auth = await apiClient.login(savedUrl, savedCreds);
+        if (cancelled) {
+          return;
+        }
+        saveServerUrl(savedUrl);
+        saveAuthToken(auth.token);
+        setServerBaseUrl(savedUrl);
+        setToken(auth.token);
+        setUser(auth.user);
+        setSessionMessage(null);
+        setStartupAuthState({ status: "idle" });
+      } catch (err: unknown) {
+        if (cancelled) {
+          return;
+        }
+        if (isServerUnavailableError(err)) {
+          startWaitingForServer(
+            "Serwer jest obecnie niedostępny. Czekamy na jego uruchomienie, aby zalogować się automatycznie.",
+          );
+          return;
+        }
+        clearAuthToken();
+        setToken(null);
+        setUser(null);
+        setStartupAuthState({ status: "idle" });
+        setSessionMessage(
+          "Zapisana sesja wygasła i nie udało się zalogować zapisanymi danymi — sprawdź login i hasło.",
+        );
+      }
+    };
+
+    const attemptRestoreSession = async (isAfterWait: boolean) => {
+      if (cancelled) {
+        return;
+      }
+      setStartupAuthState({
+        status: "checking",
+        serverUrl: savedUrl,
+        message: isAfterWait
+          ? "Serwer online — logowanie z zapisanej sesji..."
+          : "Automatyczne logowanie z zapisanej sesji...",
+      });
+
+      try {
+        const me = await apiClient.getMe(savedUrl, savedToken);
         if (cancelled) {
           return;
         }
@@ -947,31 +1062,34 @@ function MainApp() {
         setToken(savedToken);
         setUser(me.user);
         setSessionMessage(null);
-      })
-      .catch((err: unknown) => {
+        setStartupAuthState({ status: "idle" });
+      } catch (err: unknown) {
         if (cancelled) {
           return;
         }
         if (err instanceof ApiClientError && err.status === 401) {
-          clearAuthToken();
-          setToken(null);
-          setUser(null);
-          setSessionMessage("Zapisana sesja wygasła — zaloguj się ponownie.");
-        } else {
-          setUser(null);
-          setSessionMessage(
-            "Nie udało się automatycznie połączyć z serwerem. Zaloguj się ręcznie.",
+          await attemptAutoRelogin();
+          return;
+        }
+        if (isServerUnavailableError(err)) {
+          startWaitingForServer(
+            "Serwer jest obecnie wyłączony lub niedostępny. Czekamy na jego uruchomienie — zalogujemy się automatycznie.",
           );
+          return;
         }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setRestoringSession(false);
-        }
-      });
+        setUser(null);
+        setStartupAuthState({ status: "idle" });
+        setSessionMessage(
+          "Nie udało się automatycznie połączyć z serwerem. Zaloguj się ręcznie.",
+        );
+      }
+    };
+
+    void attemptRestoreSession(false);
 
     return () => {
       cancelled = true;
+      stopStartupWaiter();
     };
   }, []);
 
@@ -1339,6 +1457,7 @@ function MainApp() {
 
     const client = new RealtimeWsClient(serverBaseUrl, token, {
       onStatusChange: (status) => setWsStatus(status),
+      onReconnectStateChange: (state) => setWsReconnectState(state),
       onMessage: handleWsMessage,
       onClockSync: (offsetMs, rttMs) => {
         clockOffsetRef.current = offsetMs;
@@ -1380,6 +1499,9 @@ function MainApp() {
 
   // --- Handlers ---
   function handleAuthenticated(normalizedUrl: string, auth: AuthResponse) {
+    startupWaiterRef.current?.stop();
+    startupWaiterRef.current = null;
+    setStartupAuthState({ status: "idle" });
     saveServerUrl(normalizedUrl);
     saveAuthToken(auth.token);
     setServerBaseUrl(normalizedUrl);
@@ -1389,7 +1511,42 @@ function MainApp() {
     setBannerError(null);
   }
 
-  async function handleLogout() {
+  function handleCancelStartupWait() {
+    startupWaiterRef.current?.stop();
+    startupWaiterRef.current = null;
+    setStartupAuthState({ status: "idle" });
+  }
+
+  function handleRetryStartupNow() {
+    startupWaiterRef.current?.retryNow();
+  }
+
+  // Countdown tick while reconnecting WS overlay is visible.
+  useEffect(() => {
+    if (
+      wsStatus !== "reconnecting" ||
+      !wsReconnectState ||
+      wsReconnectState.checking ||
+      wsReconnectState.nextRetryAtMs === null
+    ) {
+      return;
+    }
+    setWsReconnectNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setWsReconnectNowMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [wsStatus, wsReconnectState]);
+
+  function handleRetryWsNow() {
+    wsClientRef.current?.retryNow();
+  }
+
+  function handleSwitchServer() {
+    void handleLogout(false);
+  }
+
+  async function handleLogout(notifyServer = true) {
     const currentToken = tokenRef.current;
     stopOverlayNow();
     clearAllChatOverlays();
@@ -1397,8 +1554,9 @@ function MainApp() {
     void nativeBridge.hidePresenceToastOverlay();
     wsClientRef.current?.disconnect();
     wsClientRef.current = null;
+    setWsReconnectState(null);
 
-    if (currentToken) {
+    if (notifyServer && currentToken) {
       void apiClient.logout(serverBaseUrlRef.current, currentToken).catch(() => {
         // Ignore network errors during logout.
       });
@@ -1862,8 +2020,10 @@ function MainApp() {
     return (
       <AuthScreen
         initialServerUrl={serverBaseUrl}
-        restoringSession={restoringSession}
+        startupAuthState={startupAuthState}
         sessionMessage={sessionMessage}
+        onCancelStartupWait={handleCancelStartupWait}
+        onRetryStartupNow={handleRetryStartupNow}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -1954,6 +2114,95 @@ function MainApp() {
         onKnobOsd={(text) => showTransientNotice(text, 1200)}
         modalOverlay={
           <>
+            {wsStatus === "reconnecting" && (
+              <div
+                className="hw-modal-backdrop"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Utracono połączenie z serwerem"
+                style={{ zIndex: 90 }}
+              >
+                <div className="hw-modal-card hw-lcd-scroll">
+                  <div className="hw-modal-header">
+                    <span className="hw-modal-title">
+                      <LedPip state="amber" pulse label="Ponowne łączenie" />
+                      <span
+                        className="hw-silkscreen"
+                        style={{ fontSize: 10, color: "#d6dce2" }}
+                      >
+                        Brak połączenia
+                      </span>
+                    </span>
+                  </div>
+                  <div
+                    className="hw-modal-body"
+                    style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                  >
+                    <div
+                      className="hw-info-box"
+                      style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <LedPip state="amber" pulse />
+                        <strong>Nie można połączyć się z serwerem</strong>
+                      </div>
+                      <div>
+                        Utracono połączenie. Próbujemy połączyć się ponownie automatycznie.
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          opacity: 0.85,
+                          wordBreak: "break-all",
+                        }}
+                      >
+                        Serwer: <code>{serverBaseUrl}</code>
+                      </div>
+                      <div style={{ fontSize: 11.5, opacity: 0.85 }}>
+                        {wsReconnectState?.checking
+                          ? `Łączenie z serwerem… (próba #${Math.max(1, wsReconnectState.attempt)})`
+                          : wsReconnectState?.nextRetryAtMs != null
+                            ? `Następna próba za ${Math.max(
+                                0,
+                                Math.ceil(
+                                  (wsReconnectState.nextRetryAtMs - wsReconnectNowMs) / 1000,
+                                ),
+                              )} s${wsReconnectState.attempt > 0 ? ` (próba #${wsReconnectState.attempt})` : ""}`
+                            : "Przygotowywanie kolejnej próby…"}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <TactileKey
+                        type="button"
+                        variant="primary"
+                        disabled={Boolean(wsReconnectState?.checking)}
+                        style={{ flex: 1, minHeight: 34 }}
+                        onClick={() => {
+                          retroSounds.playClick();
+                          handleRetryWsNow();
+                        }}
+                      >
+                        {wsReconnectState?.checking ? "Łączenie..." : "Spróbuj teraz"}
+                      </TactileKey>
+                      <TactileKey
+                        type="button"
+                        variant="default"
+                        style={{ flex: 1, minHeight: 34 }}
+                        onClick={() => {
+                          retroSounds.playClick();
+                          handleSwitchServer();
+                        }}
+                      >
+                        Zmień serwer
+                      </TactileKey>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {settingsOpen && (
               <div
                 className="hw-modal-backdrop"

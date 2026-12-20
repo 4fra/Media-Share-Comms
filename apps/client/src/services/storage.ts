@@ -3,6 +3,8 @@ import type { ActivePresenceStatus } from "@media-share/shared";
 const STORAGE_KEYS = {
   serverUrl: "msc:serverUrl",
   authToken: "msc:authToken",
+  savedCredentials: "msc:savedCredentials",
+  rememberCredentials: "msc:rememberCredentials",
   audioSettings: "msc:audioSettings",
   sfxVolume: "msc:sfxVolume",
   theme: "msc:theme",
@@ -18,6 +20,11 @@ export const MIN_UI_SCALE = 0.6;
 export const MAX_UI_SCALE = 1.2;
 
 export type AeroTheme = "vista" | "dark";
+
+export interface SavedCredentials {
+  username: string;
+  password: string;
+}
 
 export interface StoredAudioSettings {
   volume: number;
@@ -126,6 +133,104 @@ export function saveAuthToken(token: string): void {
 
 export function clearAuthToken(): void {
   safeRemoveItem(STORAGE_KEYS.authToken);
+}
+
+function readCredentialsMap(): Record<string, SavedCredentials> {
+  const raw = safeGetItem(STORAGE_KEYS.savedCredentials);
+  if (!raw) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, SavedCredentials> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "username" in value &&
+        "password" in value &&
+        typeof (value as { username: unknown }).username === "string" &&
+        typeof (value as { password: unknown }).password === "string"
+      ) {
+        result[key] = {
+          username: (value as { username: string }).username,
+          password: (value as { password: string }).password,
+        };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function normalizeCredentialsKey(serverUrl: string): string | null {
+  try {
+    return normalizeServerBaseUrl(serverUrl);
+  } catch {
+    return null;
+  }
+}
+
+export function loadSavedCredentials(serverUrl: string): SavedCredentials | null {
+  const key = normalizeCredentialsKey(serverUrl);
+  if (!key) {
+    return null;
+  }
+  const map = readCredentialsMap();
+  return map[key] ?? null;
+}
+
+export function saveSavedCredentials(
+  serverUrl: string,
+  credentials: SavedCredentials,
+): void {
+  const key = normalizeCredentialsKey(serverUrl);
+  if (!key) {
+    return;
+  }
+  const map = readCredentialsMap();
+  map[key] = {
+    username: credentials.username,
+    password: credentials.password,
+  };
+  safeSetItem(STORAGE_KEYS.savedCredentials, JSON.stringify(map));
+}
+
+export function clearSavedCredentials(serverUrl?: string): void {
+  if (!serverUrl) {
+    safeRemoveItem(STORAGE_KEYS.savedCredentials);
+    return;
+  }
+  const key = normalizeCredentialsKey(serverUrl);
+  if (!key) {
+    return;
+  }
+  const map = readCredentialsMap();
+  if (!(key in map)) {
+    return;
+  }
+  delete map[key];
+  if (Object.keys(map).length === 0) {
+    safeRemoveItem(STORAGE_KEYS.savedCredentials);
+  } else {
+    safeSetItem(STORAGE_KEYS.savedCredentials, JSON.stringify(map));
+  }
+}
+
+export function loadRememberCredentials(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.rememberCredentials);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "false";
+}
+
+export function saveRememberCredentials(remember: boolean): void {
+  safeSetItem(STORAGE_KEYS.rememberCredentials, remember ? "true" : "false");
 }
 
 export function loadAudioSettings(): StoredAudioSettings {

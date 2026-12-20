@@ -1,10 +1,27 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { loginRequestSchema, registerRequestSchema } from "@media-share/shared";
-import type { AuthResponse } from "@media-share/shared";
-import { ApiClientError, apiClient } from "../services/apiClient";
+import type {
+  AuthResponse,
+  LoginRequest,
+  RegisterRequest,
+} from "@media-share/shared";
+import {
+  ApiClientError,
+  apiClient,
+  isServerUnavailableError,
+} from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
-import { normalizeServerBaseUrl } from "../services/storage";
+import { ServerWaiter } from "../services/serverWaiter";
+import type { ServerWaiterState } from "../services/serverWaiter";
+import {
+  clearSavedCredentials,
+  loadRememberCredentials,
+  loadSavedCredentials,
+  normalizeServerBaseUrl,
+  saveRememberCredentials,
+  saveSavedCredentials,
+} from "../services/storage";
 import { CLIENT_VERSION } from "../utils/mediaLimits";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
@@ -37,28 +54,210 @@ async function handleWindowClose(): Promise<void> {
   }
 }
 
+export type StartupAuthState =
+  | { status: "idle" }
+  | { status: "checking"; serverUrl: string; message: string }
+  | {
+      status: "waiting";
+      serverUrl: string;
+      attempt: number;
+      checking: boolean;
+      nextRetryAtMs: number | null;
+      message: string;
+    };
+
 interface AuthScreenProps {
   initialServerUrl: string;
-  restoringSession: boolean;
+  startupAuthState: StartupAuthState;
   sessionMessage: string | null;
+  onCancelStartupWait: () => void;
+  onRetryStartupNow: () => void;
   onAuthenticated: (serverUrl: string, auth: AuthResponse) => void;
 }
 
 type AuthTab = "login" | "register";
 
+type PendingAuthAttempt =
+  | { kind: "login"; serverUrl: string; payload: LoginRequest }
+  | { kind: "register"; serverUrl: string; payload: RegisterRequest };
+
+function formatRemainingSeconds(nextRetryAtMs: number | null, nowMs: number): number | null {
+  if (nextRetryAtMs === null) {
+    return null;
+  }
+  return Math.max(0, Math.ceil((nextRetryAtMs - nowMs) / 1000));
+}
+
 export function AuthScreen({
   initialServerUrl,
-  restoringSession,
+  startupAuthState,
   sessionMessage,
+  onCancelStartupWait,
+  onRetryStartupNow,
   onAuthenticated,
 }: AuthScreenProps) {
   const [tab, setTab] = useState<AuthTab>("login");
   const [serverUrl, setServerUrl] = useState(initialServerUrl);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+  const [username, setUsername] = useState(
+    () => loadSavedCredentials(initialServerUrl)?.username ?? "",
+  );
+  const [password, setPassword] = useState(
+    () => loadSavedCredentials(initialServerUrl)?.password ?? "",
+  );
+  const [rememberCredentials, setRememberCredentials] = useState<boolean>(() =>
+    loadRememberCredentials(),
+  );
   const [serverPassword, setServerPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [pendingAttempt, setPendingAttempt] = useState<PendingAuthAttempt | null>(null);
+  const [manualWaitState, setManualWaitState] = useState<ServerWaiterState | null>(null);
+  const manualWaiterRef = useRef<ServerWaiter | null>(null);
+  const lastAutofilledServerRef = useRef<string | null>(initialServerUrl);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const activeWait =
+    startupAuthState.status === "waiting"
+      ? {
+          kind: "startup" as const,
+          serverUrl: startupAuthState.serverUrl,
+          attempt: startupAuthState.attempt,
+          checking: startupAuthState.checking,
+          nextRetryAtMs: startupAuthState.nextRetryAtMs,
+          message: startupAuthState.message,
+        }
+      : pendingAttempt && manualWaitState
+        ? {
+            kind: "manual" as const,
+            serverUrl: pendingAttempt.serverUrl,
+            attempt: manualWaitState.attempt,
+            checking: manualWaitState.checking,
+            nextRetryAtMs: manualWaitState.nextRetryAtMs,
+            message:
+              pendingAttempt.kind === "login"
+                ? "Serwer jest niedostępny. Czekamy na jego uruchomienie i zalogujemy Cię automatycznie."
+                : "Serwer jest niedostępny. Czekamy na jego uruchomienie i utworzymy konto automatycznie.",
+          }
+        : null;
+
+  const isCheckingStartup = startupAuthState.status === "checking";
+
+  // Countdown tick while waiting for server.
+  useEffect(() => {
+    if (!activeWait || activeWait.checking || activeWait.nextRetryAtMs === null) {
+      return;
+    }
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [activeWait?.checking, activeWait?.nextRetryAtMs, activeWait !== null]);
+
+  // Cleanup manual waiter on unmount.
+  useEffect(() => {
+    return () => {
+      manualWaiterRef.current?.stop();
+      manualWaiterRef.current = null;
+    };
+  }, []);
+
+  function stopManualWaiter() {
+    manualWaiterRef.current?.stop();
+    manualWaiterRef.current = null;
+    setPendingAttempt(null);
+    setManualWaitState(null);
+  }
+
+  function persistCredentialsIfEnabled(
+    normalizedUrl: string,
+    creds: { username: string; password: string },
+  ) {
+    if (rememberCredentials) {
+      saveSavedCredentials(normalizedUrl, creds);
+    } else {
+      clearSavedCredentials(normalizedUrl);
+    }
+  }
+
+  function startManualWait(attempt: PendingAuthAttempt) {
+    manualWaiterRef.current?.stop();
+    setPendingAttempt(attempt);
+    setError(null);
+
+    const waiter = new ServerWaiter({
+      serverUrl: attempt.serverUrl,
+      onStatusChange: (state) => {
+        setManualWaitState(state);
+      },
+      onServerReady: async () => {
+        try {
+          const result =
+            attempt.kind === "login"
+              ? await apiClient.login(attempt.serverUrl, attempt.payload)
+              : await apiClient.register(attempt.serverUrl, attempt.payload);
+          persistCredentialsIfEnabled(attempt.serverUrl, {
+            username: attempt.payload.username,
+            password: attempt.payload.password,
+          });
+          stopManualWaiter();
+          retroSounds.playSuccess();
+          onAuthenticated(attempt.serverUrl, result);
+        } catch (err) {
+          if (isServerUnavailableError(err)) {
+            startManualWait(attempt);
+            return;
+          }
+          stopManualWaiter();
+          retroSounds.playErrorBonk();
+          if (err instanceof ApiClientError) {
+            setError(err.message);
+          } else {
+            setError(
+              attempt.kind === "login"
+                ? "Nie udało się zalogować."
+                : "Rejestracja nie powiodła się.",
+            );
+          }
+        }
+      },
+    });
+
+    manualWaiterRef.current = waiter;
+    waiter.start();
+  }
+
+  function handleServerUrlChange(nextValue: string) {
+    setServerUrl(nextValue);
+    try {
+      const normalized = normalizeServerBaseUrl(nextValue);
+      if (normalized !== lastAutofilledServerRef.current) {
+        const saved = loadSavedCredentials(normalized);
+        if (saved) {
+          lastAutofilledServerRef.current = normalized;
+          setUsername(saved.username);
+          setPassword(saved.password);
+        }
+      }
+    } catch {
+      // Incomplete URL while typing; ignore.
+    }
+  }
+
+  function handleRememberChange(checked: boolean) {
+    setRememberCredentials(checked);
+    saveRememberCredentials(checked);
+    if (!checked) {
+      try {
+        const normalized = normalizeServerBaseUrl(serverUrl);
+        clearSavedCredentials(normalized);
+      } catch {
+        // Ignore invalid URL while typing.
+      }
+    }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -87,9 +286,21 @@ export function AuthScreen({
       setSubmitting(true);
       try {
         const result = await apiClient.login(normalizedUrl, check.data);
+        persistCredentialsIfEnabled(normalizedUrl, {
+          username: check.data.username,
+          password: check.data.password,
+        });
         retroSounds.playSuccess();
         onAuthenticated(normalizedUrl, result);
       } catch (err) {
+        if (isServerUnavailableError(err)) {
+          startManualWait({
+            kind: "login",
+            serverUrl: normalizedUrl,
+            payload: check.data,
+          });
+          return;
+        }
         retroSounds.playErrorBonk();
         if (err instanceof ApiClientError) {
           setError(err.message);
@@ -116,9 +327,21 @@ export function AuthScreen({
     setSubmitting(true);
     try {
       const result = await apiClient.register(normalizedUrl, check.data);
+      persistCredentialsIfEnabled(normalizedUrl, {
+        username: check.data.username,
+        password: check.data.password,
+      });
       retroSounds.playSuccess();
       onAuthenticated(normalizedUrl, result);
     } catch (err) {
+      if (isServerUnavailableError(err)) {
+        startManualWait({
+          kind: "register",
+          serverUrl: normalizedUrl,
+          payload: check.data,
+        });
+        return;
+      }
       retroSounds.playErrorBonk();
       if (err instanceof ApiClientError) {
         setError(err.message);
@@ -129,6 +352,10 @@ export function AuthScreen({
       setSubmitting(false);
     }
   }
+
+  const remainingSec = activeWait
+    ? formatRemainingSeconds(activeWait.nextRetryAtMs, nowMs)
+    : null;
 
   return (
     <main className="hw-auth-viewport" data-window="main">
@@ -143,7 +370,7 @@ export function AuthScreen({
           >
             <LedPip
               state="amber"
-              pulse={submitting || restoringSession}
+              pulse={submitting || isCheckingStartup || activeWait !== null}
               label="Status połączenia"
             />
             <span
@@ -197,13 +424,80 @@ export function AuthScreen({
         <hr className="hw-seam" />
 
         <div className="hw-auth-body">
-          {restoringSession ? (
+          {isCheckingStartup ? (
             <div
               className="hw-info-box"
               style={{ display: "flex", alignItems: "center", gap: 8 }}
             >
               <LedPip state="amber" pulse />
-              <span>Automatyczne logowanie z zapisanej sesji...</span>
+              <span>{startupAuthState.message}</span>
+            </div>
+          ) : activeWait ? (
+            <div
+              style={{ display: "flex", flexDirection: "column", gap: 10 }}
+              role="status"
+              aria-live="polite"
+            >
+              <div
+                className="hw-info-box"
+                style={{ display: "flex", flexDirection: "column", gap: 6 }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <LedPip state="amber" pulse />
+                  <strong>Oczekiwanie na serwer…</strong>
+                </div>
+                <div>{activeWait.message}</div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    opacity: 0.85,
+                    wordBreak: "break-all",
+                  }}
+                >
+                  Serwer: <code>{activeWait.serverUrl}</code>
+                </div>
+                <div style={{ fontSize: 11.5, opacity: 0.85 }}>
+                  {activeWait.checking
+                    ? `Sprawdzanie dostępności serwera… (próba #${Math.max(1, activeWait.attempt)})`
+                    : remainingSec !== null
+                      ? `Następna próba za ${remainingSec} s${activeWait.attempt > 0 ? ` (próba #${activeWait.attempt})` : ""}`
+                      : "Przygotowywanie kolejnej próby…"}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <TactileKey
+                  type="button"
+                  variant="primary"
+                  disabled={activeWait.checking}
+                  style={{ flex: 1, minHeight: 34 }}
+                  onClick={() => {
+                    retroSounds.playClick();
+                    if (activeWait.kind === "startup") {
+                      onRetryStartupNow();
+                    } else {
+                      manualWaiterRef.current?.retryNow();
+                    }
+                  }}
+                >
+                  {activeWait.checking ? "Sprawdzanie..." : "Spróbuj teraz"}
+                </TactileKey>
+                <TactileKey
+                  type="button"
+                  variant="default"
+                  style={{ flex: 1, minHeight: 34 }}
+                  onClick={() => {
+                    retroSounds.playClick();
+                    if (activeWait.kind === "startup") {
+                      onCancelStartupWait();
+                    } else {
+                      stopManualWaiter();
+                    }
+                  }}
+                >
+                  Anuluj / Zmień serwer
+                </TactileKey>
+              </div>
             </div>
           ) : (
             <>
@@ -250,7 +544,7 @@ export function AuthScreen({
                     type="text"
                     className="hw-input"
                     value={serverUrl}
-                    onChange={(e) => setServerUrl(e.target.value)}
+                    onChange={(e) => handleServerUrlChange(e.target.value)}
                     placeholder="http://localhost:3000"
                     autoComplete="url"
                     required
@@ -302,6 +596,25 @@ export function AuthScreen({
                     />
                   </label>
                 )}
+
+                <label
+                  className="hw-field-label"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    cursor: "pointer",
+                    fontSize: 12,
+                    userSelect: "none",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={rememberCredentials}
+                    onChange={(e) => handleRememberChange(e.target.checked)}
+                  />
+                  <span>Zapamiętaj login i hasło lokalnie</span>
+                </label>
 
                 {error && (
                   <div className="hw-error-box" role="alert">

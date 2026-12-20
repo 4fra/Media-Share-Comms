@@ -8,6 +8,7 @@ import {
   computeClockOffsetMs,
   updateRollingClockOffset,
 } from "../utils/playbackSync";
+import { computeNextRetryDelayMs } from "./serverWaiter";
 import { buildWebSocketUrl } from "./storage";
 
 export type WsConnectionStatus =
@@ -17,15 +18,20 @@ export type WsConnectionStatus =
   | "connected"
   | "reconnecting";
 
+export interface WsReconnectState {
+  attempt: number;
+  checking: boolean;
+  nextRetryAtMs: number | null;
+}
+
 export interface RealtimeWsCallbacks {
   onStatusChange: (status: WsConnectionStatus) => void;
   onMessage: (message: ServerWsMessage) => void;
   onClockSync: (clockOffsetMs: number, rttMs: number) => void;
+  onReconnectStateChange?: (state: WsReconnectState | null) => void;
 }
 
 const SYNC_PING_INTERVAL_MS = 15_000;
-const INITIAL_RECONNECT_DELAY_MS = 1_000;
-const MAX_RECONNECT_DELAY_MS = 15_000;
 
 export class RealtimeWsClient {
   private readonly serverBaseUrl: string;
@@ -34,10 +40,11 @@ export class RealtimeWsClient {
 
   private ws: WebSocket | null = null;
   private closedManually = false;
-  private reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+  private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private syncIntervalTimer: number | null = null;
   private burstSyncTimers: number[] = [];
+  private onlineListener: (() => void) | null = null;
 
   private clockSamples: number[] = [];
   private clockOffsetMs = 0;
@@ -55,11 +62,29 @@ export class RealtimeWsClient {
 
   connect(): void {
     this.closedManually = false;
+    this.reconnectAttempt = 0;
+    this.attachOnlineListener();
     this.openSocket(false);
+  }
+
+  retryNow(): void {
+    if (this.closedManually) {
+      return;
+    }
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    this.clearTimers();
+    this.openSocket(true);
   }
 
   disconnect(): void {
     this.closedManually = true;
+    this.detachOnlineListener();
     this.clearTimers();
     if (this.ws) {
       const socket = this.ws;
@@ -75,6 +100,7 @@ export class RealtimeWsClient {
         socket.close(1000, "client_disconnect");
       }
     }
+    this.callbacks.onReconnectStateChange?.(null);
     this.callbacks.onStatusChange("disconnected");
   }
 
@@ -100,6 +126,13 @@ export class RealtimeWsClient {
 
   private openSocket(isReconnect: boolean): void {
     this.clearTimers();
+    if (isReconnect) {
+      this.callbacks.onReconnectStateChange?.({
+        attempt: Math.max(1, this.reconnectAttempt),
+        checking: true,
+        nextRetryAtMs: null,
+      });
+    }
     this.callbacks.onStatusChange(isReconnect ? "reconnecting" : "connecting");
 
     let wsUrl: string;
@@ -145,7 +178,8 @@ export class RealtimeWsClient {
 
       const msg = parsed.data;
       if (msg.type === "auth:ok") {
-        this.reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+        this.reconnectAttempt = 0;
+        this.callbacks.onReconnectStateChange?.(null);
         // Seed rough initial clock offset before the first sync:pong completes.
         const roughOffset = Math.round(msg.serverTimeMs - Date.now());
         if (this.clockSamples.length === 0) {
@@ -213,17 +247,43 @@ export class RealtimeWsClient {
   }
 
   private scheduleReconnect(): void {
+    const delay = computeNextRetryDelayMs(this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+    this.callbacks.onReconnectStateChange?.({
+      attempt: this.reconnectAttempt,
+      checking: false,
+      nextRetryAtMs: Date.now() + delay,
+    });
     this.callbacks.onStatusChange("reconnecting");
-    const delay = this.reconnectDelayMs;
-    this.reconnectDelayMs = Math.min(
-      MAX_RECONNECT_DELAY_MS,
-      this.reconnectDelayMs * 2,
-    );
     this.reconnectTimer = window.setTimeout(() => {
       if (!this.closedManually) {
         this.openSocket(true);
       }
     }, delay);
+  }
+
+  private attachOnlineListener(): void {
+    this.detachOnlineListener();
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    this.onlineListener = () => {
+      if (!this.closedManually) {
+        this.retryNow();
+      }
+    };
+    window.addEventListener("online", this.onlineListener);
+  }
+
+  private detachOnlineListener(): void {
+    if (
+      this.onlineListener &&
+      typeof window !== "undefined" &&
+      typeof window.removeEventListener === "function"
+    ) {
+      window.removeEventListener("online", this.onlineListener);
+    }
+    this.onlineListener = null;
   }
 
   private clearSyncTimers(): void {
