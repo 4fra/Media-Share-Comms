@@ -1224,14 +1224,30 @@ pub(crate) fn apply_position_best_effort(window: &WebviewWindow, pos: OverlayPos
 /// Shows the overlay window without activating/stealing focus from the currently
 /// active desktop application, keeping it always-on-top and user-draggable.
 pub(crate) fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), String> {
+    show_overlay_without_focus_ex(window, false)
+}
+
+/// Shows a click-through overlay window without stealing focus and enables
+/// cursor pass-through on the UI thread strictly after the window is shown.
+pub(crate) fn show_click_through_overlay_without_focus(
+    window: &WebviewWindow,
+) -> Result<(), String> {
+    show_overlay_without_focus_ex(window, true)
+}
+
+fn show_overlay_without_focus_ex(
+    window: &WebviewWindow,
+    ignore_cursor_events: bool,
+) -> Result<(), String> {
     configure_overlay_no_focus_steal(window);
 
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+            GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         };
 
         let win = window.clone();
@@ -1239,22 +1255,55 @@ pub(crate) fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), S
             .run_on_main_thread(move || {
                 if let Ok(raw_hwnd) = win.hwnd() {
                     let hwnd = raw_hwnd.0 as HWND;
-                    // SAFETY: `hwnd` is a valid top-level window handle owned by this Tauri window,
-                    // executed on the owning Win32 UI thread via `run_on_main_thread`.
-                    unsafe {
-                        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                        SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
+                    if ignore_cursor_events {
+                        unsafe {
+                            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                            let target_style =
+                                ex_style | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as i32;
+                            if target_style != ex_style {
+                                SetWindowLongW(hwnd, GWL_EXSTYLE, target_style);
+                            }
+                        }
+                        let _ = win.show();
+                        let webview: &tauri::Webview = win.as_ref();
+                        let _ = webview.show();
+                        let _ = win.set_ignore_cursor_events(true);
+                        unsafe {
+                            SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE
+                                    | SWP_NOSIZE
+                                    | SWP_NOACTIVATE
+                                    | SWP_SHOWWINDOW
+                                    | SWP_FRAMECHANGED,
+                            );
+                        }
+                    } else {
+                        unsafe {
+                            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                        let webview: &tauri::Webview = win.as_ref();
+                        let _ = webview.show();
                     }
                 } else {
                     let _ = win.show();
+                    if ignore_cursor_events {
+                        let _ = win.set_ignore_cursor_events(true);
+                    }
                 }
             })
             .map_err(|err| format!("Failed to schedule overlay show on main thread: {err}"))?;
@@ -1265,7 +1314,11 @@ pub(crate) fn show_overlay_without_focus(window: &WebviewWindow) -> Result<(), S
     {
         window
             .show()
-            .map_err(|err| format!("Failed to show overlay window: {err}"))
+            .map_err(|err| format!("Failed to show overlay window: {err}"))?;
+        if ignore_cursor_events {
+            let _ = window.set_ignore_cursor_events(true);
+        }
+        Ok(())
     }
 }
 

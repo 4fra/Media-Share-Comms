@@ -157,16 +157,22 @@ export function PresenceToastOverlayWindow() {
     };
 
     const hydrateInitialToasts = () => {
-      void nativeBridge.getToastOverlayItems().then((initial) => {
-        if (disposed) {
-          return;
-        }
-        for (const item of initial) {
-          handleIncomingToast(item);
-        }
-      });
+      void nativeBridge
+        .getToastOverlayItems()
+        .then((initial) => {
+          if (disposed) {
+            return;
+          }
+          for (const item of initial) {
+            handleIncomingToast(item);
+          }
+        })
+        .catch((err) => {
+          console.error("[toast-overlay] Failed to hydrate initial toasts:", err);
+        });
     };
 
+    hydrateInitialToasts();
     const unsubPush = nativeBridge.onPresenceToast(
       handleIncomingToast,
       hydrateInitialToasts,

@@ -160,13 +160,19 @@ pub async fn push_chat_overlay_message(
 }
 
 #[tauri::command]
-pub fn hide_chat_overlay(app: AppHandle) -> Result<(), String> {
-    chat_overlay::hide_chat_overlay(&app)
+pub fn hide_chat_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    chat_overlay::hide_chat_overlay(&app, Some(window.label()))
 }
 
 #[tauri::command]
-pub fn get_chat_overlay_messages(app: AppHandle) -> Vec<serde_json::Value> {
-    chat_overlay::get_chat_overlay_messages(&app)
+pub fn get_chat_overlay_messages(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<serde_json::Value> {
+    chat_overlay::get_chat_overlay_messages(&app, &window)
 }
 
 #[tauri::command]
@@ -180,13 +186,19 @@ pub async fn push_toast_overlay(
 }
 
 #[tauri::command]
-pub fn hide_toast_overlay(app: AppHandle) -> Result<(), String> {
-    toast_overlay::hide_toast_overlay(&app)
+pub fn hide_toast_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    toast_overlay::hide_toast_overlay(&app, Some(window.label()))
 }
 
 #[tauri::command]
-pub fn get_toast_overlay_items(app: AppHandle) -> Vec<serde_json::Value> {
-    toast_overlay::get_toast_overlay_items(&app)
+pub fn get_toast_overlay_items(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<serde_json::Value> {
+    toast_overlay::get_toast_overlay_items(&app, &window)
 }
 
 #[tauri::command]

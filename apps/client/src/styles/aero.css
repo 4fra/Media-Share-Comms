@@ -327,7 +327,7 @@ body,
 }
 
 body {
-  background: var(--aero-body-bg);
+  background: transparent;
   overflow: hidden;
 }
 

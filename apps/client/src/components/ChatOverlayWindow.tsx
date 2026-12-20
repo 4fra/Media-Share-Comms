@@ -260,16 +260,22 @@ export function ChatOverlayWindow() {
     };
 
     const hydrateInitialMessages = () => {
-      void nativeBridge.getChatOverlayMessages().then((initial) => {
-        if (disposed) {
-          return;
-        }
-        for (const msg of initial) {
-          handleIncomingMessage(msg);
-        }
-      });
+      void nativeBridge
+        .getChatOverlayMessages()
+        .then((initial) => {
+          if (disposed) {
+            return;
+          }
+          for (const msg of initial) {
+            handleIncomingMessage(msg);
+          }
+        })
+        .catch((err) => {
+          console.error("[chat-overlay] Failed to hydrate initial messages:", err);
+        });
     };
 
+    hydrateInitialMessages();
     const unsubMessage = nativeBridge.onChatOverlayMessage(
       handleIncomingMessage,
       hydrateInitialMessages,

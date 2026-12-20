@@ -588,7 +588,9 @@ function MainApp() {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const toast: PresenceToastItem = { id, username, subtitle, tone };
       if (isTauri) {
-        void nativeBridge.pushPresenceToast(toast);
+        void nativeBridge.pushPresenceToast(toast).catch((err) => {
+          console.error("[toast-overlay] pushPresenceToast failed:", err);
+        });
         return;
       }
       setToasts((prev) => [...prev.slice(-3), toast]);

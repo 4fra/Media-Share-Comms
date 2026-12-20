@@ -207,8 +207,13 @@ function subscribeTauriEvent<T>(
         onReady?.();
       }
     })
-    .catch(() => {
-      // Ignore subscription failures if the webview tears down before registration completes.
+    .catch((err) => {
+      if (!disposed) {
+        console.error(
+          `[nativeBridge] Failed to listen to '${eventName}' on '${targetLabel}':`,
+          err,
+        );
+      }
     });
 
   return () => {

@@ -14,7 +14,8 @@ use tauri::{
 
 use crate::overlay::{
     collect_monitors_from_webview, configure_overlay_no_focus_steal, hide_window_platform,
-    monitor_to_bounds, schedule_window_destroy, show_overlay_without_focus, MonitorBounds,
+    monitor_to_bounds, schedule_window_destroy, show_click_through_overlay_without_focus,
+    MonitorBounds,
 };
 
 pub const TOAST_OVERLAY_WINDOW_LABEL: &str = "toast_overlay";
@@ -33,6 +34,7 @@ pub fn is_toast_overlay_window_label(label: &str) -> bool {
 
 #[derive(Default)]
 pub struct ToastOverlayState {
+    lifecycle_lock: Mutex<()>,
     active_label: Mutex<Option<String>>,
     next_seq: AtomicU64,
     pending_toasts: Mutex<Vec<serde_json::Value>>,
@@ -177,16 +179,28 @@ pub(crate) fn apply_ui_scale_to_window(app: &AppHandle, ui_scale: f64) {
     }
 }
 
-/// Returns buffered toasts for a freshly mounted toast overlay webview.
-pub fn get_toast_overlay_items(app: &AppHandle) -> Vec<serde_json::Value> {
+/// Returns buffered toasts for a freshly mounted toast overlay webview
+/// and ensures the window is positioned and visible once WebView2 is ready.
+pub fn get_toast_overlay_items(
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Vec<serde_json::Value> {
     let Some(state) = app.try_state::<ToastOverlayState>() else {
         return Vec::new();
     };
-    state
+    let items = state
         .pending_toasts
         .lock()
         .map(|g| g.clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !items.is_empty() {
+        let ui_scale = crate::ui_scale::current_scale(app);
+        place_toast_overlay_top_right(window, ui_scale);
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_skip_taskbar(true);
+        let _ = show_click_through_overlay_without_focus(window);
+    }
+    items
 }
 
 /// Lazily creates or reuses the transparent click-through presence toast overlay
@@ -196,6 +210,10 @@ pub fn push_toast_overlay(app: &AppHandle, payload: serde_json::Value) -> Result
     let Some(state) = app.try_state::<ToastOverlayState>() else {
         return Err("Toast overlay state is not initialized".to_string());
     };
+    let _guard = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     {
         let mut pending = state
@@ -242,8 +260,7 @@ pub fn push_toast_overlay(app: &AppHandle, payload: serde_json::Value) -> Result
     place_toast_overlay_top_right(&toast_window, ui_scale);
     let _ = toast_window.set_always_on_top(true);
     let _ = toast_window.set_skip_taskbar(true);
-    show_overlay_without_focus(&toast_window)?;
-    let _ = toast_window.set_ignore_cursor_events(true);
+    show_click_through_overlay_without_focus(&toast_window)?;
 
     let _ = app.emit_to(&label, TOAST_OVERLAY_PUSH_EVENT, &payload);
 
@@ -252,16 +269,30 @@ pub fn push_toast_overlay(app: &AppHandle, payload: serde_json::Value) -> Result
 
 /// Clears active presence toast items, hides the toast overlay immediately,
 /// and destroys the WebView cleanly so zero idle memory is retained.
-pub fn hide_toast_overlay(app: &AppHandle) -> Result<(), String> {
+pub fn hide_toast_overlay(
+    app: &AppHandle,
+    caller_label: Option<&str>,
+) -> Result<(), String> {
     let label_to_destroy = if let Some(state) = app.try_state::<ToastOverlayState>() {
+        let _guard = state
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut active = state
+            .active_label
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        if let Some(caller) = caller_label {
+            if is_toast_overlay_window_label(caller) && active.as_deref() != Some(caller) {
+                return Ok(());
+            }
+        }
+
         if let Ok(mut pending) = state.pending_toasts.lock() {
             pending.clear();
         }
-        state
-            .active_label
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+        active.take()
     } else {
         None
     };
