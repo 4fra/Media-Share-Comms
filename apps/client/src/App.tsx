@@ -1416,7 +1416,7 @@ function MainApp() {
             retroSounds.playSuccess();
             window.setTimeout(() => {
               setActiveJobs((prev) => prev.filter((j) => j.jobId !== msg.jobId));
-            }, 5000);
+            }, 2500);
           } else if (msg.status === "failed") {
             retroSounds.playErrorBonk();
           }
@@ -1906,10 +1906,11 @@ function MainApp() {
       window.clearTimeout(transientNoticeTimerRef.current);
     }
     setTransientNotice(text);
+    const effectiveMs = Math.max(400, Math.round(durationMs / 2));
     transientNoticeTimerRef.current = window.setTimeout(() => {
       setTransientNotice(null);
       transientNoticeTimerRef.current = null;
-    }, durationMs);
+    }, effectiveMs);
   }, []);
 
   const handlePreviewLink = useCallback(
@@ -2513,6 +2514,40 @@ function MainApp() {
                 onClose={() => setPendingUpdate(null)}
               />
             )}
+
+            {isDraggingFile && (
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  borderRadius: "inherit",
+                  backgroundColor: "rgba(10, 12, 14, 0.84)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: 16,
+                  zIndex: 60,
+                  pointerEvents: "none",
+                }}
+              >
+                <ChassisPlate
+                  variant="brushed"
+                  screws
+                  style={{
+                    padding: "20px 26px",
+                    borderColor: "#f5a623",
+                    textAlign: "center",
+                  }}
+                >
+                  <span
+                    className="hw-silkscreen"
+                    style={{ fontSize: 12, color: "#f5a623" }}
+                  >
+                    Upuść plik, aby dodać do kolejki
+                  </span>
+                </ChassisPlate>
+              </div>
+            )}
           </>
         }
       >
@@ -2595,37 +2630,6 @@ function MainApp() {
           onSendChatMessage={handleSendChatMessage}
         />
       </WalkieTalkieShell>
-
-      {isDraggingFile && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(10, 12, 14, 0.82)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 60,
-            pointerEvents: "none",
-          }}
-        >
-          <ChassisPlate
-            variant="brushed"
-            screws
-            style={{
-              padding: "24px 36px",
-              borderColor: "#f5a623",
-            }}
-          >
-            <span
-              className="hw-silkscreen"
-              style={{ fontSize: 13, color: "#f5a623" }}
-            >
-              Upuść plik, aby dodać do kolejki
-            </span>
-          </ChassisPlate>
-        </div>
-      )}
 
       {!isTauri && browserChatOverlayItems.length > 0 && (
         <WalkieTalkieOverlayStack messages={browserChatOverlayItems} />

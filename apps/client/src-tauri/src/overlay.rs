@@ -1245,9 +1245,9 @@ fn show_overlay_without_focus_ex(
     {
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-            SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            GetForegroundWindow, GetWindowLongW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+            ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         };
 
         let win = window.clone();
@@ -1255,6 +1255,7 @@ fn show_overlay_without_focus_ex(
             .run_on_main_thread(move || {
                 if let Ok(raw_hwnd) = win.hwnd() {
                     let hwnd = raw_hwnd.0 as HWND;
+                    let prev_foreground = unsafe { GetForegroundWindow() };
                     if ignore_cursor_events {
                         unsafe {
                             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -1263,8 +1264,8 @@ fn show_overlay_without_focus_ex(
                             if target_style != ex_style {
                                 SetWindowLongW(hwnd, GWL_EXSTYLE, target_style);
                             }
+                            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         }
-                        let _ = win.show();
                         let webview: &tauri::Webview = win.as_ref();
                         let _ = webview.show();
                         let _ = win.set_ignore_cursor_events(true);
@@ -1282,6 +1283,12 @@ fn show_overlay_without_focus_ex(
                                     | SWP_SHOWWINDOW
                                     | SWP_FRAMECHANGED,
                             );
+                            if !prev_foreground.is_null()
+                                && prev_foreground != hwnd
+                                && GetForegroundWindow() == hwnd
+                            {
+                                SetForegroundWindow(prev_foreground);
+                            }
                         }
                     } else {
                         unsafe {

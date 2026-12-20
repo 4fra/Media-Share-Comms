@@ -1,7 +1,7 @@
 import type { ActivePresenceStatus } from "@media-share/shared";
 import type { AeroTheme } from "../services/storage";
 import type { WsConnectionStatus } from "../services/wsClient";
-import { CLIENT_VERSION } from "../utils/mediaLimits";
+import { CLIENT_VERSION_DISPLAY } from "../utils/mediaLimits";
 import { BellIcon, StatusOrb, VolumeIcon } from "./RetroIcons";
 
 interface ReceiverControlBarProps {
@@ -196,14 +196,14 @@ export function ReceiverControlBar({
 
         <span
           className="aero-pill diag-pill"
-          title={`Diagnostyka: WS=${WS_LABELS[wsStatus]}, RTT=${clockRttMs}ms, clockOffsetMs=${signedOffset}, klient=v${CLIENT_VERSION}`}
+          title={`Diagnostyka: WS=${WS_LABELS[wsStatus]}, RTT=${clockRttMs}ms, clockOffsetMs=${signedOffset}, klient=${CLIENT_VERSION_DISPLAY}`}
         >
           <StatusOrb
             status={wsStatus === "connected" ? "online" : wsStatus === "disconnected" ? "offline" : "afk"}
             size={10}
           />
           <span>
-            {WS_LABELS[wsStatus]} · {clockRttMs}ms · Δt {signedOffset} · v{CLIENT_VERSION}
+            {WS_LABELS[wsStatus]} · {clockRttMs}ms · Δt {signedOffset} · {CLIENT_VERSION_DISPLAY}
           </span>
         </span>
       </div>

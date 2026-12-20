@@ -22,7 +22,7 @@ import {
   saveRememberCredentials,
   saveSavedCredentials,
 } from "../services/storage";
-import { CLIENT_VERSION } from "../utils/mediaLimits";
+import { CLIENT_VERSION_DISPLAY } from "../utils/mediaLimits";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
 
@@ -381,7 +381,7 @@ export function AuthScreen({
               MEDIA SHARE
             </span>
             <span className="hw-badge" data-tauri-drag-region>
-              v{CLIENT_VERSION}
+              {CLIENT_VERSION_DISPLAY}
             </span>
           </span>
 

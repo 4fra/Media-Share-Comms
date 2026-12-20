@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CHAT_MESSAGE_MAX_LENGTH,
   MAX_VIDEO_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
+  detectMediaProvider,
 } from "@media-share/shared";
 import type {
   ChatMessage,
@@ -14,6 +16,7 @@ import type {
 } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
+import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
@@ -204,11 +207,14 @@ export function MediaDeck({
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewCurrentSec, setPreviewCurrentSec] = useState(0);
   const [hasUnreadChat, setHasUnreadChat] = useState(false);
+  const [copiedErrorToast, setCopiedErrorToast] = useState(false);
 
   const linkInputRef = useRef<HTMLInputElement | null>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaPreviewRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const previewReqSeqRef = useRef(0);
+  const copiedToastTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
@@ -239,11 +245,18 @@ export function MediaDeck({
     };
   }, [stagedClip?.kind === "file" ? stagedClip.objectUrl : null]);
 
-  // Mode-preserving staging (does NOT switch activeTab)
+  const linkDetection = useMemo(
+    () => analyzeMediaLinkInput(linkInput),
+    [linkInput],
+  );
+
+  // Stage local file and ensure MED tab is active so preview + trim controls are visible
   const stageLocalFile = useCallback(
     (file: File) => {
       const mediaKind = detectFileMediaKind(file);
       const objectUrl = URL.createObjectURL(file);
+      previewReqSeqRef.current += 1;
+      setLinkInput("");
       setPreviewPlaying(false);
       setPreviewCurrentSec(0);
       setStagedClip({
@@ -257,8 +270,11 @@ export function MediaDeck({
         endSec: roomMaxClipSec,
         displaySec: clampImageDisplaySec(6),
       });
+      if (activeTab !== "media") {
+        onChangeTab("media");
+      }
     },
-    [roomMaxClipSec],
+    [activeTab, onChangeTab, roomMaxClipSec],
   );
 
   const stageLinkUrl = useCallback(
@@ -281,6 +297,9 @@ export function MediaDeck({
         startSec: 0,
         endSec: roomMaxClipSec,
       });
+      if (activeTab !== "media") {
+        onChangeTab("media");
+      }
 
       void onPreviewLink(url)
         .then((preview) => {
@@ -332,8 +351,37 @@ export function MediaDeck({
           });
         });
     },
-    [onPreviewLink, roomMaxClipSec],
+    [activeTab, onChangeTab, onPreviewLink, roomMaxClipSec],
   );
+
+  // Auto-stage supported links typed/pasted into the MED input, and revert to History when cleared or invalid
+  useEffect(() => {
+    if (!activeRoom) {
+      return;
+    }
+
+    if (linkDetection.status === "detected") {
+      if (
+        stagedClip?.kind === "link" &&
+        stagedClip.url === linkDetection.normalizedUrl
+      ) {
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        stageLinkUrl(linkDetection.normalizedUrl);
+      }, 250);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+
+    if (stagedClip?.kind === "link") {
+      previewReqSeqRef.current += 1;
+      setStagedClip(null);
+      setPreviewPlaying(false);
+      setPreviewCurrentSec(0);
+    }
+  }, [activeRoom, linkDetection, stagedClip, stageLinkUrl]);
 
   // Stage incoming drag-and-drop files from App.tsx
   useEffect(() => {
@@ -407,7 +455,7 @@ export function MediaDeck({
       }
 
       const text = clipboard.getData("text")?.trim() ?? "";
-      if (/^https?:\/\/\S+/i.test(text)) {
+      if (text.length > 0 && !/\s/.test(text) && detectMediaProvider(text) !== null) {
         event.preventDefault();
         setLinkInput(text);
         stageLinkUrl(text);
@@ -422,21 +470,68 @@ export function MediaDeck({
 
   const handleUplinkBarSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = linkInput.trim();
-    if (!trimmed || !activeRoom || mediaSubmitting) {
+    if (!activeRoom || mediaSubmitting) {
       return;
     }
-    stageLinkUrl(trimmed);
+    if (linkDetection.status === "detected") {
+      if (
+        stagedClip?.kind !== "link" ||
+        stagedClip.url !== linkDetection.normalizedUrl
+      ) {
+        stageLinkUrl(linkDetection.normalizedUrl);
+      }
+    }
   };
 
-  const handleChatBarSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleLinkInputPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    if (!activeRoom || mediaSubmitting) {
+      return;
+    }
+    const clipboard = e.clipboardData;
+    const files = Array.from(clipboard.files ?? []);
+    const mediaFile = files.find(
+      (file) =>
+        file.type.startsWith("video/") ||
+        file.type.startsWith("image/") ||
+        file.type.startsWith("audio/"),
+    );
+    if (mediaFile) {
+      e.preventDefault();
+      stageLocalFile(mediaFile);
+      return;
+    }
+
+    const pastedText = clipboard.getData("text");
+    const parsed = analyzeMediaLinkInput(pastedText);
+    if (parsed.status === "detected") {
+      e.preventDefault();
+      setLinkInput(parsed.normalizedUrl);
+      stageLinkUrl(parsed.normalizedUrl);
+    }
+  };
+
+  const submitChatDraft = () => {
     const trimmed = chatDraft.trim();
     if (!trimmed || !activeRoom || wsStatus !== "connected") {
       return;
     }
     if (onSendChatMessage(trimmed)) {
       setChatDraft("");
+      window.requestAnimationFrame(() => {
+        chatTextareaRef.current?.focus();
+      });
+    }
+  };
+
+  const handleChatBarSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitChatDraft();
+  };
+
+  const handleChatKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitChatDraft();
     }
   };
 
@@ -555,6 +650,7 @@ export function MediaDeck({
   const handleCancelStaged = () => {
     previewReqSeqRef.current += 1;
     setStagedClip(null);
+    setLinkInput("");
     setPreviewPlaying(false);
     setPreviewCurrentSec(0);
   };
@@ -581,6 +677,33 @@ export function MediaDeck({
         }
       : null;
 
+  // Floating Non-Shifting Status / Error / Knob OSD Toast at Top of Top LCD
+  const handleToastClick = () => {
+    if (!floatingOverlay || floatingOverlay.kind !== "error") {
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(floatingOverlay.text).then(() => {
+        setCopiedErrorToast(true);
+        if (copiedToastTimerRef.current !== null) {
+          window.clearTimeout(copiedToastTimerRef.current);
+        }
+        copiedToastTimerRef.current = window.setTimeout(() => {
+          setCopiedErrorToast(false);
+          copiedToastTimerRef.current = null;
+        }, 900);
+      });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copiedToastTimerRef.current !== null) {
+        window.clearTimeout(copiedToastTimerRef.current);
+      }
+    };
+  }, []);
+
   const hasActiveMediaBlock = nowPlaying !== null || queue.length > 0;
 
   return (
@@ -594,447 +717,299 @@ export function MediaDeck({
         gap: 7,
       }}
     >
-      {/* Rigid Fixed-Height Primary Amber LCD */}
-      <LcdBay
-        flush
-        style={{
-          flex: 1,
-          minHeight: 0,
+      {/* Hidden File Picker (always mounted for media staging) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,image/*,audio/*"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            stageLocalFile(file);
+            e.target.value = "";
+          }
         }}
-      >
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflow: "hidden",
-            display: "flex",
-            flexDirection: "column",
-            position: "relative",
-            padding: "8px 9px",
-          }}
-        >
-          {/* Highest Priority: Instant Mode-Preserving Overlay Editor */}
-          {stagedClip ? (
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                display: "flex",
-                flexDirection: "column",
-                justifyContent: "space-between",
-                gap: 7,
-                overflow: "hidden",
-              }}
-            >
-              {/* Media Preview Stage */}
+      />
+
+      {/* Rigid Dual Equal-Height Amber LCDs (50% / 50% fixed across MED and MSG) */}
+      <div className="hw-dual-lcd-grid">
+        {/* TOP LCD — MED: Preview (when staged) or Queue+History | MSG: Message History */}
+        <LcdBay flush>
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              overflow: "hidden",
+              display: "flex",
+              flexDirection: "column",
+              position: "relative",
+              padding: "8px 9px",
+            }}
+          >
+            {activeTab === "chat" ? (
+              <CommsTerminal messages={chatMessages} />
+            ) : stagedClip ? (
               <div
                 style={{
-                  backgroundColor: "rgba(5, 7, 6, 0.82)",
-                  border: "1px solid rgba(245, 166, 35, 0.24)",
-                  borderRadius: 3,
-                  padding: 6,
+                  flex: 1,
+                  minHeight: 0,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 5,
-                  flexShrink: 0,
+                  gap: 6,
+                  overflow: "hidden",
                 }}
               >
-                {stagedClip.kind === "file" && stagedClip.mediaKind === "image" ? (
-                  <img
-                    src={stagedClip.objectUrl}
-                    alt={stagedClip.title}
-                    style={{
-                      width: "100%",
-                      maxHeight: 175,
-                      objectFit: "contain",
-                      borderRadius: 2,
-                      background: "#050607",
-                    }}
-                  />
-                ) : stagedClip.kind === "file" && stagedClip.mediaKind === "video" ? (
-                  <video
-                    ref={(el) => {
-                      mediaPreviewRef.current = el;
-                    }}
-                    src={stagedClip.objectUrl}
-                    playsInline
-                    preload="metadata"
-                    onLoadedMetadata={(e) => {
-                      const dur = e.currentTarget.duration;
-                      if (Number.isFinite(dur) && dur > 0) {
-                        const roundedDur = roundTenth(dur);
-                        setStagedClip((prev) => {
-                          if (!prev || prev.kind !== "file") {
-                            return prev;
-                          }
-                          return {
-                            ...prev,
-                            durationSec: roundedDur,
-                            startSec: 0,
-                            endSec: roundTenth(Math.min(roundedDur, roomMaxClipSec)),
-                          };
-                        });
-                      }
-                    }}
-                    onPlay={() => setPreviewPlaying(true)}
-                    onPause={() => setPreviewPlaying(false)}
-                    onTimeUpdate={(e) => {
-                      const t = e.currentTarget.currentTime;
-                      setPreviewCurrentSec(t);
-                      if (t >= stagedClip.endSec) {
-                        e.currentTarget.pause();
-                        e.currentTarget.currentTime = stagedClip.startSec;
-                      }
-                    }}
-                    style={{
-                      width: "100%",
-                      maxHeight: 175,
-                      objectFit: "contain",
-                      borderRadius: 2,
-                      background: "#050607",
-                    }}
-                  />
-                ) : stagedClip.kind === "file" && stagedClip.mediaKind === "audio" ? (
-                  <audio
-                    ref={(el) => {
-                      mediaPreviewRef.current = el;
-                    }}
-                    src={stagedClip.objectUrl}
-                    preload="metadata"
-                    onLoadedMetadata={(e) => {
-                      const dur = e.currentTarget.duration;
-                      if (Number.isFinite(dur) && dur > 0) {
-                        const roundedDur = roundTenth(dur);
-                        setStagedClip((prev) => {
-                          if (!prev || prev.kind !== "file") {
-                            return prev;
-                          }
-                          return {
-                            ...prev,
-                            durationSec: roundedDur,
-                            startSec: 0,
-                            endSec: roundTenth(Math.min(roundedDur, roomMaxClipSec)),
-                          };
-                        });
-                      }
-                    }}
-                    onPlay={() => setPreviewPlaying(true)}
-                    onPause={() => setPreviewPlaying(false)}
-                    onTimeUpdate={(e) => {
-                      const t = e.currentTarget.currentTime;
-                      setPreviewCurrentSec(t);
-                      if (t >= stagedClip.endSec) {
-                        e.currentTarget.pause();
-                        e.currentTarget.currentTime = stagedClip.startSec;
-                      }
-                    }}
-                  />
-                ) : stagedClip.kind === "link" && stagedClip.preview?.previewStreamUrl ? (
-                  <video
-                    ref={(el) => {
-                      mediaPreviewRef.current = el;
-                    }}
-                    src={stagedClip.preview.previewStreamUrl}
-                    poster={stagedClip.preview.thumbnailUrl ?? undefined}
-                    playsInline
-                    preload="metadata"
-                    onPlay={() => setPreviewPlaying(true)}
-                    onPause={() => setPreviewPlaying(false)}
-                    onTimeUpdate={(e) => {
-                      const t = e.currentTarget.currentTime;
-                      setPreviewCurrentSec(t);
-                      if (t >= stagedClip.endSec) {
-                        e.currentTarget.pause();
-                        e.currentTarget.currentTime = stagedClip.startSec;
-                      }
-                    }}
-                    style={{
-                      width: "100%",
-                      maxHeight: 175,
-                      objectFit: "contain",
-                      borderRadius: 2,
-                      background: "#050607",
-                    }}
-                  />
-                ) : stagedClip.kind === "link" && stagedClip.preview?.thumbnailUrl ? (
-                  <img
-                    src={stagedClip.preview.thumbnailUrl}
-                    alt={stagedClip.title}
-                    style={{
-                      width: "100%",
-                      maxHeight: 165,
-                      objectFit: "contain",
-                      borderRadius: 2,
-                      background: "#050607",
-                    }}
-                  />
-                ) : (
-                  <div
-                    className="hw-lcd-dim"
-                    style={{
-                      padding: "14px 6px",
-                      fontSize: 10,
-                      textAlign: "center",
-                      wordBreak: "break-all",
-                    }}
-                  >
-                    {stagedClip.kind === "link" && stagedClip.loadingPreview
-                      ? "Pobieranie podglądu linku..."
-                      : stagedClip.kind === "link"
-                        ? stagedClip.url
-                        : stagedClip.file.name}
-                  </div>
-                )}
-
-                {((stagedClip.kind === "file" && stagedClip.mediaKind !== "image") ||
-                  (stagedClip.kind === "link" &&
-                    Boolean(stagedClip.preview?.previewStreamUrl))) && (
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                    }}
-                  >
-                    <TactileKey
-                      type="button"
-                      onClick={handleTogglePreviewPlay}
+                {/* Media Preview Stage (fills top LCD proportionally, controls overlaid) */}
+                <div
+                  style={{
+                    position: "relative",
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 0,
+                    backgroundColor: "rgba(5, 7, 6, 0.82)",
+                    border: "1px solid rgba(245, 166, 35, 0.24)",
+                    borderRadius: 3,
+                    padding: 5,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    overflow: "hidden",
+                  }}
+                >
+                  {stagedClip.kind === "file" && stagedClip.mediaKind === "image" ? (
+                    <img
+                      src={stagedClip.objectUrl}
+                      alt={stagedClip.title}
                       style={{
-                        minHeight: 22,
-                        padding: "1px 8px",
-                        fontSize: 9,
-                        whiteSpace: "nowrap",
+                        maxWidth: "100%",
+                        maxHeight: "100%",
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "contain",
+                        borderRadius: 2,
+                        background: "#050607",
+                      }}
+                    />
+                  ) : stagedClip.kind === "file" && stagedClip.mediaKind === "video" ? (
+                    <video
+                      ref={(el) => {
+                        mediaPreviewRef.current = el;
+                      }}
+                      src={stagedClip.objectUrl}
+                      playsInline
+                      preload="metadata"
+                      onLoadedMetadata={(e) => {
+                        const dur = e.currentTarget.duration;
+                        if (Number.isFinite(dur) && dur > 0) {
+                          const roundedDur = roundTenth(dur);
+                          setStagedClip((prev) => {
+                            if (!prev || prev.kind !== "file") {
+                              return prev;
+                            }
+                            return {
+                              ...prev,
+                              durationSec: roundedDur,
+                              startSec: 0,
+                              endSec: roundTenth(Math.min(roundedDur, roomMaxClipSec)),
+                            };
+                          });
+                        }
+                      }}
+                      onPlay={() => setPreviewPlaying(true)}
+                      onPause={() => setPreviewPlaying(false)}
+                      onTimeUpdate={(e) => {
+                        const t = e.currentTarget.currentTime;
+                        setPreviewCurrentSec(t);
+                        if (t >= stagedClip.endSec) {
+                          e.currentTarget.pause();
+                          e.currentTarget.currentTime = stagedClip.startSec;
+                        }
+                      }}
+                      style={{
+                        maxWidth: "100%",
+                        maxHeight: "100%",
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "contain",
+                        borderRadius: 2,
+                        background: "#050607",
+                      }}
+                    />
+                  ) : stagedClip.kind === "file" && stagedClip.mediaKind === "audio" ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: 8,
+                        textAlign: "center",
                       }}
                     >
-                      {previewPlaying ? "Pauza" : "Odtwórz"}
-                    </TactileKey>
-                    <span className="hw-lcd-dim" style={{ fontSize: 10 }}>
-                      {formatSeconds(previewCurrentSec)}
-                      {stagedClip.durationSec
-                        ? ` / ${formatSeconds(stagedClip.durationSec)}`
-                        : ""}
-                    </span>
-                  </div>
-                )}
+                      <span style={{ fontSize: 11, fontWeight: 700, color: "#ffd27d" }}>
+                        AUDIO · {stagedClip.file.name}
+                      </span>
+                      <audio
+                        ref={(el) => {
+                          mediaPreviewRef.current = el;
+                        }}
+                        src={stagedClip.objectUrl}
+                        preload="metadata"
+                        onLoadedMetadata={(e) => {
+                          const dur = e.currentTarget.duration;
+                          if (Number.isFinite(dur) && dur > 0) {
+                            const roundedDur = roundTenth(dur);
+                            setStagedClip((prev) => {
+                              if (!prev || prev.kind !== "file") {
+                                return prev;
+                              }
+                              return {
+                                ...prev,
+                                durationSec: roundedDur,
+                                startSec: 0,
+                                endSec: roundTenth(Math.min(roundedDur, roomMaxClipSec)),
+                              };
+                            });
+                          }
+                        }}
+                        onPlay={() => setPreviewPlaying(true)}
+                        onPause={() => setPreviewPlaying(false)}
+                        onTimeUpdate={(e) => {
+                          const t = e.currentTarget.currentTime;
+                          setPreviewCurrentSec(t);
+                          if (t >= stagedClip.endSec) {
+                            e.currentTarget.pause();
+                            e.currentTarget.currentTime = stagedClip.startSec;
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : stagedClip.kind === "link" && stagedClip.preview?.previewStreamUrl ? (
+                    <video
+                      ref={(el) => {
+                        mediaPreviewRef.current = el;
+                      }}
+                      src={stagedClip.preview.previewStreamUrl}
+                      poster={stagedClip.preview.thumbnailUrl ?? undefined}
+                      playsInline
+                      preload="metadata"
+                      onPlay={() => setPreviewPlaying(true)}
+                      onPause={() => setPreviewPlaying(false)}
+                      onTimeUpdate={(e) => {
+                        const t = e.currentTarget.currentTime;
+                        setPreviewCurrentSec(t);
+                        if (t >= stagedClip.endSec) {
+                          e.currentTarget.pause();
+                          e.currentTarget.currentTime = stagedClip.startSec;
+                        }
+                      }}
+                      style={{
+                        maxWidth: "100%",
+                        maxHeight: "100%",
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "contain",
+                        borderRadius: 2,
+                        background: "#050607",
+                      }}
+                    />
+                  ) : stagedClip.kind === "link" && stagedClip.preview?.thumbnailUrl ? (
+                    <img
+                      src={stagedClip.preview.thumbnailUrl}
+                      alt={stagedClip.title}
+                      style={{
+                        maxWidth: "100%",
+                        maxHeight: "100%",
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "contain",
+                        borderRadius: 2,
+                        background: "#050607",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      className="hw-lcd-dim"
+                      style={{
+                        padding: "10px 6px",
+                        fontSize: 10,
+                        textAlign: "center",
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      {stagedClip.kind === "link" && stagedClip.loadingPreview
+                        ? "Pobieranie podglądu linku..."
+                        : stagedClip.kind === "link"
+                          ? stagedClip.url
+                          : stagedClip.file.name}
+                    </div>
+                  )}
+
+                  {((stagedClip.kind === "file" && stagedClip.mediaKind !== "image") ||
+                    (stagedClip.kind === "link" &&
+                      Boolean(stagedClip.preview?.previewStreamUrl))) && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        left: 6,
+                        right: 6,
+                        bottom: 6,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        pointerEvents: "none",
+                        zIndex: 2,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 10,
+                          color: "#ffd27d",
+                          backgroundColor: "rgba(8, 11, 9, 0.78)",
+                          border: "1px solid rgba(245, 166, 35, 0.28)",
+                          borderRadius: 3,
+                          padding: "2px 6px",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {formatSeconds(previewCurrentSec)}
+                        {stagedClip.durationSec
+                          ? ` / ${formatSeconds(stagedClip.durationSec)}`
+                          : ""}
+                      </span>
+
+                      <TactileKey
+                        type="button"
+                        onClick={handleTogglePreviewPlay}
+                        aria-label={previewPlaying ? "Pauza" : "Odtwórz"}
+                        title={previewPlaying ? "Pauza" : "Odtwórz"}
+                        style={{
+                          pointerEvents: "auto",
+                          minHeight: 24,
+                          minWidth: 28,
+                          padding: "2px 8px",
+                          fontSize: 11,
+                          lineHeight: 1,
+                          whiteSpace: "nowrap",
+                          backgroundColor: "rgba(22, 26, 30, 0.9)",
+                        }}
+                      >
+                        {previewPlaying ? "❚❚" : "▶︎"}
+                      </TactileKey>
+                    </div>
+                  )}
+                </div>
 
                 {stagedClip.kind === "link" && stagedClip.previewError && (
-                  <div style={{ fontSize: 10, color: "#ff9c95" }}>
+                  <div style={{ fontSize: 10, color: "#ff9c95", flexShrink: 0 }}>
                     {stagedClip.previewError}
                   </div>
                 )}
               </div>
-
-              {/* Compact Inline Nazwa Input */}
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                <label
-                  htmlFor="staged-clip-title"
-                  className="hw-lcd-dim"
-                  style={{ fontSize: 10, whiteSpace: "nowrap" }}
-                >
-                  Nazwa
-                </label>
-                <input
-                  id="staged-clip-title"
-                  type="text"
-                  maxLength={255}
-                  value={stagedClip.title}
-                  onChange={(e) => {
-                    const nextTitle = e.target.value;
-                    setStagedClip((prev) =>
-                      prev ? { ...prev, title: nextTitle } : prev,
-                    );
-                  }}
-                  placeholder="Nazwa klipu..."
-                  className="hw-recessed"
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    height: 28,
-                    padding: "0 8px",
-                    color: "#ffd27d",
-                    fontFamily: "var(--hw-font-mono)",
-                    fontSize: 11,
-                    outline: "none",
-                  }}
-                />
-              </div>
-
-              {/* Compact Trim Controls (Od – Do) or Image Duration */}
-              {stagedClip.kind === "file" && stagedClip.mediaKind === "image" ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 3, flexShrink: 0 }}>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      fontSize: 10,
-                    }}
-                  >
-                    <span className="hw-lcd-dim">Czas wyświetlania</span>
-                    <span>{stagedClip.displaySec}s</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={2}
-                    max={15}
-                    step={1}
-                    value={stagedClip.displaySec}
-                    onChange={(e) => {
-                      const val = clampImageDisplaySec(Number(e.target.value));
-                      setStagedClip((prev) =>
-                        prev && prev.kind === "file"
-                          ? { ...prev, displaySec: val }
-                          : prev,
-                      );
-                    }}
-                    className="hw-fader-input"
-                  />
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 4, flexShrink: 0 }}>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 6,
-                      fontSize: 10,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      <span className="hw-lcd-dim">Od</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={
-                          stagedClip.durationSec
-                            ? Math.max(0, stagedClip.durationSec - MIN_VIDEO_DURATION_SEC)
-                            : undefined
-                        }
-                        step={0.5}
-                        value={stagedClip.startSec}
-                        onChange={(e) => updateTrimStart(Number(e.target.value) || 0)}
-                        className="hw-recessed"
-                        style={{
-                          width: 56,
-                          height: 24,
-                          padding: "0 5px",
-                          color: "#ffd27d",
-                          fontFamily: "var(--hw-font-mono)",
-                          fontSize: 11,
-                          outline: "none",
-                        }}
-                      />
-                      <span className="hw-lcd-dim">– Do</span>
-                      <input
-                        type="number"
-                        min={MIN_VIDEO_DURATION_SEC}
-                        max={stagedClip.durationSec ?? undefined}
-                        step={0.5}
-                        value={stagedClip.endSec}
-                        onChange={(e) =>
-                          updateTrimEnd(Number(e.target.value) || MIN_VIDEO_DURATION_SEC)
-                        }
-                        className="hw-recessed"
-                        style={{
-                          width: 56,
-                          height: 24,
-                          padding: "0 5px",
-                          color: "#ffd27d",
-                          fontFamily: "var(--hw-font-mono)",
-                          fontSize: 11,
-                          outline: "none",
-                        }}
-                      />
-                    </div>
-                    <span style={{ whiteSpace: "nowrap" }}>
-                      {roundTenth(
-                        Math.max(0, stagedClip.endSec - stagedClip.startSec),
-                      )}
-                      s / {roomMaxClipSec}s
-                    </span>
-                  </div>
-
-                  {stagedClip.durationSec !== null &&
-                    stagedClip.durationSec > MIN_VIDEO_DURATION_SEC && (
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "1fr 1fr",
-                          gap: 8,
-                        }}
-                      >
-                        <input
-                          type="range"
-                          aria-label="Początek przycięcia"
-                          min={0}
-                          max={Math.max(0, stagedClip.durationSec - MIN_VIDEO_DURATION_SEC)}
-                          step={0.1}
-                          value={stagedClip.startSec}
-                          onChange={(e) => updateTrimStart(Number(e.target.value))}
-                          className="hw-fader-input"
-                        />
-                        <input
-                          type="range"
-                          aria-label="Koniec przycięcia"
-                          min={MIN_VIDEO_DURATION_SEC}
-                          max={stagedClip.durationSec}
-                          step={0.1}
-                          value={stagedClip.endSec}
-                          onChange={(e) => updateTrimEnd(Number(e.target.value))}
-                          className="hw-fader-input"
-                        />
-                      </div>
-                    )}
-                </div>
-              )}
-
-              {/* Warm Amber WYŚLIJ + Matte ANULUJ */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  flexShrink: 0,
-                  marginTop: "auto",
-                }}
-              >
-                <TactileKey
-                  type="button"
-                  disabled={!activeRoom || mediaSubmitting}
-                  onClick={() => void handleConfirmStagedSend()}
-                  className="hw-key--amber"
-                  style={{
-                    flex: 1,
-                    minHeight: 30,
-                    fontSize: 10,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
-                </TactileKey>
-
-                <TactileKey
-                  type="button"
-                  disabled={mediaSubmitting}
-                  onClick={handleCancelStaged}
-                  style={{
-                    minHeight: 30,
-                    padding: "2px 12px",
-                    fontSize: 10,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Anuluj
-                </TactileKey>
-              </div>
-            </div>
-          ) : activeTab === "chat" ? (
-            /* MSG View */
-            <CommsTerminal messages={chatMessages} />
-          ) : (
-            /* Unified MED View (Active Playback / Queue + History in one scrollable LCD) */
+            ) : (
+              /* Unified MED View (Active Playback / Queue + History in one scrollable LCD) */
             <div
               className="hw-lcd-scroll"
               style={{
@@ -1308,10 +1283,12 @@ export function MediaDeck({
             </div>
           )}
 
-          {/* Floating Non-Shifting Status / Error / Knob OSD Toast inside LCD */}
+          {/* Floating Non-Shifting Status / Error / Knob OSD Toast at Top of Top LCD */}
           {floatingOverlay && (
             <div
               role={floatingOverlay.kind === "error" ? "alert" : "status"}
+              title={floatingOverlay.kind === "error" ? floatingOverlay.text : undefined}
+              onClick={handleToastClick}
               className={`hw-lcd-toast${
                 floatingOverlay.kind === "error" ? " hw-lcd-toast--error" : ""
               }`}
@@ -1322,14 +1299,19 @@ export function MediaDeck({
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
                   minWidth: 0,
+                  flex: 1,
                 }}
-                title={floatingOverlay.text}
               >
-                {floatingOverlay.text}
+                {copiedErrorToast && floatingOverlay.kind === "error"
+                  ? "Skopiowano treść błędu do schowka"
+                  : floatingOverlay.text}
               </span>
               <button
                 type="button"
-                onClick={floatingOverlay.onDismiss}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  floatingOverlay.onDismiss();
+                }}
                 aria-label="Zamknij komunikat"
                 style={{
                   background: "none",
@@ -1350,134 +1332,521 @@ export function MediaDeck({
         </div>
       </LcdBay>
 
-      {/* Hidden File Picker (always mounted for media staging) */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="video/*,image/*,audio/*"
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            stageLocalFile(file);
-            e.target.value = "";
-          }
-        }}
-      />
-
-      {/* Row 1 — Context-Aware Recessed Input Strip (36px, right below LCD bezel) */}
-      {activeTab === "media" ? (
-        <form
-          onSubmit={handleUplinkBarSubmit}
+      {/* BOTTOM LCD — MED: Link Input + Provider Indicator + Trim/Controls | MSG: 2-line Textarea + Wyślij */}
+      <LcdBay flush>
+        <div
           style={{
-            height: 36,
+            flex: 1,
+            minHeight: 0,
+            overflow: "hidden",
             display: "flex",
-            alignItems: "center",
-            gap: 5,
-            flexShrink: 0,
+            flexDirection: "column",
+            padding: "8px 9px",
           }}
         >
-          <input
-            ref={linkInputRef}
-            type="text"
-            value={linkInput}
-            onChange={(e) => setLinkInput(e.target.value)}
-            placeholder="Wklej link lub Ctrl+V..."
-            disabled={!activeRoom || mediaSubmitting}
-            className="hw-recessed"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: 32,
-              padding: "0 9px",
-              color: "#e2e6ea",
-              fontFamily: "var(--hw-font-mono)",
-              fontSize: 11,
-              outline: "none",
-            }}
-          />
+          {activeTab === "media" ? (
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                overflow: "hidden",
+              }}
+            >
+              {/* Link Input + Plik Button Row Inside Bottom LCD */}
+              <form
+                onSubmit={handleUplinkBarSubmit}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  minWidth: 0,
+                  flexShrink: 0,
+                }}
+              >
+                <input
+                  ref={linkInputRef}
+                  type="text"
+                  value={linkInput}
+                  onChange={(e) => setLinkInput(e.target.value)}
+                  onPaste={handleLinkInputPaste}
+                  placeholder="Wklej link lub Ctrl+V..."
+                  aria-label="Link do mediów"
+                  disabled={!activeRoom || mediaSubmitting}
+                  className="hw-lcd-input"
+                  style={{ flex: 1, minWidth: 0 }}
+                />
 
-          <TactileKey
-            type="button"
-            disabled={!activeRoom || mediaSubmitting}
-            onClick={() => fileInputRef.current?.click()}
-            style={{
-              minHeight: 32,
-              padding: "2px 10px",
-              fontSize: 9,
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            Plik
-          </TactileKey>
+                <TactileKey
+                  type="button"
+                  disabled={!activeRoom || mediaSubmitting}
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{
+                    minHeight: 30,
+                    padding: "2px 10px",
+                    fontSize: 9.5,
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  Plik
+                </TactileKey>
+              </form>
 
-          <TactileKey
-            type="submit"
-            variant="primary"
-            disabled={!activeRoom || mediaSubmitting || linkInput.trim().length === 0}
-            style={{
-              minHeight: 32,
-              minWidth: 34,
-              padding: "2px 8px",
-              fontSize: 13,
-              lineHeight: 1,
-              flexShrink: 0,
-            }}
-            aria-label="Podgląd i edycja linku"
-            title="Podgląd i edycja linku"
-          >
-            →
-          </TactileKey>
-        </form>
-      ) : (
-        <form
-          onSubmit={handleChatBarSubmit}
-          style={{
-            height: 36,
-            display: "flex",
-            alignItems: "center",
-            gap: 5,
-            flexShrink: 0,
-          }}
-        >
-          <input
-            type="text"
-            value={chatDraft}
-            onChange={(e) => setChatDraft(e.target.value)}
-            placeholder="Napisz wiadomość..."
-            disabled={!activeRoom || wsStatus !== "connected"}
-            className="hw-recessed"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: 32,
-              padding: "0 9px",
-              color: "#e2e6ea",
-              fontFamily: "var(--hw-font-mono)",
-              fontSize: 11,
-              outline: "none",
-            }}
-          />
+              {/* Service / Source Indicator */}
+              {stagedClip?.kind === "file" ? (
+                <div className="hw-provider-pill hw-provider-pill--file" role="status">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span
+                      className="hw-provider-dot"
+                      style={{
+                        backgroundColor: "#f5a623",
+                        boxShadow: "0 0 6px rgba(245, 166, 35, 0.8)",
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      PLIK ·{" "}
+                      {stagedClip.mediaKind === "image"
+                        ? "OBRAZ"
+                        : stagedClip.mediaKind === "audio"
+                          ? "AUDIO"
+                          : "WIDEO"}
+                    </span>
+                  </div>
+                  <span
+                    className="hw-lcd-dim"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      textAlign: "right",
+                    }}
+                    title={stagedClip.file.name}
+                  >
+                    {stagedClip.file.name}
+                  </span>
+                </div>
+              ) : linkDetection.status === "detected" ? (
+                <div
+                  className="hw-provider-pill hw-provider-pill--detected"
+                  role="status"
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      minWidth: 0,
+                    }}
+                  >
+                    <span
+                      className="hw-provider-dot"
+                      style={{
+                        backgroundColor: linkDetection.provider.accentColor,
+                        boxShadow: `0 0 6px ${linkDetection.provider.accentColor}`,
+                      }}
+                    />
+                    <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                      {linkDetection.provider.label.toUpperCase()}
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 9.5,
+                      color: "#9de8b8",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {stagedClip?.kind === "link" && stagedClip.loadingPreview
+                      ? "Wykryto · pobieranie..."
+                      : "Wykryto serwis · gotowy"}
+                  </span>
+                </div>
+              ) : linkDetection.status === "unsupported" ? (
+                <div
+                  className="hw-provider-pill hw-provider-pill--unsupported"
+                  role="status"
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      className="hw-provider-dot"
+                      style={{ backgroundColor: "#d43f35" }}
+                    />
+                    <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                      Nieobsługiwany link
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 9.5, opacity: 0.85, whiteSpace: "nowrap" }}>
+                    YT · TT · Reddit · FB
+                  </span>
+                </div>
+              ) : (
+                <div className="hw-provider-pill" role="status">
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      className="hw-provider-dot"
+                      style={{ backgroundColor: "rgba(245, 166, 35, 0.28)" }}
+                    />
+                    <span style={{ whiteSpace: "nowrap" }}>Oczekuje na link</span>
+                  </div>
+                  <span style={{ fontSize: 9.5, whiteSpace: "nowrap" }}>
+                    YT · TT · Reddit · FB
+                  </span>
+                </div>
+              )}
 
-          <TactileKey
-            type="submit"
-            variant="primary"
-            disabled={
-              !activeRoom || wsStatus !== "connected" || chatDraft.trim().length === 0
-            }
-            style={{
-              minHeight: 32,
-              padding: "2px 11px",
-              fontSize: 9,
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            Wyślij
-          </TactileKey>
-        </form>
-      )}
+              {/* Middle Scrollable Zone: Trim/Title Controls when Staged, or Idle Hint */}
+              <div
+                className="hw-lcd-scroll"
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: stagedClip ? "flex-start" : "center",
+                  gap: 6,
+                  paddingRight: 2,
+                }}
+              >
+                {stagedClip ? (
+                  <>
+                    {/* Compact Inline Nazwa Input */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <label
+                        htmlFor="staged-clip-title"
+                        className="hw-lcd-dim"
+                        style={{ fontSize: 10, whiteSpace: "nowrap" }}
+                      >
+                        Nazwa
+                      </label>
+                      <input
+                        id="staged-clip-title"
+                        type="text"
+                        maxLength={255}
+                        value={stagedClip.title}
+                        onChange={(e) => {
+                          const nextTitle = e.target.value;
+                          setStagedClip((prev) =>
+                            prev ? { ...prev, title: nextTitle } : prev,
+                          );
+                        }}
+                        placeholder="Nazwa klipu..."
+                        className="hw-lcd-input"
+                        style={{ flex: 1, minWidth: 0, height: 26 }}
+                      />
+                    </div>
+
+                    {/* Compact Trim Controls (Od – Do) or Image Duration */}
+                    {stagedClip.kind === "file" && stagedClip.mediaKind === "image" ? (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 3,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            fontSize: 10,
+                          }}
+                        >
+                          <span className="hw-lcd-dim">Czas wyświetlania</span>
+                          <span>{stagedClip.displaySec}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={15}
+                          step={1}
+                          value={stagedClip.displaySec}
+                          onChange={(e) => {
+                            const val = clampImageDisplaySec(Number(e.target.value));
+                            setStagedClip((prev) =>
+                              prev && prev.kind === "file"
+                                ? { ...prev, displaySec: val }
+                                : prev,
+                            );
+                          }}
+                          className="hw-fader-input"
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 6,
+                            fontSize: 10,
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                            <span className="hw-lcd-dim">Od</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={
+                                stagedClip.durationSec
+                                  ? Math.max(
+                                      0,
+                                      stagedClip.durationSec - MIN_VIDEO_DURATION_SEC,
+                                    )
+                                  : undefined
+                              }
+                              step={0.5}
+                              value={stagedClip.startSec}
+                              onChange={(e) =>
+                                updateTrimStart(Number(e.target.value) || 0)
+                              }
+                              className="hw-lcd-input"
+                              style={{ width: 54, height: 24, padding: "0 5px" }}
+                            />
+                            <span className="hw-lcd-dim">– Do</span>
+                            <input
+                              type="number"
+                              min={MIN_VIDEO_DURATION_SEC}
+                              max={stagedClip.durationSec ?? undefined}
+                              step={0.5}
+                              value={stagedClip.endSec}
+                              onChange={(e) =>
+                                updateTrimEnd(
+                                  Number(e.target.value) || MIN_VIDEO_DURATION_SEC,
+                                )
+                              }
+                              className="hw-lcd-input"
+                              style={{ width: 54, height: 24, padding: "0 5px" }}
+                            />
+                          </div>
+                          <span style={{ whiteSpace: "nowrap" }}>
+                            {roundTenth(
+                              Math.max(0, stagedClip.endSec - stagedClip.startSec),
+                            )}
+                            s / {roomMaxClipSec}s
+                          </span>
+                        </div>
+
+                        {stagedClip.durationSec !== null &&
+                          stagedClip.durationSec > MIN_VIDEO_DURATION_SEC && (
+                            <div
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "1fr 1fr",
+                                gap: 8,
+                              }}
+                            >
+                              <input
+                                type="range"
+                                aria-label="Początek przycięcia"
+                                min={0}
+                                max={Math.max(
+                                  0,
+                                  stagedClip.durationSec - MIN_VIDEO_DURATION_SEC,
+                                )}
+                                step={0.1}
+                                value={stagedClip.startSec}
+                                onChange={(e) =>
+                                  updateTrimStart(Number(e.target.value))
+                                }
+                                className="hw-fader-input"
+                              />
+                              <input
+                                type="range"
+                                aria-label="Koniec przycięcia"
+                                min={MIN_VIDEO_DURATION_SEC}
+                                max={stagedClip.durationSec}
+                                step={0.1}
+                                value={stagedClip.endSec}
+                                onChange={(e) => updateTrimEnd(Number(e.target.value))}
+                                className="hw-fader-input"
+                              />
+                            </div>
+                          )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div
+                    className="hw-lcd-dim"
+                    style={{
+                      fontSize: 10.5,
+                      lineHeight: 1.4,
+                      textAlign: "center",
+                      padding: "4px 8px",
+                    }}
+                  >
+                    Wklej link z obsługiwanego serwisu lub wybierz plik, aby
+                    zobaczyć podgląd na górnym ekranie i przyciąć klip.
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom Action Bar inside Bottom LCD: Anuluj + Wyślij */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexShrink: 0,
+                }}
+              >
+                {stagedClip && (
+                  <TactileKey
+                    type="button"
+                    disabled={mediaSubmitting}
+                    onClick={handleCancelStaged}
+                    style={{
+                      minHeight: 30,
+                      padding: "2px 10px",
+                      fontSize: 9.5,
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
+                    }}
+                  >
+                    Anuluj
+                  </TactileKey>
+                )}
+
+                <TactileKey
+                  type="button"
+                  disabled={!activeRoom || mediaSubmitting || !stagedClip}
+                  onClick={() => void handleConfirmStagedSend()}
+                  className="hw-key--amber"
+                  style={{
+                    flex: 1,
+                    minHeight: 30,
+                    fontSize: 10,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
+                </TactileKey>
+              </div>
+            </div>
+          ) : (
+            /* MSG Bottom Screen: 2-line Textarea + Wyślij */
+            <form
+              onSubmit={handleChatBarSubmit}
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                overflow: "hidden",
+              }}
+            >
+              <div
+                className="hw-lcd-dim"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  fontSize: 9.5,
+                  letterSpacing: "0.08em",
+                  textTransform: "uppercase",
+                  borderBottom: "1px solid rgba(245, 166, 35, 0.16)",
+                  paddingBottom: 4,
+                  flexShrink: 0,
+                }}
+              >
+                <span>Nadajnik MSG</span>
+                <span>
+                  {wsStatus === "connected"
+                    ? "RX READY"
+                    : wsStatus === "connecting"
+                      ? "ŁĄCZENIE..."
+                      : "OFFLINE"}{" "}
+                  · {chatDraft.length}/{CHAT_MESSAGE_MAX_LENGTH}
+                </span>
+              </div>
+
+              <textarea
+                ref={chatTextareaRef}
+                rows={2}
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={handleChatKeyDown}
+                maxLength={CHAT_MESSAGE_MAX_LENGTH}
+                placeholder={
+                  activeRoom && wsStatus === "connected"
+                    ? "Napisz wiadomość..."
+                    : "Łączenie z kanałem..."
+                }
+                aria-label="Treść wiadomości"
+                disabled={!activeRoom || wsStatus !== "connected"}
+                className="hw-lcd-textarea hw-lcd-scroll"
+                style={{ flex: 1, minHeight: 54 }}
+              />
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexShrink: 0,
+                }}
+              >
+                <TactileKey
+                  type="submit"
+                  className="hw-key--amber"
+                  disabled={
+                    !activeRoom ||
+                    wsStatus !== "connected" ||
+                    chatDraft.trim().length === 0
+                  }
+                  style={{
+                    flex: 1,
+                    minHeight: 30,
+                    padding: "2px 14px",
+                    fontSize: 10,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Wyślij
+                </TactileKey>
+              </div>
+            </form>
+          )}
+        </div>
+      </LcdBay>
+      </div>
 
       {/* Row 2 — Centered Narrow Hardware Mode Toggle Key with External Chassis LEDs */}
       <div className="hw-mode-row">

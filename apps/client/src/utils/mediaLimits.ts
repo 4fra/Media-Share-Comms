@@ -24,6 +24,11 @@ export const CLIENT_VERSION =
     ? __APP_VERSION__
     : "0.1.0";
 
+export const CLIENT_VERSION_DISPLAY =
+  typeof import.meta !== "undefined" && import.meta.env?.DEV
+    ? "dev"
+    : `v${CLIENT_VERSION}`;
+
 export interface ClampedTrimRange {
   startSec: number;
   endSec: number;

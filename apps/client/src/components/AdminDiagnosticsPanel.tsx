@@ -13,7 +13,7 @@ import type {
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
 import type { WsConnectionStatus } from "../services/wsClient";
-import { CLIENT_VERSION, formatBytes } from "../utils/mediaLimits";
+import { CLIENT_VERSION_DISPLAY, formatBytes } from "../utils/mediaLimits";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
 
@@ -342,7 +342,7 @@ export function AdminDiagnosticsPanel({
               Diagnostyka połączenia klienta
             </span>
           </span>
-          <span className="hw-badge">Klient v{CLIENT_VERSION}</span>
+          <span className="hw-badge">Klient {CLIENT_VERSION_DISPLAY}</span>
         </div>
         <div className="hw-admin-stats-grid">
           <div className="hw-admin-stat-box">
