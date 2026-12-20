@@ -122,6 +122,16 @@ pub enum OverlayCommandEvent {
         volume: f64,
         muted: bool,
     },
+    LiveChunk {
+        #[serde(rename = "streamId")]
+        stream_id: String,
+        seq: u32,
+        data: String,
+    },
+    LiveStop {
+        #[serde(rename = "streamId")]
+        stream_id: String,
+    },
 }
 
 /// Initial/replay state pulled by an overlay webview right after subscribing to
@@ -2160,6 +2170,23 @@ pub fn send_overlay_command(
         }
         OverlayCommandEvent::Stop => {
             for label in state.active_window_labels() {
+                let _ = app.emit_to(&label, OVERLAY_COMMAND_EVENT, &command);
+            }
+            Ok(())
+        }
+        OverlayCommandEvent::LiveChunk { stream_id, .. }
+        | OverlayCommandEvent::LiveStop { stream_id } => {
+            let target_label = {
+                let slots = state
+                    .active_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                slots
+                    .values()
+                    .find(|s| s.queue_entry_id == *stream_id)
+                    .map(|slot| slot.window_label.clone())
+            };
+            if let Some(label) = target_label {
                 let _ = app.emit_to(&label, OVERLAY_COMMAND_EVENT, &command);
             }
             Ok(())

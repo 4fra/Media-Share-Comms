@@ -178,6 +178,26 @@ pub fn get_chat_overlay_messages(
 }
 
 #[tauri::command]
+pub async fn push_chat_overlay_live_voice(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_overlay::push_chat_overlay_live_voice(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Chat overlay live voice task join error: {err}"))?
+}
+
+#[tauri::command]
+pub fn get_chat_overlay_live_voices(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<serde_json::Value> {
+    chat_overlay::get_chat_overlay_live_voices(&app, &window)
+}
+
+#[tauri::command]
 pub async fn push_toast_overlay(
     app: AppHandle,
     payload: serde_json::Value,

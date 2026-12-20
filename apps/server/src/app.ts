@@ -48,7 +48,11 @@ export async function buildApp({
     },
   });
 
-  await app.register(websocket);
+  await app.register(websocket, {
+    options: {
+      maxPayload: 2 * 1024 * 1024,
+    },
+  });
 
   app.get("/health", async (_request, reply) => {
     try {

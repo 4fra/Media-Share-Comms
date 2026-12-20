@@ -141,6 +141,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
           messages.map((msg) => {
             if (msg.audio) {
               const isPlaying = playingId === msg.id;
+              const isLiveVoice = msg.audio.title === "Głosówka na żywo";
               const label =
                 msg.text.trim().length > 0
                   ? msg.text.trim()
@@ -155,10 +156,16 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                     flexDirection: "column",
                     gap: 3,
                     padding: "4px 6px",
-                    backgroundColor: isPlaying
-                      ? "rgba(245, 166, 35, 0.14)"
-                      : "rgba(245, 166, 35, 0.06)",
-                    borderLeft: "2px solid #f5a623",
+                    backgroundColor: isLiveVoice
+                      ? isPlaying
+                        ? "rgba(229, 82, 72, 0.16)"
+                        : "rgba(229, 82, 72, 0.08)"
+                      : isPlaying
+                        ? "rgba(245, 166, 35, 0.14)"
+                        : "rgba(245, 166, 35, 0.06)",
+                    borderLeft: isLiveVoice
+                      ? "2px solid #e55248"
+                      : "2px solid #f5a623",
                     borderRadius: 2,
                   }}
                 >
@@ -186,10 +193,14 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                         justifyContent: "center",
                         minWidth: 74,
                         gap: 4,
-                        background: "rgba(245, 166, 35, 0.2)",
-                        border: "1px solid rgba(245, 166, 35, 0.45)",
+                        background: isLiveVoice
+                          ? "rgba(229, 82, 72, 0.22)"
+                          : "rgba(245, 166, 35, 0.2)",
+                        border: isLiveVoice
+                          ? "1px solid rgba(229, 82, 72, 0.55)"
+                          : "1px solid rgba(245, 166, 35, 0.45)",
                         borderRadius: 2,
-                        color: "#ffd27d",
+                        color: isLiveVoice ? "#ff9b93" : "#ffd27d",
                         fontFamily: "var(--hw-font-mono)",
                         fontSize: 9.5,
                         fontWeight: 700,
@@ -205,7 +216,8 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                           Boolean(
                             msg.audio.title &&
                               msg.audio.title.trim().length > 0 &&
-                              msg.audio.title.trim().toLowerCase() !== "głosówka",
+                              msg.audio.title.trim().toLowerCase() !== "głosówka" &&
+                              msg.audio.title.trim().toLowerCase() !== "głosówka na żywo",
                           ))
                           ? "FILE"
                           : "VOX"}{" "}
@@ -230,7 +242,9 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                       style={{
                         height: 2,
                         width: "100%",
-                        backgroundColor: "rgba(245, 166, 35, 0.18)",
+                        backgroundColor: isLiveVoice
+                          ? "rgba(229, 82, 72, 0.2)"
+                          : "rgba(245, 166, 35, 0.18)",
                         overflow: "hidden",
                       }}
                     >
@@ -238,12 +252,82 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                         style={{
                           height: "100%",
                           width: `${Math.round(progressRatio * 100)}%`,
-                          backgroundColor: "#f5a623",
+                          backgroundColor: isLiveVoice ? "#e55248" : "#f5a623",
                           transition: "width 120ms linear",
                         }}
                       />
                     </div>
                   )}
+                </div>
+              );
+            }
+
+            const liveVoiceMatch = !msg.audio
+              ? msg.text.match(/^● Głosówka na żywo \((\d{2}:\d{2})\)$/)
+              : null;
+            if (liveVoiceMatch) {
+              const durationLabel = liveVoiceMatch[1] ?? "00:00";
+              return (
+                <div
+                  key={msg.id}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 3,
+                    padding: "4px 6px",
+                    backgroundColor: "rgba(229, 82, 72, 0.08)",
+                    borderLeft: "2px solid #e55248",
+                    borderRadius: 2,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      minWidth: 0,
+                    }}
+                  >
+                    <span className="hw-lcd-dim" style={{ flexShrink: 0 }}>
+                      {formatChatTime(msg.createdAt)}
+                    </span>
+                    <span style={{ fontWeight: 700, flexShrink: 0 }}>
+                      {msg.sender.username}:
+                    </span>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        minWidth: 74,
+                        gap: 4,
+                        background: "rgba(229, 82, 72, 0.2)",
+                        border: "1px solid rgba(229, 82, 72, 0.55)",
+                        borderRadius: 2,
+                        color: "#ff9b93",
+                        fontFamily: "var(--hw-font-mono)",
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span>●</span>
+                      <span>VOX {durationLabel}</span>
+                    </span>
+                    <span
+                      className="hw-lcd-dim"
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        fontSize: 10,
+                      }}
+                      title="Głosówka na żywo"
+                    >
+                      Głosówka na żywo
+                    </span>
+                  </div>
                 </div>
               );
             }

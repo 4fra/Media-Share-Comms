@@ -23,6 +23,8 @@ export async function registerWsModule(
     events: ctx.events,
     latestClientVersion: ctx.env.CLIENT_LATEST_VERSION,
     logger: app.log,
+    mediaStorageDir: ctx.env.MEDIA_STORAGE_DIR,
+    mediaRetentionHours: ctx.env.MEDIA_RETENTION_HOURS,
   });
 
   setWsHub(ctx, hub);

@@ -11,6 +11,7 @@ const STORAGE_KEYS = {
   presence: "msc:presence",
   lastRoomId: "msc:lastRoomId",
   uiScale: "msc:uiScale",
+  liveBroadcastMode: "msc:liveBroadcastMode",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -334,4 +335,12 @@ export function loadLastRoomId(): string | null {
 
 export function saveLastRoomId(roomId: string): void {
   safeSetItem(STORAGE_KEYS.lastRoomId, roomId);
+}
+
+export function loadLiveBroadcastMode(): boolean {
+  return safeGetItem(STORAGE_KEYS.liveBroadcastMode) === "true";
+}
+
+export function saveLiveBroadcastMode(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.liveBroadcastMode, enabled ? "true" : "false");
 }

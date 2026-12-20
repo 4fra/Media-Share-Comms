@@ -94,6 +94,20 @@ export interface WsRepository {
     endedAt: Date,
   ): Promise<boolean>;
   markRoomQueueCleared(roomId: string, endedAt: Date): Promise<void>;
+  saveLiveRecording?(params: {
+    id: string;
+    roomId: string;
+    userId: string;
+    kind: "audio" | "video";
+    title: string;
+    filePath: string;
+    mimeType: string;
+    sizeBytes: number;
+    durationMs: number;
+    startedAt: Date;
+    endedAt: Date;
+    expiresAt: Date;
+  }): Promise<{ mediaItemId: string; queueEntryId?: string }>;
 }
 
 export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
@@ -458,6 +472,46 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
             inArray(queueEntries.status, ["playing", "queued"]),
           ),
         );
+    },
+
+    async saveLiveRecording(params) {
+      await db.insert(mediaItems).values({
+        id: params.id,
+        roomId: params.roomId,
+        uploadedByUserId: params.userId,
+        kind: params.kind,
+        source: "upload",
+        sourceUrl: null,
+        title: params.title,
+        filePath: params.filePath,
+        mimeType: params.mimeType,
+        sizeBytes: params.sizeBytes,
+        durationMs: params.durationMs,
+        createdAt: params.endedAt,
+        expiresAt: params.expiresAt,
+      });
+
+      if (params.kind === "video") {
+        const inserted = await db
+          .insert(queueEntries)
+          .values({
+            roomId: params.roomId,
+            mediaItemId: params.id,
+            submittedByUserId: params.userId,
+            position: 0,
+            status: "played",
+            createdAt: params.endedAt,
+            startedAt: params.startedAt,
+            endedAt: params.endedAt,
+          })
+          .returning({ id: queueEntries.id });
+        const queueEntryId = inserted[0]?.id;
+        return queueEntryId
+          ? { mediaItemId: params.id, queueEntryId }
+          : { mediaItemId: params.id };
+      }
+
+      return { mediaItemId: params.id };
     },
   };
 }

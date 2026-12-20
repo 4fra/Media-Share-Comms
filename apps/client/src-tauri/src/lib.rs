@@ -10,6 +10,41 @@ mod ui_scale;
 use tauri::{Manager, WindowEvent};
 
 pub const MINIMIZED_STARTUP_ARG: &str = "--minimized";
+const AUTOSTART_PREFS_FILE: &str = "autostart-prefs.json";
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct AutostartPrefs {
+    initialized: bool,
+}
+
+fn should_enable_autostart_by_default(prefs_path: &std::path::Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(prefs_path) else {
+        return true;
+    };
+    !serde_json::from_str::<AutostartPrefs>(&raw)
+        .map(|prefs| prefs.initialized)
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn init_autostart_default(app: &tauri::AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    let Some(config_dir) = quick_send::resolve_app_config_dir() else {
+        return;
+    };
+    let prefs_path = config_dir.join(AUTOSTART_PREFS_FILE);
+    if !should_enable_autostart_by_default(&prefs_path) {
+        return;
+    }
+    if let Err(err) = app.autolaunch().enable() {
+        eprintln!("[autostart] Default autostart enable warning: {err}");
+        return;
+    }
+    let _ = std::fs::create_dir_all(&config_dir);
+    if let Ok(json) = serde_json::to_string_pretty(&AutostartPrefs { initialized: true }) {
+        let _ = std::fs::write(&prefs_path, json);
+    }
+}
 
 fn should_start_minimized<I, S>(args: I) -> bool
 where
@@ -86,6 +121,8 @@ pub fn run() {
             ui_scale::apply_ui_scale(app.handle(), scale)?;
             tray::init_tray(app.handle())?;
             context_menu::init_context_menu(app.handle());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            init_autostart_default(app.handle());
 
             let start_minimized = should_start_minimized(std::env::args());
             if let Some(main_window) = app.get_webview_window(overlay::MAIN_WINDOW_LABEL) {
@@ -145,6 +182,8 @@ pub fn run() {
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
             commands::get_chat_overlay_messages,
+            commands::push_chat_overlay_live_voice,
+            commands::get_chat_overlay_live_voices,
             commands::push_toast_overlay,
             commands::hide_toast_overlay,
             commands::get_toast_overlay_items,
@@ -175,5 +214,22 @@ mod tests {
         ]));
         assert!(!should_start_minimized(["media-share-comms"]));
         assert!(!should_start_minimized(["--minimized"]));
+    }
+
+    #[test]
+    fn enables_autostart_default_only_before_initialized() {
+        let tmp = std::env::temp_dir().join(format!(
+            "msc_autostart_prefs_test_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        assert!(should_enable_autostart_by_default(&tmp));
+
+        std::fs::write(&tmp, r#"{"initialized":false}"#).unwrap();
+        assert!(should_enable_autostart_by_default(&tmp));
+
+        std::fs::write(&tmp, r#"{"initialized":true}"#).unwrap();
+        assert!(!should_enable_autostart_by_default(&tmp));
+        let _ = std::fs::remove_file(&tmp);
     }
 }

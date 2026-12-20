@@ -11,6 +11,7 @@ import {
   formatCountdownMs,
   resolveAuthenticatedMediaUrl,
 } from "../utils/mediaLimits";
+import { LiveMsePlayer } from "../utils/liveStreamPlayer";
 import {
   computeDriftCorrection,
   computeTargetPositionMs,
@@ -24,6 +25,28 @@ interface ActiveOverlayClip {
   payload: PlaybackPayload;
   resolvedUrl: string;
   clockOffsetMs: number;
+  isLive?: boolean;
+  liveMimeType?: string;
+  forceMuted?: boolean;
+}
+
+const LIVE_URL_PREFIX = "live://";
+
+function parseLiveUrl(rawMediaUrl: string): { mimeType: string; forceMuted: boolean } | null {
+  if (!rawMediaUrl.startsWith(LIVE_URL_PREFIX)) {
+    return null;
+  }
+  const rest = rawMediaUrl.slice(LIVE_URL_PREFIX.length);
+  const queryIdx = rest.indexOf("?");
+  const encodedMime = queryIdx >= 0 ? rest.slice(0, queryIdx) : rest;
+  const query = queryIdx >= 0 ? rest.slice(queryIdx + 1) : "";
+  const forceMuted = new URLSearchParams(query).get("muted") === "1";
+  try {
+    const decoded = decodeURIComponent(encodedMime);
+    return { mimeType: decoded || "video/webm;codecs=vp8,opus", forceMuted };
+  } catch {
+    return { mimeType: "video/webm;codecs=vp8,opus", forceMuted };
+  }
 }
 
 const DRIFT_LOOP_INTERVAL_MS = 250;
@@ -64,8 +87,11 @@ export function OverlayWindow() {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
   const [syncLockState, setSyncLockState] = useState<SyncLockState>("none");
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
+  const [commandListenerReady, setCommandListenerReady] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const livePlayerRef = useRef<LiveMsePlayer | null>(null);
   const audioRef = useRef(initialAudio);
   const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
@@ -188,6 +214,10 @@ export function OverlayWindow() {
     const endedEntryId = clipRef.current?.payload.queueEntryId;
     activeRunIdRef.current += 1;
     clearPlaybackTimers();
+    if (livePlayerRef.current) {
+      livePlayerRef.current.destroy();
+      livePlayerRef.current = null;
+    }
     releaseVideoElement();
     clipRef.current = null;
     startedEntryIdRef.current = null;
@@ -197,6 +227,7 @@ export function OverlayWindow() {
     setActiveClip(null);
     setPhase("idle");
     setRemainingMs(0);
+    setLiveElapsedMs(0);
     setWaitingToStartMs(0);
     setAutoplayBlocked(false);
     setPlaybackNotice(null);
@@ -374,12 +405,12 @@ export function OverlayWindow() {
   // `hologram-in.mp3` fires in lockstep with the `hud-visor-snap` animation.
   useLayoutEffect(() => {
     const entryId = activeClip?.payload.queueEntryId ?? null;
-    if (!entryId || presentedEntryIdRef.current === entryId) {
+    if (!entryId || !commandListenerReady || presentedEntryIdRef.current === entryId) {
       return;
     }
     presentedEntryIdRef.current = entryId;
     void nativeBridge.notifyOverlayPresented(entryId);
-  }, [activeClip?.payload.queueEntryId]);
+  }, [activeClip?.payload.queueEntryId, commandListenerReady]);
 
   useEffect(() => {
     let disposed = false;
@@ -402,10 +433,17 @@ export function OverlayWindow() {
           audioRef.current = nextAudio;
           setAudio(nextAudio);
           setPlaybackNotice(null);
+          const forceMuted = Boolean(clipRef.current?.forceMuted);
           applyAudioToVideo(
-            nextAudio.volume,
-            nextAudio.muted || autoplayBlockedRef.current,
+            forceMuted ? 0 : nextAudio.volume,
+            forceMuted || nextAudio.muted || autoplayBlockedRef.current,
           );
+          if (livePlayerRef.current) {
+            livePlayerRef.current.setAudio(
+              forceMuted ? 0 : nextAudio.volume,
+              forceMuted || nextAudio.muted || autoplayBlockedRef.current,
+            );
+          }
           break;
         }
 
@@ -418,9 +456,71 @@ export function OverlayWindow() {
           activeRunIdRef.current += 1;
           const runId = activeRunIdRef.current;
           clearPlaybackTimers();
+          if (livePlayerRef.current) {
+            livePlayerRef.current.destroy();
+            livePlayerRef.current = null;
+          }
           startedEntryIdRef.current = null;
           autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
+
+          const liveInfo = parseLiveUrl(command.payload.mediaUrl);
+          if (liveInfo) {
+            const liveClip: ActiveOverlayClip = {
+              payload: command.payload,
+              resolvedUrl: "",
+              clockOffsetMs: 0,
+              isLive: true,
+              liveMimeType: liveInfo.mimeType,
+              forceMuted: liveInfo.forceMuted,
+            };
+            clipRef.current = liveClip;
+            startedEntryIdRef.current = command.payload.queueEntryId;
+            setActiveClip(liveClip);
+            setPhase("playing");
+            setLiveElapsedMs(0);
+            setWaitingToStartMs(0);
+            setPlaybackNotice(null);
+            updateSyncLockState("none");
+
+            const player = new LiveMsePlayer(liveInfo.mimeType, {
+              onError: (msg) => setPlaybackNotice(msg),
+              onAutoplayBlocked: () => {
+                autoplayBlockedRef.current = true;
+                setAutoplayBlocked(true);
+                const video = videoRef.current;
+                if (video) {
+                  video.muted = true;
+                  void video.play().catch(() => {});
+                }
+              },
+            });
+            livePlayerRef.current = player;
+
+            const startedAt = Date.now();
+            countdownIntervalRef.current = window.setInterval(() => {
+              if (activeRunIdRef.current !== runId) {
+                return;
+              }
+              setLiveElapsedMs(Math.max(0, Date.now() - startedAt));
+            }, 250);
+
+            scheduleAnimationFrame(() => {
+              if (activeRunIdRef.current !== runId || livePlayerRef.current !== player) {
+                return;
+              }
+              const video = videoRef.current;
+              if (video) {
+                player.attach(
+                  video,
+                  liveInfo.forceMuted
+                    ? { volume: 0, muted: true }
+                    : audioRef.current,
+                );
+              }
+            });
+            break;
+          }
 
           const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
           const nextClip: ActiveOverlayClip = {
@@ -537,6 +637,30 @@ export function OverlayWindow() {
           stopAndReset(false);
           break;
         }
+
+        case "live_chunk": {
+          if (
+            clipRef.current?.isLive &&
+            clipRef.current.payload.queueEntryId === command.streamId &&
+            livePlayerRef.current
+          ) {
+            livePlayerRef.current.appendBase64Chunk(command.seq, command.data);
+          }
+          break;
+        }
+
+        case "live_stop": {
+          if (
+            clipRef.current?.isLive &&
+            clipRef.current.payload.queueEntryId === command.streamId
+          ) {
+            if (livePlayerRef.current) {
+              livePlayerRef.current.finish();
+            }
+            stopAndReset(true);
+          }
+          break;
+        }
       }
     };
 
@@ -585,6 +709,9 @@ export function OverlayWindow() {
         handleCommand(cmd, false);
       },
       () => {
+        if (!disposed) {
+          setCommandListenerReady(true);
+        }
         if (!startedEntryIdRef.current) {
           hydrateFromRustState();
         }
@@ -596,6 +723,10 @@ export function OverlayWindow() {
       activeRunIdRef.current += 1;
       unsubscribe();
       clearPlaybackTimers();
+      if (livePlayerRef.current) {
+        livePlayerRef.current.destroy();
+        livePlayerRef.current = null;
+      }
       releaseVideoElement();
     };
   }, []);
@@ -653,16 +784,31 @@ export function OverlayWindow() {
             />
 
             <div className="hud-media-dragbar-right" data-tauri-drag-region>
-              {(audio.muted || autoplayBlocked) && (
+              {!activeClip?.forceMuted && (audio.muted || autoplayBlocked) && (
                 <span className="hud-muted-tag" data-tauri-drag-region>
                   [WYCISZONO]
                 </span>
               )}
+              {activeClip?.isLive && (
+                <span
+                  className="hud-sender-tag"
+                  data-tauri-drag-region
+                  style={{
+                    backgroundColor: "#e55248",
+                    color: "#0b0d0f",
+                    boxShadow: "0 0 10px rgba(229, 82, 72, 0.5)",
+                  }}
+                >
+                  NA ŻYWO
+                </span>
+              )}
               <span className="hud-timer" data-tauri-drag-region>
                 {activeClip
-                  ? phase === "prepared" && waitingToStartMs > 0
-                    ? `Start za ${(waitingToStartMs / 1000).toFixed(1)}s`
-                    : formatCountdownMs(remainingMs)
+                  ? activeClip.isLive
+                    ? formatCountdownMs(liveElapsedMs)
+                    : phase === "prepared" && waitingToStartMs > 0
+                      ? `Start za ${(waitingToStartMs / 1000).toFixed(1)}s`
+                      : formatCountdownMs(remainingMs)
                   : "--:--"}
               </span>
             </div>
@@ -680,10 +826,15 @@ export function OverlayWindow() {
                 key={activeClip.payload.queueEntryId}
                 ref={videoRef}
                 className={`hud-media-element${mediaSyncClass}`}
-                src={activeClip.resolvedUrl}
+                src={activeClip.isLive ? undefined : activeClip.resolvedUrl}
                 preload="auto"
                 playsInline
-                muted={phase !== "playing" || audio.muted || autoplayBlocked}
+                muted={
+                  Boolean(activeClip.forceMuted) ||
+                  phase !== "playing" ||
+                  audio.muted ||
+                  autoplayBlocked
+                }
                 onLoadedMetadata={(e) => {
                   notifyAspectRatio(
                     e.currentTarget.videoWidth,
@@ -692,7 +843,9 @@ export function OverlayWindow() {
                 }}
                 onEnded={() => stopAndReset(true)}
                 onError={() => {
-                  setPlaybackNotice("Nie udało się załadować wideo");
+                  if (!activeClip.isLive) {
+                    setPlaybackNotice("Nie udało się załadować wideo");
+                  }
                 }}
               />
             ) : (

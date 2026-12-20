@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   CHAT_RATE_LIMIT_MAX_MESSAGES,
   CHAT_RATE_LIMIT_WINDOW_MS,
   CHAT_ROOM_HISTORY_LIMIT,
   MAX_VIDEO_DURATION_SEC,
+  MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
   NUDGE_COOLDOWN_MS,
   NUDGE_COOLDOWN_SEC,
@@ -15,6 +18,9 @@ import type {
   ChatAudioAttachment,
   ChatMessage,
   ClientWsMessage,
+  LiveStreamKind,
+  LiveStreamStopReason,
+  MediaSender,
   PlaybackPayload,
   PresenceStatus,
   QueueEntry,
@@ -65,6 +71,7 @@ export interface WsSocketLike {
 export interface WsLoggerLike {
   error(obj: unknown, msg?: string): void;
   warn(obj: unknown, msg?: string): void;
+  info?(obj: unknown, msg?: string): void;
   debug(obj: unknown, msg?: string): void;
 }
 
@@ -75,6 +82,8 @@ export interface WsHubOptions {
   logger?: WsLoggerLike;
   now?: () => number;
   authTimeoutMs?: number;
+  mediaStorageDir?: string;
+  mediaRetentionHours?: number;
 }
 
 interface ClientConnection {
@@ -95,6 +104,51 @@ interface ActiveRoomPlayback {
   voteSkipVoters: Set<string>;
   startTimer: ReturnType<typeof setTimeout> | null;
   endTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface ActiveLiveStream {
+  streamId: string;
+  roomId: string;
+  userId: string;
+  conn: ClientConnection;
+  kind: LiveStreamKind;
+  mimeType: string;
+  title?: string;
+  sender: MediaSender;
+  startedAtMs: number;
+  maxDurationMs: number;
+  chunksRelayed: number;
+  recordedChunks: Buffer[];
+  recordedBytes: number;
+  micLevels: number[];
+  initChunk: { seq: number; data: string; micLevel?: number } | null;
+  timeoutHandle: ReturnType<typeof setTimeout> | null;
+}
+
+const MAX_LIVE_RECORDING_BYTES = 25 * 1024 * 1024;
+
+function downsampleLiveWaveform(samples: readonly number[], bins = 32): number[] {
+  if (samples.length === 0) {
+    return Array.from({ length: 16 }, () => 0.25);
+  }
+  if (samples.length <= bins) {
+    return samples.map((v) => Number(Math.max(0.08, Math.min(1, v)).toFixed(3)));
+  }
+  const out: number[] = [];
+  const step = samples.length / bins;
+  for (let i = 0; i < bins; i += 1) {
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let peak = 0;
+    for (let j = start; j < end && j < samples.length; j += 1) {
+      const val = samples[j] ?? 0;
+      if (val > peak) {
+        peak = val;
+      }
+    }
+    out.push(Number(Math.max(0.08, Math.min(1, peak)).toFixed(3)));
+  }
+  return out;
 }
 
 function clampDurationMs(rawDurationMs: number): number {
@@ -162,6 +216,8 @@ export class WsHub implements WsHubCoordinator {
   private readonly logger: WsLoggerLike | undefined;
   private readonly now: () => number;
   private readonly authTimeoutMs: number;
+  private readonly mediaStorageDir: string | undefined;
+  private readonly mediaRetentionHours: number;
   private publishedAtIso: string;
 
   private nextConnId = 1;
@@ -178,6 +234,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly roomLocks = new Map<string, Promise<void>>();
   private readonly roomChatHistory = new Map<string, ChatMessage[]>();
   private readonly userChatTimestamps = new Map<string, number[]>();
+  private readonly activeLiveStreams = new Map<string, ActiveLiveStream>();
 
   private readonly onMediaStatusListener: (event: WsServerMediaStatus) => void;
   private readonly onMediaEnqueuedListener: (payload: {
@@ -195,6 +252,8 @@ export class WsHub implements WsHubCoordinator {
     this.logger = options.logger;
     this.now = options.now ?? (() => Date.now());
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+    this.mediaStorageDir = options.mediaStorageDir;
+    this.mediaRetentionHours = options.mediaRetentionHours ?? 24;
     this.publishedAtIso = new Date(this.now()).toISOString();
 
     this.onMediaStatusListener = (event) => {
@@ -782,6 +841,8 @@ export class WsHub implements WsHubCoordinator {
       return;
     }
 
+    this.stopLiveStreamsForUser(userId, "moderated", roomId);
+
     const code = action === "banned" ? "ROOM_BANNED" : "ROOM_KICKED";
     const baseMessage =
       action === "banned"
@@ -937,6 +998,14 @@ export class WsHub implements WsHubCoordinator {
     }
     this.roomPlayback.clear();
 
+    for (const stream of this.activeLiveStreams.values()) {
+      if (stream.timeoutHandle) {
+        clearTimeout(stream.timeoutHandle);
+        stream.timeoutHandle = null;
+      }
+    }
+    this.activeLiveStreams.clear();
+
     for (const conn of [...this.allConnections]) {
       if (conn.authTimer) {
         clearTimeout(conn.authTimer);
@@ -1025,6 +1094,15 @@ export class WsHub implements WsHubCoordinator {
         break;
       case "chat:send":
         await this.handleChatSend(conn, message.roomId, message.text);
+        break;
+      case "live:start":
+        await this.handleLiveStart(conn, message);
+        break;
+      case "live:chunk":
+        this.handleLiveChunk(conn, message);
+        break;
+      case "live:stop":
+        this.handleLiveStop(conn, message.roomId, message.streamId);
         break;
       case "sync:ping":
         this.send(conn, {
@@ -1155,6 +1233,7 @@ export class WsHub implements WsHubCoordinator {
       const roomState = await this.buildRoomStateMessage(defaultRoom.id);
       if (roomState && !conn.closed) {
         this.send(conn, roomState);
+        this.replayActiveLiveStreams(conn, defaultRoom.id);
       }
     }
 
@@ -1247,6 +1326,7 @@ export class WsHub implements WsHubCoordinator {
     const roomState = await this.buildRoomStateMessage(room.id);
     if (roomState && !conn.closed) {
       this.send(conn, roomState);
+      this.replayActiveLiveStreams(conn, room.id);
     }
 
     this.broadcastPresenceUpdate(
@@ -1267,6 +1347,7 @@ export class WsHub implements WsHubCoordinator {
       return;
     }
 
+    this.stopLiveStreamsForConnection(conn, "ended");
     this.detachFromRoom(conn);
 
     if (!this.shuttingDown) {
@@ -2043,6 +2124,7 @@ export class WsHub implements WsHubCoordinator {
     }
 
     this.allConnections.delete(conn);
+    this.stopLiveStreamsForConnection(conn, "disconnected");
     const previousRoomId = conn.activeRoomId;
     this.detachFromRoom(conn);
 
@@ -2146,13 +2228,428 @@ export class WsHub implements WsHubCoordinator {
     }
   }
 
-  private broadcastToRoom(roomId: string, message: ServerWsMessage): void {
+  private replayActiveLiveStreams(
+    conn: ClientConnection,
+    roomId: string,
+  ): void {
+    const user = conn.user;
+    if (!user || conn.closed) {
+      return;
+    }
+    const serverTimeMs = this.now();
+    for (const stream of this.activeLiveStreams.values()) {
+      if (
+        stream.roomId === roomId &&
+        stream.userId !== user.id &&
+        stream.initChunk !== null
+      ) {
+        this.send(conn, {
+          type: "live:start",
+          roomId: stream.roomId,
+          streamId: stream.streamId,
+          kind: stream.kind,
+          mimeType: stream.mimeType,
+          ...(stream.title !== undefined ? { title: stream.title } : {}),
+          sender: stream.sender,
+          startedAtMs: stream.startedAtMs,
+          maxDurationMs: stream.maxDurationMs,
+          serverTimeMs,
+        });
+        this.send(conn, {
+          type: "live:chunk",
+          roomId: stream.roomId,
+          streamId: stream.streamId,
+          seq: stream.initChunk.seq,
+          data: stream.initChunk.data,
+          ...(stream.initChunk.micLevel !== undefined
+            ? { micLevel: stream.initChunk.micLevel }
+            : {}),
+          serverTimeMs,
+        });
+      }
+    }
+  }
+
+  private async handleLiveStart(
+    conn: ClientConnection,
+    message: Extract<ClientWsMessage, { type: "live:start" }>,
+  ): Promise<void> {
+    const user = conn.user;
+    if (!user || conn.activeRoomId !== message.roomId) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Join the room before starting a live broadcast",
+      });
+      return;
+    }
+
+    const expectedPrefix = message.kind === "video" ? "video/" : "audio/";
+    if (!message.mimeType.toLowerCase().startsWith(expectedPrefix)) {
+      this.send(conn, {
+        type: "error",
+        code: "INVALID_MIME_TYPE",
+        message: `Live stream mimeType must start with ${expectedPrefix}`,
+      });
+      return;
+    }
+
+    // Ensure at most one active live stream per user at a time.
+    this.stopLiveStreamsForUser(user.id, "ended");
+
+    const room = await this.repo.findRoomById(message.roomId);
+    if (conn.closed || conn.activeRoomId !== message.roomId) {
+      return;
+    }
+
+    const maxSec =
+      message.kind === "video"
+        ? (room?.maxClipSec ?? MAX_VIDEO_DURATION_SEC)
+        : (room?.maxVoiceSec ?? MAX_VOICE_DURATION_SEC);
+    const maxDurationMs = Math.max(1_000, Math.round(maxSec * 1000));
+    const nowMs = this.now();
+    const sender: MediaSender = { id: user.id, username: user.username };
+
+    const timeoutHandle = setTimeout(() => {
+      this.stopLiveStream(message.streamId, "timeout");
+    }, maxDurationMs + 5_000);
+    timeoutHandle.unref?.();
+
+    const active: ActiveLiveStream = {
+      streamId: message.streamId,
+      roomId: message.roomId,
+      userId: user.id,
+      conn,
+      kind: message.kind,
+      mimeType: message.mimeType,
+      ...(message.title ? { title: message.title } : {}),
+      sender,
+      startedAtMs: nowMs,
+      maxDurationMs,
+      chunksRelayed: 0,
+      recordedChunks: [],
+      recordedBytes: 0,
+      micLevels: [],
+      initChunk: null,
+      timeoutHandle,
+    };
+    this.activeLiveStreams.set(message.streamId, active);
+
+    const roomConns = this.roomConnections.get(message.roomId);
+    const excludeSender = active.kind === "audio" ? conn : undefined;
+    const recipientCount = roomConns
+      ? Math.max(0, roomConns.size - (excludeSender && roomConns.has(conn) ? 1 : 0))
+      : 0;
+    this.logger?.info?.(
+      {
+        roomId: active.roomId,
+        streamId: active.streamId,
+        kind: active.kind,
+        mimeType: active.mimeType,
+        userId: user.id,
+        username: user.username,
+        recipients: recipientCount,
+      },
+      "Live broadcast started",
+    );
+
+    this.broadcastToRoom(
+      message.roomId,
+      {
+        type: "live:start",
+        roomId: active.roomId,
+        streamId: active.streamId,
+        kind: active.kind,
+        mimeType: active.mimeType,
+        ...(active.title !== undefined ? { title: active.title } : {}),
+        sender: active.sender,
+        startedAtMs: active.startedAtMs,
+        maxDurationMs: active.maxDurationMs,
+        serverTimeMs: nowMs,
+      },
+      excludeSender,
+    );
+  }
+
+  private handleLiveChunk(
+    conn: ClientConnection,
+    message: Extract<ClientWsMessage, { type: "live:chunk" }>,
+  ): void {
+    const active = this.activeLiveStreams.get(message.streamId);
+    if (
+      !active ||
+      active.conn !== conn ||
+      active.roomId !== message.roomId
+    ) {
+      return;
+    }
+
+    active.chunksRelayed += 1;
+
+    if (message.micLevel !== undefined) {
+      active.micLevels.push(message.micLevel);
+    }
+
+    if (this.mediaStorageDir && active.recordedBytes < MAX_LIVE_RECORDING_BYTES) {
+      try {
+        const buf = Buffer.from(message.data, "base64");
+        if (
+          buf.byteLength > 0 &&
+          active.recordedBytes + buf.byteLength <= MAX_LIVE_RECORDING_BYTES
+        ) {
+          active.recordedChunks.push(buf);
+          active.recordedBytes += buf.byteLength;
+        }
+      } catch {
+        // Ignore malformed base64 for recording buffer
+      }
+    }
+
+    if (message.seq === 0 && active.initChunk === null) {
+      active.initChunk = {
+        seq: 0,
+        data: message.data,
+        ...(message.micLevel !== undefined
+          ? { micLevel: message.micLevel }
+          : {}),
+      };
+    }
+
+    const excludeSender = active.kind === "audio" ? conn : undefined;
+    this.broadcastToRoom(
+      active.roomId,
+      {
+        type: "live:chunk",
+        roomId: active.roomId,
+        streamId: active.streamId,
+        seq: message.seq,
+        data: message.data,
+        ...(message.micLevel !== undefined
+          ? { micLevel: message.micLevel }
+          : {}),
+        serverTimeMs: this.now(),
+      },
+      excludeSender,
+    );
+  }
+
+  private handleLiveStop(
+    conn: ClientConnection,
+    roomId: string,
+    streamId: string,
+  ): void {
+    const active = this.activeLiveStreams.get(streamId);
+    if (!active || active.conn !== conn || active.roomId !== roomId) {
+      return;
+    }
+    this.stopLiveStream(streamId, "ended");
+  }
+
+  private stopLiveStream(
+    streamId: string,
+    reason: LiveStreamStopReason,
+  ): void {
+    const active = this.activeLiveStreams.get(streamId);
+    if (!active) {
+      return;
+    }
+    this.activeLiveStreams.delete(streamId);
+    if (active.timeoutHandle) {
+      clearTimeout(active.timeoutHandle);
+      active.timeoutHandle = null;
+    }
+    if (!this.shuttingDown) {
+      const nowMs = this.now();
+      const durationMs = Math.max(0, nowMs - active.startedAtMs);
+      this.logger?.info?.(
+        {
+          roomId: active.roomId,
+          streamId: active.streamId,
+          kind: active.kind,
+          userId: active.userId,
+          username: active.sender.username,
+          reason,
+          durationMs,
+          chunksRelayed: active.chunksRelayed,
+        },
+        "Live broadcast stopped",
+      );
+
+      const excludeSender = active.kind === "audio" ? active.conn : undefined;
+      this.broadcastToRoom(
+        active.roomId,
+        {
+          type: "live:stop",
+          roomId: active.roomId,
+          streamId: active.streamId,
+          reason,
+          serverTimeMs: nowMs,
+        },
+        excludeSender,
+      );
+
+      void this.persistLiveStreamRecording(active, nowMs, durationMs);
+    }
+  }
+
+  private async persistLiveStreamRecording(
+    active: ActiveLiveStream,
+    endedAtMs: number,
+    durationMs: number,
+  ): Promise<void> {
+    const clampedDurationMs = Math.max(1_000, Math.round(durationMs));
+    const canPersist =
+      Boolean(this.mediaStorageDir) &&
+      typeof this.repo.saveLiveRecording === "function" &&
+      active.recordedChunks.length > 0;
+
+    if (canPersist && this.mediaStorageDir && this.repo.saveLiveRecording) {
+      try {
+        const mediaId = randomUUID();
+        const fileName = `live-${mediaId}.webm`;
+        const fullBuffer = Buffer.concat(active.recordedChunks);
+        await mkdir(this.mediaStorageDir, { recursive: true });
+        await writeFile(join(this.mediaStorageDir, fileName), fullBuffer);
+
+        const baseMime = active.kind === "video" ? "video/webm" : "audio/webm";
+        const endedAt = new Date(endedAtMs);
+        const startedAt = new Date(active.startedAtMs);
+        const expiresAt = new Date(
+          endedAtMs + this.mediaRetentionHours * 60 * 60 * 1000,
+        );
+        const title =
+          active.kind === "video"
+            ? (active.title?.trim() || "Transmisja na żywo").slice(0, 255)
+            : "Głosówka na żywo";
+
+        await this.repo.saveLiveRecording({
+          id: mediaId,
+          roomId: active.roomId,
+          userId: active.userId,
+          kind: active.kind,
+          title,
+          filePath: fileName,
+          mimeType: baseMime,
+          sizeBytes: fullBuffer.byteLength,
+          durationMs: clampedDurationMs,
+          startedAt,
+          endedAt,
+          expiresAt,
+        });
+
+        if (active.kind === "audio" && !this.shuttingDown) {
+          const audioAttachment: ChatAudioAttachment = {
+            mediaId,
+            mediaUrl: `/api/media/${mediaId}`,
+            mimeType: baseMime,
+            durationMs: clampedDurationMs,
+            source: "voice",
+            title: "Głosówka na żywo",
+            waveform: downsampleLiveWaveform(active.micLevels, 32),
+          };
+          const chatMessage: ChatMessage = {
+            id: randomUUID(),
+            roomId: active.roomId,
+            sender: active.sender,
+            text: "",
+            audio: audioAttachment,
+            createdAt: endedAt.toISOString(),
+          };
+          const history = this.roomChatHistory.get(active.roomId) ?? [];
+          history.push(chatMessage);
+          if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
+            history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
+          }
+          this.roomChatHistory.set(active.roomId, history);
+          this.broadcastToRoom(active.roomId, {
+            type: "chat:message",
+            message: chatMessage,
+            serverTimeMs: this.now(),
+          });
+        }
+        return;
+      } catch (err) {
+        this.logger?.warn(
+          { err, streamId: active.streamId, kind: active.kind },
+          "Failed to persist live stream recording",
+        );
+      }
+    }
+
+    // Fallback when media storage is not configured (e.g., unit tests) — audio only, never video in chat.
+    if (active.kind === "audio" && !this.shuttingDown) {
+      const totalSec = Math.max(1, Math.round(clampedDurationMs / 1000));
+      const mm = String(Math.floor(totalSec / 60)).padStart(2, "0");
+      const ss = String(totalSec % 60).padStart(2, "0");
+      const chatMessage: ChatMessage = {
+        id: randomUUID(),
+        roomId: active.roomId,
+        sender: active.sender,
+        text: `● Głosówka na żywo (${mm}:${ss})`,
+        createdAt: new Date(endedAtMs).toISOString(),
+      };
+      const history = this.roomChatHistory.get(active.roomId) ?? [];
+      history.push(chatMessage);
+      if (history.length > CHAT_ROOM_HISTORY_LIMIT) {
+        history.splice(0, history.length - CHAT_ROOM_HISTORY_LIMIT);
+      }
+      this.roomChatHistory.set(active.roomId, history);
+      this.broadcastToRoom(active.roomId, {
+        type: "chat:message",
+        message: chatMessage,
+        serverTimeMs: endedAtMs,
+      });
+    }
+  }
+
+  private stopLiveStreamsForConnection(
+    conn: ClientConnection,
+    reason: LiveStreamStopReason,
+  ): void {
+    const toStop: string[] = [];
+    for (const [id, stream] of this.activeLiveStreams.entries()) {
+      if (stream.conn === conn) {
+        toStop.push(id);
+      }
+    }
+    for (const id of toStop) {
+      this.stopLiveStream(id, reason);
+    }
+  }
+
+  private stopLiveStreamsForUser(
+    userId: string,
+    reason: LiveStreamStopReason,
+    roomId?: string,
+  ): void {
+    const toStop: string[] = [];
+    for (const [id, stream] of this.activeLiveStreams.entries()) {
+      if (
+        stream.userId === userId &&
+        (roomId === undefined || stream.roomId === roomId)
+      ) {
+        toStop.push(id);
+      }
+    }
+    for (const id of toStop) {
+      this.stopLiveStream(id, reason);
+    }
+  }
+
+  private broadcastToRoom(
+    roomId: string,
+    message: ServerWsMessage,
+    excludeConn?: ClientConnection,
+  ): void {
     const conns = this.roomConnections.get(roomId);
     if (!conns || conns.size === 0) {
       return;
     }
     const encoded = JSON.stringify(message);
     for (const conn of conns) {
+      if (excludeConn !== undefined && conn === excludeConn) {
+        continue;
+      }
       this.sendRaw(conn, encoded);
     }
   }

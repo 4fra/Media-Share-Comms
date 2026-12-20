@@ -22,6 +22,7 @@ pub const CHAT_OVERLAY_WINDOW_LABEL: &str = "chat_overlay";
 pub const CHAT_OVERLAY_LABEL_PREFIX: &str = "chat_overlay_";
 pub const CHAT_OVERLAY_MESSAGE_EVENT: &str = "chat_overlay:message";
 pub const CHAT_OVERLAY_CLEAR_EVENT: &str = "chat_overlay:clear";
+pub const CHAT_OVERLAY_LIVE_VOICE_EVENT: &str = "chat_overlay:live_voice";
 
 pub const CHAT_OVERLAY_WIDTH_LOGICAL: u32 = 380;
 pub const CHAT_OVERLAY_HEIGHT_LOGICAL: u32 = 860;
@@ -38,6 +39,7 @@ pub struct ChatOverlayState {
     active_label: Mutex<Option<String>>,
     next_seq: AtomicU64,
     pending_messages: Mutex<Vec<serde_json::Value>>,
+    pending_live_voices: Mutex<Vec<serde_json::Value>>,
 }
 
 /// Computes bottom-right screen coordinates for the chat overlay window inside
@@ -312,6 +314,120 @@ pub fn hide_chat_overlay(
         schedule_window_destroy(app.clone(), label);
     }
 
+    Ok(())
+}
+
+/// Returns active live-voice HUD entries for a freshly mounted chat overlay webview.
+pub fn get_chat_overlay_live_voices(
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Vec<serde_json::Value> {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return Vec::new();
+    };
+    let items = state
+        .pending_live_voices
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !items.is_empty() {
+        let ui_scale = crate::ui_scale::current_scale(app);
+        place_chat_overlay_bottom_right(window, ui_scale);
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_skip_taskbar(true);
+        let _ = show_click_through_overlay_without_focus(window);
+    }
+    items
+}
+
+/// Pushes a live-voice HUD event (`action`: "start" | "level" | "stop") to the
+/// transparent click-through chat overlay window, lazily creating it on "start".
+pub fn push_chat_overlay_live_voice(
+    app: &AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return Err("Chat overlay state is not initialized".to_string());
+    };
+    let action = payload
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let stream_id = payload
+        .get("streamId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let _guard = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    {
+        let mut live = state
+            .pending_live_voices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match action {
+            "start" => {
+                live.retain(|item| item.get("streamId").and_then(|v| v.as_str()) != Some(stream_id));
+                live.push(payload.clone());
+            }
+            "level" => {
+                if let Some(existing) = live
+                    .iter_mut()
+                    .find(|item| item.get("streamId").and_then(|v| v.as_str()) == Some(stream_id))
+                {
+                    if let (Some(obj), Some(lvl)) = (existing.as_object_mut(), payload.get("micLevel")) {
+                        obj.insert("micLevel".to_string(), lvl.clone());
+                    }
+                }
+            }
+            "stop" => {
+                live.retain(|item| item.get("streamId").and_then(|v| v.as_str()) != Some(stream_id));
+            }
+            _ => {}
+        }
+    }
+
+    let existing_label = state
+        .active_label
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let (label, chat_window) = if let Some(lbl) = existing_label {
+        if let Some(win) = app.get_webview_window(&lbl) {
+            (lbl, win)
+        } else if action == "start" {
+            let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
+            let win = create_chat_overlay_window(app, &new_label)?;
+            *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(new_label.clone());
+            (new_label, win)
+        } else {
+            return Ok(());
+        }
+    } else if action == "start" {
+        let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
+        let win = create_chat_overlay_window(app, &new_label)?;
+        *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
+        (new_label, win)
+    } else {
+        return Ok(());
+    };
+
+    if action == "start" {
+        let ui_scale = crate::ui_scale::current_scale(app);
+        place_chat_overlay_bottom_right(&chat_window, ui_scale);
+        let _ = chat_window.set_always_on_top(true);
+        let _ = chat_window.set_skip_taskbar(true);
+        show_click_through_overlay_without_focus(&chat_window)?;
+    }
+
+    let _ = app.emit_to(&label, CHAT_OVERLAY_LIVE_VOICE_EVENT, &payload);
     Ok(())
 }
 

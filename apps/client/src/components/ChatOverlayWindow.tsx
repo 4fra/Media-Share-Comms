@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
+import type { LiveVoiceOverlayEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
   loadAuthToken,
@@ -427,8 +428,154 @@ function TacticalVoicePacketBody({
   );
 }
 
+export interface ActiveLiveVoiceCard {
+  streamId: string;
+  senderUsername: string;
+  startedAtMs: number;
+  micLevel: number;
+}
+
+function LiveVoicePacketCard({ item }: { item: ActiveLiveVoiceCard }) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const update = () => {
+      setElapsedSec(Math.max(0, (Date.now() - item.startedAtMs) / 1000));
+    };
+    update();
+    const id = window.setInterval(update, 160);
+    return () => window.clearInterval(id);
+  }, [item.startedAtMs]);
+
+  const level = Math.max(0.08, Math.min(1, item.micLevel));
+  const timeStr = formatBurstTime(new Date(item.startedAtMs).toISOString());
+
+  return (
+    <div className="hud-chat-exit-wrap" style={{ "--hud-ttl-ms": "600000ms" } as CSSProperties}>
+      <span
+        className="hud-packet-signal-bar"
+        aria-hidden="true"
+        style={{ backgroundColor: "#e55248", boxShadow: "0 0 8px rgba(229, 82, 72, 0.85)" }}
+      />
+      <div className="hud-chat-card-enter">
+        <article
+          className="hud-packet-shell"
+          style={{
+            borderColor: "rgba(229, 82, 72, 0.58)",
+            boxShadow: "0 0 18px rgba(229, 82, 72, 0.24)",
+          }}
+        >
+          <div className="hud-packet-inner">
+            <div className="hud-packet-header-wrap">
+              <header className="hud-packet-header">
+                <span
+                  className="hud-rx-tag hud-rx-tag--vox"
+                  style={{
+                    color: "#ff9b93",
+                    borderColor: "rgba(229, 82, 72, 0.65)",
+                    backgroundColor: "rgba(229, 82, 72, 0.2)",
+                  }}
+                >
+                  RX·VOX
+                </span>
+                {timeStr && (
+                  <span className="hud-packet-time">// {timeStr}</span>
+                )}
+                <span className="hud-packet-sender">{item.senderUsername}</span>
+                <span className="hud-vox-duration" style={{ color: "#ff9b93" }}>
+                  {formatVoiceSec(elapsedSec)}
+                </span>
+              </header>
+            </div>
+            <div className="hud-packet-body-wrap">
+              <div className="hud-vox-body">
+                <div className="hud-vox-telemetry">
+                  <span className="hud-vox-status" style={{ color: "#ff9b93" }}>
+                    <span
+                      className="hud-vox-dot is-live"
+                      aria-hidden="true"
+                      style={{
+                        backgroundColor: "#e55248",
+                        boxShadow: "0 0 8px rgba(229, 82, 72, 0.9)",
+                      }}
+                    />
+                    VOX LIVE
+                  </span>
+                  <span className="hud-vox-time" style={{ color: "#ff9b93" }}>
+                    {formatVoiceSec(elapsedSec)}
+                  </span>
+                </div>
+
+                <div
+                  className="hud-vox-visualizer is-live"
+                  aria-hidden="true"
+                  style={{ borderColor: "rgba(229, 82, 72, 0.35)" }}
+                >
+                  <div
+                    className="hud-vox-scanline"
+                    style={{ background: "rgba(229, 82, 72, 0.2)" }}
+                  />
+                  {Array.from({ length: VOX_BAR_COUNT }, (_, idx) => {
+                    const weight =
+                      0.3 +
+                      0.7 * Math.abs(Math.sin((idx + 1) * 0.68 + elapsedSec * 6));
+                    const heightPct = Math.max(
+                      14,
+                      Math.min(100, Math.round(level * weight * 115)),
+                    );
+                    return (
+                      <span
+                        key={idx}
+                        className="hud-vox-bar is-passed"
+                        style={{
+                          height: `${heightPct}%`,
+                          backgroundColor: heightPct > 72 ? "#ff7b72" : "#e55248",
+                          boxShadow:
+                            heightPct > 72
+                              ? "0 0 6px rgba(255, 123, 114, 0.75)"
+                              : undefined,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="hud-vox-progress-track"
+                  aria-hidden="true"
+                  style={{ backgroundColor: "rgba(229, 82, 72, 0.2)" }}
+                >
+                  <div
+                    className="hud-vox-progress-fill"
+                    style={{
+                      width: "100%",
+                      backgroundColor: "#e55248",
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="hud-packet-ttl-slot" aria-hidden="true">
+              <div
+                className="hud-packet-ttl-track"
+                style={{ backgroundColor: "rgba(229, 82, 72, 0.18)" }}
+              >
+                <div
+                  className="hud-packet-ttl-bar"
+                  style={{ backgroundColor: "#e55248", width: "100%" }}
+                />
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  );
+}
+
 interface WalkieTalkieOverlayStackProps {
   messages: readonly ChatMessage[];
+  liveVoices?: readonly ActiveLiveVoiceCard[];
   standalone?: boolean;
   onPruneOldest?: (messageId: string) => void;
 }
@@ -441,6 +588,7 @@ interface WalkieTalkieOverlayStackProps {
  */
 export function WalkieTalkieOverlayStack({
   messages,
+  liveVoices = [],
   standalone = false,
   onPruneOldest,
 }: WalkieTalkieOverlayStackProps) {
@@ -470,7 +618,7 @@ export function WalkieTalkieOverlayStack({
     }
   }, [messages, onPruneOldest, standalone]);
 
-  if (messages.length === 0) {
+  if (messages.length === 0 && liveVoices.length === 0) {
     return null;
   }
 
@@ -487,6 +635,9 @@ export function WalkieTalkieOverlayStack({
       aria-label="Nakładka Walkie-Talkie"
     >
       <div ref={stackRef} className="hud-chat-stack">
+        {liveVoices.map((lv) => (
+          <LiveVoicePacketCard key={`live-${lv.streamId}`} item={lv} />
+        ))}
         {messages.map((msg) => {
           const timeStr = formatBurstTime(msg.createdAt);
           const isVoice = Boolean(msg.audio);
@@ -558,8 +709,13 @@ export function WalkieTalkieOverlayStack({
  */
 export function ChatOverlayWindow() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [liveVoices, setLiveVoices] = useState<ActiveLiveVoiceCard[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
-  const hadMessagesRef = useRef(false);
+  const hadContentRef = useRef(false);
+  const messagesCountRef = useRef(0);
+  const liveCountRef = useRef(0);
+  messagesCountRef.current = messages.length;
+  liveCountRef.current = liveVoices.length;
 
   useEffect(() => {
     let disposed = false;
@@ -571,11 +727,18 @@ export function ChatOverlayWindow() {
       timersRef.current.clear();
     };
 
+    const maybeHideIfEmpty = (nextMsgCount: number, nextLiveCount: number) => {
+      if (nextMsgCount === 0 && nextLiveCount === 0 && hadContentRef.current) {
+        hadContentRef.current = false;
+        void nativeBridge.hideChatOverlay();
+      }
+    };
+
     const handleIncomingMessage = (message: ChatMessage) => {
       if (disposed) {
         return;
       }
-      hadMessagesRef.current = true;
+      hadContentRef.current = true;
       setMessages((prev) => {
         const next = pushWalkieTalkieOverlayItem(
           prev,
@@ -601,15 +764,44 @@ export function ChatOverlayWindow() {
         timersRef.current.delete(message.id);
         setMessages((prev) => {
           const remaining = prev.filter((item) => item.id !== message.id);
-          if (remaining.length === 0 && hadMessagesRef.current) {
-            hadMessagesRef.current = false;
-            void nativeBridge.hideChatOverlay();
-          }
+          maybeHideIfEmpty(remaining.length, liveCountRef.current);
           return remaining;
         });
       }, computeChatOverlayTtlMs(message));
 
       timersRef.current.set(message.id, timerId);
+    };
+
+    const handleLiveVoiceEvent = (event: LiveVoiceOverlayEvent) => {
+      if (disposed) {
+        return;
+      }
+      if (event.action === "start") {
+        hadContentRef.current = true;
+        setLiveVoices((prev) => [
+          ...prev.filter((item) => item.streamId !== event.streamId),
+          {
+            streamId: event.streamId,
+            senderUsername: event.senderUsername,
+            startedAtMs: event.startedAtMs,
+            micLevel: event.micLevel ?? 0,
+          },
+        ]);
+      } else if (event.action === "level") {
+        setLiveVoices((prev) =>
+          prev.map((item) =>
+            item.streamId === event.streamId
+              ? { ...item, micLevel: event.micLevel }
+              : item,
+          ),
+        );
+      } else if (event.action === "stop") {
+        setLiveVoices((prev) => {
+          const remaining = prev.filter((item) => item.streamId !== event.streamId);
+          maybeHideIfEmpty(messagesCountRef.current, remaining.length);
+          return remaining;
+        });
+      }
     };
 
     const hydrateInitialMessages = () => {
@@ -626,6 +818,19 @@ export function ChatOverlayWindow() {
         .catch((err) => {
           console.error("[chat-overlay] Failed to hydrate initial messages:", err);
         });
+      void nativeBridge
+        .getChatOverlayLiveVoices()
+        .then((initialLive) => {
+          if (disposed) {
+            return;
+          }
+          for (const ev of initialLive) {
+            handleLiveVoiceEvent(ev);
+          }
+        })
+        .catch(() => {
+          // Ignore hydration errors for live voice state.
+        });
     };
 
     hydrateInitialMessages();
@@ -633,16 +838,19 @@ export function ChatOverlayWindow() {
       handleIncomingMessage,
       hydrateInitialMessages,
     );
+    const unsubLiveVoice = nativeBridge.onChatOverlayLiveVoice(handleLiveVoiceEvent);
 
     const unsubClear = nativeBridge.onChatOverlayClear(() => {
       clearAllTimers();
-      hadMessagesRef.current = false;
+      hadContentRef.current = false;
       setMessages([]);
+      setLiveVoices([]);
     });
 
     return () => {
       disposed = true;
       unsubMessage();
+      unsubLiveVoice();
       unsubClear();
       clearAllTimers();
     };
@@ -657,13 +865,14 @@ export function ChatOverlayWindow() {
     setMessages((prev) => prev.filter((item) => item.id !== messageId));
   }, []);
 
-  if (messages.length === 0) {
+  if (messages.length === 0 && liveVoices.length === 0) {
     return null;
   }
 
   return (
     <WalkieTalkieOverlayStack
       messages={messages}
+      liveVoices={liveVoices}
       standalone
       onPruneOldest={handlePruneOldest}
     />

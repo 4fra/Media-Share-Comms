@@ -22,6 +22,11 @@ export interface UseMediaRecorderOptions {
   mode: RecorderMode;
   maxDurationSec: number;
   onFinished?: (result: RecordedResult) => void;
+  liveStreaming?: boolean;
+  timesliceMs?: number;
+  onStreamStart?: (info: { mimeType: string }) => void;
+  onStreamChunk?: (chunk: { blob: Blob; seq: number; micLevel: number }) => void;
+  onStreamStop?: () => void;
 }
 
 // Prefer VP8+Opus over VP9 for WebView2/Chromium MediaRecorder stability
@@ -39,6 +44,39 @@ const AUDIO_MIME_CANDIDATES = [
   "audio/webm",
   "audio/mp4",
 ];
+
+const LIVE_VIDEO_MIME_WITH_AUDIO = [
+  "video/webm;codecs=vp8,opus",
+  "video/webm",
+];
+
+const LIVE_VIDEO_MIME_NO_AUDIO = [
+  "video/webm;codecs=vp8",
+  "video/webm",
+];
+
+const LIVE_AUDIO_MIME_CANDIDATES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+];
+
+function pickLiveMimeType(mode: RecorderMode, hasAudio: boolean): string | undefined {
+  if (typeof MediaRecorder === "undefined") {
+    return undefined;
+  }
+  const candidates =
+    mode === "video"
+      ? hasAudio
+        ? LIVE_VIDEO_MIME_WITH_AUDIO
+        : LIVE_VIDEO_MIME_NO_AUDIO
+      : LIVE_AUDIO_MIME_CANDIDATES;
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return pickSupportedMimeType(mode);
+}
 
 function pickSupportedMimeType(mode: RecorderMode): string | undefined {
   if (typeof MediaRecorder === "undefined") {
@@ -118,6 +156,11 @@ export function useMediaRecorder({
   mode,
   maxDurationSec,
   onFinished,
+  liveStreaming = false,
+  timesliceMs = 250,
+  onStreamStart,
+  onStreamChunk,
+  onStreamStop,
 }: UseMediaRecorderOptions) {
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -142,9 +185,22 @@ export function useMediaRecorder({
   const pendingStopResolverRef = useRef<((res: RecordedResult | null) => void) | null>(null);
   const onFinishedRef = useRef(onFinished);
   const maxDurationSecRef = useRef(maxDurationSec);
+  const liveStreamingRef = useRef(liveStreaming);
+  const timesliceMsRef = useRef(timesliceMs);
+  const onStreamStartRef = useRef(onStreamStart);
+  const onStreamChunkRef = useRef(onStreamChunk);
+  const onStreamStopRef = useRef(onStreamStop);
+  const micLevelRef = useRef(0);
+  const streamSeqRef = useRef(0);
+  const streamStartedRef = useRef(false);
 
   onFinishedRef.current = onFinished;
   maxDurationSecRef.current = maxDurationSec;
+  liveStreamingRef.current = liveStreaming;
+  timesliceMsRef.current = timesliceMs;
+  onStreamStartRef.current = onStreamStart;
+  onStreamChunkRef.current = onStreamChunk;
+  onStreamStopRef.current = onStreamStop;
 
   const setStatusSynced = useCallback((next: RecorderStatus) => {
     statusRef.current = next;
@@ -169,6 +225,7 @@ export function useMediaRecorder({
       audioCtxRef.current = null;
     }
     analyserRef.current = null;
+    micLevelRef.current = 0;
     setMicLevel(0);
   }, [stopTimer]);
 
@@ -239,6 +296,12 @@ export function useMediaRecorder({
       pendingStopResolverRef.current(null);
       pendingStopResolverRef.current = null;
     }
+    const wasStreaming = streamStartedRef.current;
+    streamStartedRef.current = false;
+    streamSeqRef.current = 0;
+    if (wasStreaming) {
+      onStreamStopRef.current?.();
+    }
     stopMeterAndTimers();
     releaseStream();
     chunksRef.current = [];
@@ -258,14 +321,21 @@ export function useMediaRecorder({
       lastSampleTsRef.current = 0;
       setElapsedMs(0);
 
-      const chosenMime = pickSupportedMimeType(mode);
+      const isLive = liveStreamingRef.current;
+      const hasAudio = mediaStream.getAudioTracks().length > 0;
+      const chosenMime = isLive
+        ? pickLiveMimeType(mode, hasAudio)
+        : pickSupportedMimeType(mode);
       let recorder: MediaRecorder;
       try {
         recorder = chosenMime
           ? new MediaRecorder(mediaStream, {
               mimeType: chosenMime,
               ...(mode === "video"
-                ? { videoBitsPerSecond: 1_500_000, audioBitsPerSecond: 96_000 }
+                ? {
+                    videoBitsPerSecond: isLive ? 900_000 : 1_500_000,
+                    audioBitsPerSecond: isLive ? 64_000 : 96_000,
+                  }
                 : { audioBitsPerSecond: 64_000 }),
             })
           : new MediaRecorder(mediaStream);
@@ -278,17 +348,43 @@ export function useMediaRecorder({
       }
 
       recorderRef.current = recorder;
+      streamSeqRef.current = 0;
+      streamStartedRef.current = false;
+
+      const resolvedLiveMime =
+        recorder.mimeType ||
+        chosenMime ||
+        (mode === "video" ? "video/webm;codecs=vp8,opus" : "audio/webm;codecs=opus");
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunksRef.current.push(ev.data);
+        if (!ev.data || ev.data.size === 0) {
+          return;
         }
+        if (isLive) {
+          if (cancelledRef.current) {
+            return;
+          }
+          const seq = streamSeqRef.current;
+          streamSeqRef.current += 1;
+          onStreamChunkRef.current?.({
+            blob: ev.data,
+            seq,
+            micLevel: micLevelRef.current,
+          });
+          return;
+        }
+        chunksRef.current.push(ev.data);
       };
 
       recorder.onerror = () => {
+        const wasStreaming = streamStartedRef.current;
+        streamStartedRef.current = false;
         stopMeterAndTimers();
         releaseStream();
         recorderRef.current = null;
+        if (wasStreaming) {
+          onStreamStopRef.current?.();
+        }
         setError("Wystąpił błąd podczas nagrywania.");
         setStatusSynced("error");
         if (pendingStopResolverRef.current) {
@@ -301,6 +397,23 @@ export function useMediaRecorder({
         stopMeterAndTimers();
         releaseStream();
         recorderRef.current = null;
+
+        if (isLive) {
+          const wasStreaming = streamStartedRef.current;
+          streamStartedRef.current = false;
+          streamSeqRef.current = 0;
+          chunksRef.current = [];
+          if (wasStreaming) {
+            onStreamStopRef.current?.();
+          }
+          setStatusSynced("idle");
+          if (pendingStopResolverRef.current) {
+            const resolver = pendingStopResolverRef.current;
+            pendingStopResolverRef.current = null;
+            resolver(null);
+          }
+          return;
+        }
 
         if (cancelledRef.current) {
           chunksRef.current = [];
@@ -355,7 +468,13 @@ export function useMediaRecorder({
 
       activeSegmentStartRef.current = performance.now();
       setStatusSynced("recording");
-      recorder.start();
+      if (isLive) {
+        streamStartedRef.current = true;
+        onStreamStartRef.current?.({ mimeType: resolvedLiveMime });
+        recorder.start(Math.max(100, timesliceMsRef.current));
+      } else {
+        recorder.start();
+      }
 
       timerIdRef.current = window.setInterval(() => {
         const current = computeCurrentElapsedMs();
@@ -413,6 +532,7 @@ export function useMediaRecorder({
           return;
         }
         if (statusRef.current === "paused") {
+          micLevelRef.current = 0;
           setMicLevel(0);
         } else {
           analyserRef.current.getByteTimeDomainData(dataArray);
@@ -423,6 +543,7 @@ export function useMediaRecorder({
           }
           const rms = Math.sqrt(sumSq / dataArray.length);
           const normalized = Math.min(1, Math.pow(rms * 3.6, 0.78));
+          micLevelRef.current = normalized;
           setMicLevel(normalized);
 
           const now = performance.now();
@@ -651,6 +772,10 @@ export function useMediaRecorder({
         } catch {
           // ignore
         }
+      }
+      if (streamStartedRef.current) {
+        streamStartedRef.current = false;
+        onStreamStopRef.current?.();
       }
       stopMeterAndTimers();
       releaseStream();

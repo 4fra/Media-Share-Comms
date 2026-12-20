@@ -1253,4 +1253,111 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       },
     ]);
   });
+
+  it("relays live:start, live:chunk, and live:stop excluding sender, replays initChunk to late joiner, and stops on disconnect", async () => {
+    vi.useFakeTimers();
+    const T0 = 1_797_454_900_000;
+    vi.setSystemTime(T0);
+
+    const { defaultRoom, hub, createUserWithToken } = await setupWsEnv();
+    const sender = await createUserWithToken("live_sender", "user");
+    const receiver = await createUserWithToken("live_receiver", "user");
+    const lateJoiner = await createUserWithToken("live_late", "user");
+    const STREAM_ID = "77777777-7777-4777-8777-777777777777";
+
+    const senderSock = new FakeWsSocket();
+    const receiverSock = new FakeWsSocket();
+    hub.handleConnection(senderSock);
+    hub.handleConnection(receiverSock);
+    senderSock.receive({ type: "auth", token: sender.token });
+    receiverSock.receive({ type: "auth", token: receiver.token });
+    await flushMicrotasks();
+
+    senderSock.clearMessages();
+    receiverSock.clearMessages();
+
+    senderSock.receive({
+      type: "live:start",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+      kind: "video",
+      mimeType: "video/webm;codecs=vp8,opus",
+      title: "Live test",
+    });
+    await flushMicrotasks();
+
+    // Video live broadcasts echo to the sender too (displayed muted in sender's hologram overlay).
+    expect(senderSock.messages().some((m) => m.type === "live:start")).toBe(true);
+    expect(receiverSock.messages()).toContainEqual(
+      expect.objectContaining({
+        type: "live:start",
+        roomId: defaultRoom.id,
+        streamId: STREAM_ID,
+        kind: "video",
+        mimeType: "video/webm;codecs=vp8,opus",
+        title: "Live test",
+        sender: { id: sender.id, username: "live_sender" },
+      }),
+    );
+
+    senderSock.receive({
+      type: "live:chunk",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+      seq: 0,
+      data: "INIT_CHUNK_BASE64",
+      micLevel: 0.5,
+    });
+    senderSock.receive({
+      type: "live:chunk",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+      seq: 1,
+      data: "SECOND_CHUNK_BASE64",
+      micLevel: 0.8,
+    });
+    await flushMicrotasks();
+
+    expect(senderSock.messages().filter((m) => m.type === "live:chunk")).toHaveLength(2);
+    const recvChunks = receiverSock.messages().filter((m) => m.type === "live:chunk");
+    expect(recvChunks).toHaveLength(2);
+    expect(recvChunks[0]).toMatchObject({ seq: 0, data: "INIT_CHUNK_BASE64", micLevel: 0.5 });
+    expect(recvChunks[1]).toMatchObject({ seq: 1, data: "SECOND_CHUNK_BASE64", micLevel: 0.8 });
+
+    // Late joiner receives live:start + cached initChunk (seq 0)
+    const lateSock = new FakeWsSocket();
+    hub.handleConnection(lateSock);
+    lateSock.receive({ type: "auth", token: lateJoiner.token });
+    await flushMicrotasks();
+
+    expect(lateSock.messages().some((m) => m.type === "live:start" && m.streamId === STREAM_ID)).toBe(true);
+    expect(
+      lateSock
+        .messages()
+        .some((m) => m.type === "live:chunk" && m.streamId === STREAM_ID && m.seq === 0 && m.data === "INIT_CHUNK_BASE64"),
+    ).toBe(true);
+
+    // Disconnecting sender broadcasts live:stop with reason "disconnected"
+    receiverSock.clearMessages();
+    lateSock.clearMessages();
+    senderSock.close();
+    await flushMicrotasks();
+
+    expect(receiverSock.messages()).toContainEqual(
+      expect.objectContaining({
+        type: "live:stop",
+        roomId: defaultRoom.id,
+        streamId: STREAM_ID,
+        reason: "disconnected",
+      }),
+    );
+    expect(lateSock.messages()).toContainEqual(
+      expect.objectContaining({
+        type: "live:stop",
+        roomId: defaultRoom.id,
+        streamId: STREAM_ID,
+        reason: "disconnected",
+      }),
+    );
+  });
 });

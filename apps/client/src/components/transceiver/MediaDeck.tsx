@@ -17,6 +17,8 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { useMediaRecorder } from "../../hooks/useMediaRecorder";
+import { blobToBase64 } from "../../utils/liveStreamPlayer";
+import type { LiveStreamKind } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import {
   extractWaveformFromAudioFile,
@@ -103,6 +105,20 @@ export interface MediaDeckProps {
   onModClearQueue: () => void;
   onSendChatMessage: (text: string) => boolean;
   onSendVoiceMessage: (payload: SubmitVoicePayload) => Promise<boolean>;
+  liveBroadcastMode: boolean;
+  onLiveStart: (payload: {
+    streamId: string;
+    kind: LiveStreamKind;
+    mimeType: string;
+    title?: string;
+  }) => boolean;
+  onLiveChunk: (payload: {
+    streamId: string;
+    seq: number;
+    data: string;
+    micLevel?: number;
+  }) => boolean;
+  onLiveStop: (streamId: string) => boolean;
 }
 
 type StagedFileClip = {
@@ -290,6 +306,10 @@ export function MediaDeck({
   onModClearQueue,
   onSendChatMessage,
   onSendVoiceMessage,
+  liveBroadcastMode,
+  onLiveStart,
+  onLiveChunk,
+  onLiveStop,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
   const [chatDraft, setChatDraft] = useState("");
@@ -303,6 +323,9 @@ export function MediaDeck({
   const [voicePreviewCurrentSec, setVoicePreviewCurrentSec] = useState(0);
   const [hasUnreadChat, setHasUnreadChat] = useState(false);
   const [copiedErrorToast, setCopiedErrorToast] = useState(false);
+  const [videoRecTitle, setVideoRecTitle] = useState("");
+  const videoRecTitleRef = useRef("");
+  videoRecTitleRef.current = videoRecTitle;
 
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -312,6 +335,15 @@ export function MediaDeck({
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const sendVideoOnStopRef = useRef(false);
   const sendVoiceOnStopRef = useRef(false);
+  const activeLiveVideoStreamIdRef = useRef<string | null>(null);
+  const activeLiveVoiceStreamIdRef = useRef<string | null>(null);
+  const liveVideoEncodeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const liveVoiceEncodeChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  const createStreamId = () =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : "00000000-0000-4000-8000-" + String(Date.now()).padStart(12, "0").slice(-12);
   const previewReqSeqRef = useRef(0);
   const copiedToastTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
@@ -336,6 +368,59 @@ export function MediaDeck({
   const videoRecorder = useMediaRecorder({
     mode: "video",
     maxDurationSec: roomMaxClipSec,
+    liveStreaming: liveBroadcastMode,
+    timesliceMs: 250,
+    onStreamStart: ({ mimeType }) => {
+      const streamId = createStreamId();
+      activeLiveVideoStreamIdRef.current = streamId;
+      liveVideoEncodeChainRef.current = Promise.resolve();
+      onLiveStart({
+        streamId,
+        kind: "video",
+        mimeType,
+        title: videoRecTitleRef.current.trim() || "Transmisja na żywo",
+      });
+    },
+    onStreamChunk: ({ blob, seq, micLevel }) => {
+      const streamId = activeLiveVideoStreamIdRef.current;
+      if (!streamId) {
+        return;
+      }
+      liveVideoEncodeChainRef.current = liveVideoEncodeChainRef.current
+        .then(async () => {
+          if (
+            activeLiveVideoStreamIdRef.current !== null &&
+            activeLiveVideoStreamIdRef.current !== streamId
+          ) {
+            return;
+          }
+          const data = await blobToBase64(blob);
+          if (
+            activeLiveVideoStreamIdRef.current !== null &&
+            activeLiveVideoStreamIdRef.current !== streamId
+          ) {
+            return;
+          }
+          onLiveChunk({ streamId, seq, data, micLevel });
+        })
+        .catch(() => {
+          // Ignore encoding errors for dropped chunks.
+        });
+    },
+    onStreamStop: () => {
+      const streamId = activeLiveVideoStreamIdRef.current;
+      activeLiveVideoStreamIdRef.current = null;
+      if (!streamId) {
+        return;
+      }
+      liveVideoEncodeChainRef.current = liveVideoEncodeChainRef.current
+        .catch(() => {
+          // Ignore prior chunk errors before sending stop.
+        })
+        .then(() => {
+          onLiveStop(streamId);
+        });
+    },
     onFinished: (result) => {
       const clampedEnd = roundTenth(
         Math.max(
@@ -343,12 +428,15 @@ export function MediaDeck({
           Math.min(result.durationSec, roomMaxClipSec),
         ),
       );
+      const resolvedTitle = (
+        videoRecTitleRef.current.trim() || stripExtension(result.file.name)
+      ).slice(0, 255);
       if (sendVideoOnStopRef.current) {
         sendVideoOnStopRef.current = false;
         URL.revokeObjectURL(result.objectUrl);
         void onSelectFile({
           file: result.file,
-          title: stripExtension(result.file.name).slice(0, 255),
+          title: resolvedTitle,
           startSec: 0,
           endSec: clampedEnd,
         });
@@ -363,7 +451,7 @@ export function MediaDeck({
         file: result.file,
         objectUrl: result.objectUrl,
         mediaKind: "video",
-        title: stripExtension(result.file.name).slice(0, 255),
+        title: resolvedTitle,
         durationSec: result.durationSec,
         startSec: 0,
         endSec: clampedEnd,
@@ -376,6 +464,59 @@ export function MediaDeck({
   const voiceRecorder = useMediaRecorder({
     mode: "audio",
     maxDurationSec: roomMaxVoiceSec,
+    liveStreaming: liveBroadcastMode,
+    timesliceMs: 250,
+    onStreamStart: ({ mimeType }) => {
+      const streamId = createStreamId();
+      activeLiveVoiceStreamIdRef.current = streamId;
+      liveVoiceEncodeChainRef.current = Promise.resolve();
+      onLiveStart({
+        streamId,
+        kind: "audio",
+        mimeType,
+        title: "Głosówka live",
+      });
+    },
+    onStreamChunk: ({ blob, seq, micLevel }) => {
+      const streamId = activeLiveVoiceStreamIdRef.current;
+      if (!streamId) {
+        return;
+      }
+      liveVoiceEncodeChainRef.current = liveVoiceEncodeChainRef.current
+        .then(async () => {
+          if (
+            activeLiveVoiceStreamIdRef.current !== null &&
+            activeLiveVoiceStreamIdRef.current !== streamId
+          ) {
+            return;
+          }
+          const data = await blobToBase64(blob);
+          if (
+            activeLiveVoiceStreamIdRef.current !== null &&
+            activeLiveVoiceStreamIdRef.current !== streamId
+          ) {
+            return;
+          }
+          onLiveChunk({ streamId, seq, data, micLevel });
+        })
+        .catch(() => {
+          // Ignore encoding errors for dropped chunks.
+        });
+    },
+    onStreamStop: () => {
+      const streamId = activeLiveVoiceStreamIdRef.current;
+      activeLiveVoiceStreamIdRef.current = null;
+      if (!streamId) {
+        return;
+      }
+      liveVoiceEncodeChainRef.current = liveVoiceEncodeChainRef.current
+        .catch(() => {
+          // Ignore prior chunk errors before sending stop.
+        })
+        .then(() => {
+          onLiveStop(streamId);
+        });
+    },
     onFinished: (result) => {
       const clampedEnd = roundTenth(
         Math.max(
@@ -931,7 +1072,8 @@ export function MediaDeck({
     handleCancelStaged();
     voiceRecorder.cancel();
     sendVideoOnStopRef.current = false;
-    void videoRecorder.prepare();
+    setVideoRecTitle("");
+    void videoRecorder.prepare({ autoStart: false });
   };
 
   const handleStopAndSendVideoNow = () => {
@@ -1207,6 +1349,33 @@ export function MediaDeck({
                     <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
                       Uruchamianie kamery i mikrofonu...
                     </span>
+                  ) : videoRecorder.status === "recording" && liveBroadcastMode ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                        padding: "12px 16px",
+                        textAlign: "center",
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "#ff8f87",
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        ● TRANSMISJA NA ŻYWO
+                      </span>
+                      <span className="hw-lcd-dim" style={{ fontSize: 10, lineHeight: 1.4 }}>
+                        Podgląd wyświetla się w oknie hologramu na ekranie (bez dźwięku).
+                      </span>
+                    </div>
                   ) : (
                     <video
                       ref={liveCameraRef}
@@ -1217,7 +1386,6 @@ export function MediaDeck({
                         width: "100%",
                         height: "100%",
                         objectFit: "cover",
-                        transform: "scaleX(-1)",
                       }}
                     />
                   )}
@@ -1268,7 +1436,9 @@ export function MediaDeck({
                           ? "KAMERA..."
                           : videoRecorder.status === "ready"
                             ? "GOTOWY"
-                            : "REC"}
+                            : liveBroadcastMode
+                              ? "NA ŻYWO"
+                              : "REC"}
                     </span>
                   </div>
 
@@ -1789,57 +1959,81 @@ export function MediaDeck({
                     Brak klipów w historii. Wklej link lub dodaj plik poniżej.
                   </div>
                 ) : (
-                  history.map((entry, idx) => (
-                    <div
-                      key={entry.id}
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "22px 1fr 40px 58px",
-                        gap: 6,
-                        alignItems: "center",
-                        padding: "3px 4px",
-                        borderLeft: "2px solid rgba(122, 83, 20, 0.28)",
-                        fontSize: 11,
-                      }}
-                    >
-                      <span className="hw-lcd-dim">
-                        {String(idx + 1).padStart(2, "0")}
-                      </span>
-                      <span
+                  history.map((entry, idx) => {
+                    const isLiveEntry = entry.media.mediaUrl.startsWith("live://");
+                    return (
+                      <div
+                        key={entry.id}
                         style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          display: "grid",
+                          gridTemplateColumns: "22px 1fr 40px 58px",
+                          gap: 6,
+                          alignItems: "center",
+                          padding: "3px 4px",
+                          borderLeft: isLiveEntry
+                            ? "2px solid #e55248"
+                            : "2px solid rgba(122, 83, 20, 0.28)",
+                          backgroundColor: isLiveEntry
+                            ? "rgba(229, 82, 72, 0.08)"
+                            : undefined,
+                          fontSize: 11,
                         }}
-                        title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
                       >
-                        {entry.media.title ?? entry.media.id}
-                      </span>
-                      <span style={{ whiteSpace: "nowrap" }}>
-                        {formatDuration(entry.media.durationMs)}
-                      </span>
-                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                        <button
-                          type="button"
-                          disabled={replayingId === entry.id}
-                          onClick={() => onReplayHistoryItem(entry)}
+                        <span className="hw-lcd-dim">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                        <span
                           style={{
-                            background: "none",
-                            border: "none",
-                            color: "#f5a623",
-                            fontFamily: "var(--hw-font-mono)",
-                            fontSize: 10,
-                            cursor: "pointer",
-                            padding: 0,
-                            textDecoration: "underline",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
+                            color: isLiveEntry ? "#ff9b93" : undefined,
                           }}
+                          title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}`}
                         >
-                          {replayingId === entry.id ? "..." : "Odtwórz"}
-                        </button>
+                          {entry.media.title ?? entry.media.id}
+                        </span>
+                        <span style={{ whiteSpace: "nowrap" }}>
+                          {formatDuration(entry.media.durationMs)}
+                        </span>
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          {isLiveEntry ? (
+                            <span
+                              style={{
+                                fontFamily: "var(--hw-font-mono)",
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                color: "#ff8f87",
+                                letterSpacing: "0.06em",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              ● LIVE
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={replayingId === entry.id}
+                              onClick={() => onReplayHistoryItem(entry)}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#f5a623",
+                                fontFamily: "var(--hw-font-mono)",
+                                fontSize: 10,
+                                cursor: "pointer",
+                                padding: 0,
+                                textDecoration: "underline",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {replayingId === entry.id ? "..." : "Odtwórz"}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -1959,7 +2153,9 @@ export function MediaDeck({
                             ? "INICJALIZACJA KAMERY..."
                             : videoRecorder.status === "ready"
                               ? "KAMERA GOTOWA"
-                              : "● NAGRYWANIE WIDEO"}
+                              : liveBroadcastMode
+                                ? "● TRANSMISJA NA ŻYWO"
+                                : "● NAGRYWANIE WIDEO"}
                     </span>
                     <span
                       style={{
@@ -2010,21 +2206,23 @@ export function MediaDeck({
                     </div>
                   ) : videoRecorder.status === "ready" ||
                     videoRecorder.status === "requesting" ? (
-                    /* Standby Mode: Camera & Mic live preview — user clicks Nagraj to start */
+                    /* Standby Mode: Camera & Mic live preview — user sets optional title and clicks Nagraj */
                     <>
-                      <div
-                        className="hw-lcd-dim"
-                        style={{
-                          fontSize: 10,
-                          lineHeight: 1.35,
-                          textAlign: "center",
-                          padding: "2px 4px",
-                        }}
-                      >
-                        {videoRecorder.status === "requesting"
-                          ? "Łączenie z kamerą i mikrofonem..."
-                          : "Sprawdź kadr na górnym ekranie i poziom mikrofonu po prawej, a potem kliknij Nagraj."}
-                      </div>
+                      <input
+                        type="text"
+                        value={videoRecTitle}
+                        onChange={(e) => setVideoRecTitle(e.target.value)}
+                        maxLength={120}
+                        placeholder={
+                          liveBroadcastMode
+                            ? "Nazwa transmisji (opcjonalnie)..."
+                            : "Nazwa nagrania (opcjonalnie)..."
+                        }
+                        aria-label="Nazwa nagrania"
+                        disabled={videoRecorder.status !== "ready"}
+                        className="hw-lcd-input"
+                        style={{ width: "100%", minWidth: 0, fontSize: 10.5 }}
+                      />
 
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <TactileKey
@@ -2043,7 +2241,7 @@ export function MediaDeck({
 
                         <TactileKey
                           type="button"
-                          className="hw-key--amber"
+                          className={liveBroadcastMode ? "hw-key--danger" : "hw-key--amber"}
                           disabled={videoRecorder.status !== "ready"}
                           onClick={() => videoRecorder.startRecording()}
                           style={{
@@ -2056,6 +2254,34 @@ export function MediaDeck({
                           ● Nagraj
                         </TactileKey>
                       </div>
+                    </>
+                  ) : liveBroadcastMode ? (
+                    <>
+                      <div
+                        className="hw-lcd-dim"
+                        style={{
+                          fontSize: 10,
+                          lineHeight: 1.35,
+                          textAlign: "center",
+                          padding: "2px 4px",
+                          color: "#ff9c95",
+                        }}
+                      >
+                        Nadajesz na żywo — podgląd widoczny w oknie hologramu (bez dźwięku).
+                      </div>
+                      <TactileKey
+                        type="button"
+                        className="hw-key--danger"
+                        onClick={() => void videoRecorder.stop()}
+                        style={{
+                          width: "100%",
+                          minHeight: 32,
+                          fontSize: 10,
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        ■ Zakończ LIVE
+                      </TactileKey>
                     </>
                   ) : (
                     <>
@@ -2191,9 +2417,14 @@ export function MediaDeck({
 
                 <TactileKey
                   type="button"
+                  className={liveBroadcastMode ? "hw-key--danger" : undefined}
                   disabled={!activeRoom || mediaSubmitting}
                   onClick={handleStartVideoRecording}
-                  title="Otwórz kamerę i nagraj wiadomość wideo"
+                  title={
+                    liveBroadcastMode
+                      ? "Rozpocznij transmisję wideo NA ŻYWO"
+                      : "Otwórz kamerę i nagraj wiadomość wideo"
+                  }
                   style={{
                     width: "100%",
                     minHeight: 28,
@@ -2604,7 +2835,8 @@ export function MediaDeck({
                     fontWeight: 700,
                     letterSpacing: "0.08em",
                     color:
-                      voiceRecorder.status === "recording"
+                      voiceRecorder.status === "recording" ||
+                      (liveBroadcastMode && voiceRecorder.status === "requesting")
                         ? "#ff8f87"
                         : "#ffd27d",
                   }}
@@ -2614,10 +2846,14 @@ export function MediaDeck({
                     : voiceRecorder.status === "paused"
                       ? "GŁOSÓWKA · PAUZA"
                       : voiceRecorder.status === "requesting"
-                        ? "URUCHAMIANIE MIKROFONU..."
+                        ? liveBroadcastMode
+                          ? "● URUCHAMIANIE NA ŻYWO..."
+                          : "URUCHAMIANIE MIKROFONU..."
                         : voiceRecorder.status === "ready"
                           ? "MIKROFON GOTOWY"
-                          : "● NAGRYWANIE GŁOSÓWKI"}
+                          : liveBroadcastMode
+                            ? "● GŁOSÓWKA NA ŻYWO"
+                            : "● NAGRYWANIE GŁOSÓWKI"}
                 </span>
                 <span
                   style={{
@@ -2666,6 +2902,54 @@ export function MediaDeck({
                     </TactileKey>
                   </div>
                 </div>
+              ) : liveBroadcastMode ? (
+                <>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span className="hw-lcd-dim" style={{ fontSize: 9 }}>
+                      MIC
+                    </span>
+                    <MicLevelMeter
+                      level={voiceRecorder.micLevel}
+                      paused={false}
+                      hasAudio={voiceRecorder.hasAudioTrack}
+                      orientation="horizontal"
+                      segments={18}
+                    />
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 9.5,
+                      color: "#ff9c95",
+                      textAlign: "center",
+                    }}
+                  >
+                    {voiceRecorder.status === "requesting"
+                      ? "Uruchamianie transmisji NA ŻYWO..."
+                      : "Nadajesz głosówkę NA ŻYWO (bez odsłuchu)"}
+                  </div>
+                  <TactileKey
+                    type="button"
+                    className="hw-key--danger"
+                    disabled={voiceRecorder.status !== "recording"}
+                    onClick={() => void voiceRecorder.stop()}
+                    style={{
+                      width: "100%",
+                      minHeight: 30,
+                      fontSize: 10,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {voiceRecorder.status === "requesting"
+                      ? "● Łączenie..."
+                      : "■ Zakończ LIVE"}
+                  </TactileKey>
+                </>
               ) : voiceRecorder.status === "ready" ||
                 voiceRecorder.status === "requesting" ? (
                 <>
@@ -3245,12 +3529,21 @@ export function MediaDeck({
               >
                 <TactileKey
                   type="button"
+                  className={liveBroadcastMode ? "hw-key--danger" : undefined}
                   disabled={
                     !activeRoom || wsStatus !== "connected" || voiceSubmitting
                   }
                   onClick={handleStartVoiceRecording}
-                  aria-label="Nagraj wiadomość głosową"
-                  title={`Nagraj głosówkę (maks. ${roomMaxVoiceSec}s)`}
+                  aria-label={
+                    liveBroadcastMode
+                      ? "Nadaj głosówkę na żywo"
+                      : "Nagraj wiadomość głosową"
+                  }
+                  title={
+                    liveBroadcastMode
+                      ? `Nadawaj głosówkę NA ŻYWO (maks. ${roomMaxVoiceSec}s)`
+                      : `Nagraj głosówkę (maks. ${roomMaxVoiceSec}s)`
+                  }
                   style={{
                     minHeight: 30,
                     minWidth: 36,

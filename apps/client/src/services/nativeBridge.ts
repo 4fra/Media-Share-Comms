@@ -73,7 +73,27 @@ export type OverlayCommandEvent =
   | { type: "prepare"; payload: PlaybackPayload }
   | { type: "start"; payload: PlaybackPayload; clockOffsetMs: number }
   | { type: "stop" }
-  | { type: "set_audio"; volume: number; muted: boolean };
+  | { type: "set_audio"; volume: number; muted: boolean }
+  | { type: "live_chunk"; streamId: string; seq: number; data: string }
+  | { type: "live_stop"; streamId: string };
+
+export type LiveVoiceOverlayEvent =
+  | {
+      action: "start";
+      streamId: string;
+      senderUsername: string;
+      startedAtMs: number;
+      micLevel?: number;
+    }
+  | {
+      action: "level";
+      streamId: string;
+      micLevel: number;
+    }
+  | {
+      action: "stop";
+      streamId: string;
+    };
 
 export type Unsubscribe = () => void;
 
@@ -112,6 +132,12 @@ export interface NativeBridge {
     onReady?: () => void,
   ): Unsubscribe;
   onChatOverlayClear(handler: () => void): Unsubscribe;
+  pushChatOverlayLiveVoice(event: LiveVoiceOverlayEvent): Promise<void>;
+  getChatOverlayLiveVoices(): Promise<LiveVoiceOverlayEvent[]>;
+  onChatOverlayLiveVoice(
+    handler: (event: LiveVoiceOverlayEvent) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
 
   // Dedicated transparent click-through top-right presence toast overlay
   pushPresenceToast(toast: PresenceToastPayload): Promise<void>;
@@ -160,6 +186,7 @@ const OVERLAY_PRESENTED_EVENT = "overlay:presented";
 const OVERLAY_PRESENTED_BROADCAST_CHANNEL = "media-share-comms:overlay-presented";
 const CHAT_OVERLAY_MESSAGE_EVENT = "chat_overlay:message";
 const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
+const CHAT_OVERLAY_LIVE_VOICE_EVENT = "chat_overlay:live_voice";
 const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
 const TOAST_OVERLAY_CLEAR_EVENT = "toast_overlay:clear";
 const THEME_CHANGE_EVENT = "ui:theme";
@@ -537,6 +564,54 @@ export const nativeBridge: NativeBridge = {
       }
     };
     channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  async pushChatOverlayLiveVoice(event) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("push_chat_overlay_live_voice", { payload: event });
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "live_voice", event });
+      channel.close();
+    }
+  },
+
+  async getChatOverlayLiveVoices() {
+    if (!isTauriEnvironment()) {
+      return [];
+    }
+    return invoke<LiveVoiceOverlayEvent[]>("get_chat_overlay_live_voices");
+  },
+
+  onChatOverlayLiveVoice(handler, onReady) {
+    if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? CHAT_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<LiveVoiceOverlayEvent>(
+        CHAT_OVERLAY_LIVE_VOICE_EVENT,
+        targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      onReady?.();
+      return () => {};
+    }
+    const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown; event?: LiveVoiceOverlayEvent } | null;
+      if (data?.type === "live_voice" && data.event) {
+        handler(data.event);
+      }
+    };
+    channel.addEventListener("message", listener);
+    onReady?.();
     return () => {
       channel.removeEventListener("message", listener);
       channel.close();

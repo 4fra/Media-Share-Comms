@@ -364,4 +364,94 @@ describe("Server -> Client WebSocket schemas", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("accepts valid live:start, live:chunk, and live:stop client and server messages", () => {
+    const STREAM_ID = "55555555-5555-4555-8555-555555555555";
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "live:start",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        kind: "video",
+        mimeType: "video/webm;codecs=vp8,opus",
+        title: "Kamera live",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "live:chunk",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        seq: 0,
+        data: "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwH/////////",
+        micLevel: 0.42,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "live:stop",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      serverWsMessageSchema.safeParse({
+        type: "live:start",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        kind: "audio",
+        mimeType: "audio/webm;codecs=opus",
+        sender: { id: USER_ID, username: "Danrejk" },
+        startedAtMs: NOW_MS,
+        maxDurationMs: 60_000,
+        serverTimeMs: NOW_MS,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      serverWsMessageSchema.safeParse({
+        type: "live:chunk",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        seq: 1,
+        data: "AAAA",
+        micLevel: 0.75,
+        serverTimeMs: NOW_MS,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      serverWsMessageSchema.safeParse({
+        type: "live:stop",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        reason: "ended",
+        serverTimeMs: NOW_MS,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "live:chunk",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        seq: -1,
+        data: "AAAA",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "live:chunk",
+        roomId: ROOM_ID,
+        streamId: STREAM_ID,
+        seq: 0,
+        data: "",
+      }).success,
+    ).toBe(false);
+  });
 });

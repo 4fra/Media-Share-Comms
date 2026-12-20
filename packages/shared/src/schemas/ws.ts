@@ -105,6 +105,41 @@ export const wsClientChatSendSchema = z.object({
   text: z.string().trim().min(1).max(CHAT_MESSAGE_MAX_LENGTH),
 });
 
+export const liveStreamKindSchema = z.enum(["audio", "video"]);
+export type LiveStreamKind = z.infer<typeof liveStreamKindSchema>;
+
+export const liveStreamStopReasonSchema = z.enum([
+  "ended",
+  "disconnected",
+  "timeout",
+  "moderated",
+]);
+export type LiveStreamStopReason = z.infer<typeof liveStreamStopReasonSchema>;
+
+export const wsClientLiveStartSchema = z.object({
+  type: z.literal("live:start"),
+  roomId: uuidSchema,
+  streamId: uuidSchema,
+  kind: liveStreamKindSchema,
+  mimeType: z.string().min(3).max(120),
+  title: z.string().trim().max(120).optional(),
+});
+
+export const wsClientLiveChunkSchema = z.object({
+  type: z.literal("live:chunk"),
+  roomId: uuidSchema,
+  streamId: uuidSchema,
+  seq: z.number().int().nonnegative(),
+  data: z.string().min(1).max(700_000),
+  micLevel: z.number().min(0).max(1).optional(),
+});
+
+export const wsClientLiveStopSchema = z.object({
+  type: z.literal("live:stop"),
+  roomId: uuidSchema,
+  streamId: uuidSchema,
+});
+
 export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientAuthSchema,
   wsClientJoinRoomSchema,
@@ -119,6 +154,9 @@ export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientVoteSkipSchema,
   wsClientRoomNudgeSchema,
   wsClientChatSendSchema,
+  wsClientLiveStartSchema,
+  wsClientLiveChunkSchema,
+  wsClientLiveStopSchema,
 ]);
 export type ClientWsMessage = z.infer<typeof clientWsMessageSchema>;
 
@@ -262,6 +300,37 @@ export const wsServerChatMessageSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerLiveStartSchema = z.object({
+  type: z.literal("live:start"),
+  roomId: uuidSchema,
+  streamId: uuidSchema,
+  kind: liveStreamKindSchema,
+  mimeType: z.string().min(3).max(120),
+  title: z.string().trim().max(120).optional(),
+  sender: mediaSenderSchema,
+  startedAtMs: epochMsSchema,
+  maxDurationMs: z.number().int().positive(),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerLiveChunkSchema = z.object({
+  type: z.literal("live:chunk"),
+  roomId: uuidSchema,
+  streamId: uuidSchema,
+  seq: z.number().int().nonnegative(),
+  data: z.string().min(1).max(700_000),
+  micLevel: z.number().min(0).max(1).optional(),
+  serverTimeMs: epochMsSchema,
+});
+
+export const wsServerLiveStopSchema = z.object({
+  type: z.literal("live:stop"),
+  roomId: uuidSchema,
+  streamId: uuidSchema,
+  reason: liveStreamStopReasonSchema.optional(),
+  serverTimeMs: epochMsSchema,
+});
+
 export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerAuthOkSchema,
   wsServerErrorSchema,
@@ -278,5 +347,8 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerMediaStatusSchema,
   wsServerClientUpdateAvailableSchema,
   wsServerChatMessageSchema,
+  wsServerLiveStartSchema,
+  wsServerLiveChunkSchema,
+  wsServerLiveStopSchema,
 ]);
 export type ServerWsMessage = z.infer<typeof serverWsMessageSchema>;

@@ -12,6 +12,7 @@ import type {
   AuthResponse,
   ChatMessage,
   LinkPreviewResponse,
+  LiveStreamKind,
   PlaybackPayload,
   QueueEntry,
   RoomMember,
@@ -29,6 +30,7 @@ import {
   computeChatOverlayTtlMs,
   pushWalkieTalkieOverlayItem,
 } from "./components/ChatOverlayWindow";
+import type { ActiveLiveVoiceCard } from "./components/ChatOverlayWindow";
 import type { ActiveMediaJob } from "./components/MediaComposer";
 import {
   CreateRoomModal,
@@ -78,6 +80,7 @@ import {
   loadAudioSettings,
   loadAuthToken,
   loadLastRoomId,
+  loadLiveBroadcastMode,
   loadPresenceStatus,
   loadSavedCredentials,
   loadServerUrl,
@@ -89,6 +92,7 @@ import {
   saveAudioSettings,
   saveAuthToken,
   saveLastRoomId,
+  saveLiveBroadcastMode,
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
@@ -104,6 +108,7 @@ import {
   shouldPlayOverlayForEvent,
 } from "./utils/mediaLimits";
 import { computeTargetPositionMs } from "./utils/playbackSync";
+import { LiveMsePlayer } from "./utils/liveStreamPlayer";
 
 const CHAT_OVERLAY_TTL_MS = 7000;
 const CHAT_OVERLAY_EXIT_LEAD_MS = 320;
@@ -158,6 +163,9 @@ function MainApp() {
   const [theme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
+  const [liveBroadcastMode, setLiveBroadcastMode] = useState<boolean>(() =>
+    loadLiveBroadcastMode(),
+  );
   const [uiScale, setUiScale] = useState<number>(() => loadUiScale());
   const [contextMenuSupported, setContextMenuSupported] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState<boolean>(false);
@@ -188,6 +196,9 @@ function MainApp() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [browserChatOverlayItems, setBrowserChatOverlayItems] = useState<
     ChatMessage[]
+  >([]);
+  const [browserLiveVoices, setBrowserLiveVoices] = useState<
+    ActiveLiveVoiceCard[]
   >([]);
   const [toasts, setToasts] = useState<PresenceToastItem[]>([]);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -237,6 +248,14 @@ function MainApp() {
   const activeOverlayEntryIdsRef = useRef<Set<string>>(new Set());
   const activePlaybacksRef = useRef<Map<string, PlaybackPayload>>(new Map());
   const overlayCommandChainRef = useRef<Promise<void>>(Promise.resolve());
+  const liveVideoPendingChunksRef = useRef<
+    Map<string, Array<{ seq: number; data: string }>>
+  >(new Map());
+  const liveVideoReadyIdsRef = useRef<Set<string>>(new Set());
+  const liveAudioReceiversRef = useRef<
+    Map<string, { player: LiveMsePlayer; audioEl: HTMLAudioElement }>
+  >(new Map());
+  const ownLiveVoiceStreamIdsRef = useRef<Set<string>>(new Set());
 
   serverBaseUrlRef.current = serverBaseUrl;
   tokenRef.current = token;
@@ -651,6 +670,30 @@ function MainApp() {
     });
   }, []);
 
+  const clearAllLiveReceivers = useCallback(() => {
+    for (const [streamId, entry] of liveAudioReceiversRef.current.entries()) {
+      entry.player.destroy();
+      entry.audioEl.remove();
+      void nativeBridge.pushChatOverlayLiveVoice({ action: "stop", streamId });
+    }
+    liveAudioReceiversRef.current.clear();
+    for (const streamId of ownLiveVoiceStreamIdsRef.current) {
+      void nativeBridge.pushChatOverlayLiveVoice({ action: "stop", streamId });
+    }
+    ownLiveVoiceStreamIdsRef.current.clear();
+    setBrowserLiveVoices([]);
+
+    for (const streamId of liveVideoReadyIdsRef.current) {
+      void nativeBridge.sendOverlayCommand({ type: "live_stop", streamId });
+      void nativeBridge.hideOverlay(streamId);
+    }
+    for (const streamId of liveVideoPendingChunksRef.current.keys()) {
+      void nativeBridge.hideOverlay(streamId);
+    }
+    liveVideoReadyIdsRef.current.clear();
+    liveVideoPendingChunksRef.current.clear();
+  }, []);
+
   const applyAudio = useCallback((nextVolume: number, nextMuted: boolean) => {
     const clampedVol = Math.max(0, Math.min(1, nextVolume));
     setVolume(clampedVol);
@@ -663,6 +706,9 @@ function MainApp() {
       volume: clampedVol,
       muted: nextMuted,
     });
+    for (const entry of liveAudioReceiversRef.current.values()) {
+      entry.player.setAudio(clampedVol, nextMuted);
+    }
   }, []);
 
   const applySfxVolume = useCallback((nextSfxVolume: number) => {
@@ -681,6 +727,137 @@ function MainApp() {
     });
   }, []);
 
+  const applyLiveBroadcastMode = useCallback((enabled: boolean) => {
+    setLiveBroadcastMode(enabled);
+    saveLiveBroadcastMode(enabled);
+  }, []);
+
+  const handleLiveStart = useCallback(
+    (payload: {
+      streamId: string;
+      kind: LiveStreamKind;
+      mimeType: string;
+      title?: string;
+    }) => {
+      const roomId = activeRoomIdRef.current;
+      if (!roomId || !wsClientRef.current) {
+        return false;
+      }
+      const sent = wsClientRef.current.send({
+        type: "live:start",
+        roomId,
+        streamId: payload.streamId,
+        kind: payload.kind,
+        mimeType: payload.mimeType,
+        ...(payload.title ? { title: payload.title } : {}),
+      });
+      if (
+        sent &&
+        payload.kind === "audio" &&
+        userRef.current &&
+        presenceRef.current !== "afk"
+      ) {
+        const startedAtMs = Date.now();
+        ownLiveVoiceStreamIdsRef.current.add(payload.streamId);
+        if (isTauri) {
+          void nativeBridge.pushChatOverlayLiveVoice({
+            action: "start",
+            streamId: payload.streamId,
+            senderUsername: userRef.current.username,
+            startedAtMs,
+            micLevel: 0,
+          });
+        } else {
+          const username = userRef.current.username;
+          setBrowserLiveVoices((prev) => [
+            ...prev.filter((item) => item.streamId !== payload.streamId),
+            {
+              streamId: payload.streamId,
+              senderUsername: username,
+              startedAtMs,
+              micLevel: 0,
+            },
+          ]);
+        }
+      }
+      return sent;
+    },
+    [isTauri],
+  );
+
+  const handleLiveChunk = useCallback(
+    (payload: {
+      streamId: string;
+      seq: number;
+      data: string;
+      micLevel?: number;
+    }) => {
+      const roomId = activeRoomIdRef.current;
+      if (!roomId || !wsClientRef.current) {
+        return false;
+      }
+      if (
+        ownLiveVoiceStreamIdsRef.current.has(payload.streamId) &&
+        payload.micLevel !== undefined
+      ) {
+        if (isTauri) {
+          void nativeBridge.pushChatOverlayLiveVoice({
+            action: "level",
+            streamId: payload.streamId,
+            micLevel: payload.micLevel,
+          });
+        } else {
+          const level = payload.micLevel;
+          setBrowserLiveVoices((prev) =>
+            prev.map((item) =>
+              item.streamId === payload.streamId
+                ? { ...item, micLevel: level }
+                : item,
+            ),
+          );
+        }
+      }
+      return wsClientRef.current.send({
+        type: "live:chunk",
+        roomId,
+        streamId: payload.streamId,
+        seq: payload.seq,
+        data: payload.data,
+        ...(payload.micLevel !== undefined
+          ? { micLevel: payload.micLevel }
+          : {}),
+      });
+    },
+    [isTauri],
+  );
+
+  const handleLiveStop = useCallback(
+    (streamId: string) => {
+      if (ownLiveVoiceStreamIdsRef.current.delete(streamId)) {
+        if (isTauri) {
+          void nativeBridge.pushChatOverlayLiveVoice({
+            action: "stop",
+            streamId,
+          });
+        } else {
+          setBrowserLiveVoices((prev) =>
+            prev.filter((item) => item.streamId !== streamId),
+          );
+        }
+      }
+      const roomId = activeRoomIdRef.current;
+      if (!roomId || !wsClientRef.current) {
+        return false;
+      }
+      return wsClientRef.current.send({
+        type: "live:stop",
+        roomId,
+        streamId,
+      });
+    },
+    [isTauri],
+  );
+
   const applyPresence = useCallback(
     (nextPresence: ActivePresenceStatus) => {
       setPresence(nextPresence);
@@ -695,9 +872,10 @@ function MainApp() {
       if (nextPresence === "afk") {
         stopOverlayNow();
         clearAllChatOverlays();
+        clearAllLiveReceivers();
       }
     },
-    [clearAllChatOverlays, stopOverlayNow],
+    [clearAllChatOverlays, clearAllLiveReceivers, stopOverlayNow],
   );
 
   const showUpdateFeedback = useCallback((text: string, durationMs: number) => {
@@ -920,15 +1098,26 @@ function MainApp() {
 
   // --- Frame-locked hologram-in SFX when lazy overlay window renders ---
   useEffect(() => {
-    if (!isTauri) {
-      return;
-    }
     return nativeBridge.onOverlayPresented((queueEntryId) => {
       if (
+        isTauri &&
         presenceRef.current !== "afk" &&
         activeOverlayEntryIdsRef.current.has(queueEntryId)
       ) {
         playHologramInOnce(queueEntryId);
+      }
+      const pending = liveVideoPendingChunksRef.current.get(queueEntryId);
+      if (pending !== undefined) {
+        liveVideoPendingChunksRef.current.delete(queueEntryId);
+        liveVideoReadyIdsRef.current.add(queueEntryId);
+        for (const chunk of pending) {
+          void nativeBridge.sendOverlayCommand({
+            type: "live_chunk",
+            streamId: queueEntryId,
+            seq: chunk.seq,
+            data: chunk.data,
+          });
+        }
       }
     });
   }, [isTauri, playHologramInOnce]);
@@ -1164,6 +1353,7 @@ function MainApp() {
         });
         stopOverlayNow();
         clearAllChatOverlays();
+        clearAllLiveReceivers();
         retroSounds.playRoomSwitch();
       }
 
@@ -1393,7 +1583,11 @@ function MainApp() {
               }
               return [...prev, msg.message].slice(-CHAT_ROOM_HISTORY_LIMIT);
             });
-            if (presenceRef.current !== "afk") {
+            const isLiveVoiceArchive =
+              msg.message.audio?.title === "Głosówka na żywo" ||
+              (!msg.message.audio &&
+                msg.message.text.startsWith("● Głosówka na żywo"));
+            if (presenceRef.current !== "afk" && !isLiveVoiceArchive) {
               retroSounds.playMessageIn();
               scheduleChatOverlayExitSound(
                 msg.message.id,
@@ -1404,6 +1598,156 @@ function MainApp() {
               } else {
                 pushBrowserChatOverlay(msg.message);
               }
+            }
+          }
+          break;
+        }
+
+        case "live:start": {
+          if (
+            msg.roomId !== activeRoomIdRef.current ||
+            presenceRef.current === "afk"
+          ) {
+            break;
+          }
+          const isOwnStream = msg.sender.id === userRef.current?.id;
+          if (msg.kind === "video") {
+            const payload: PlaybackPayload = {
+              roomId: msg.roomId,
+              queueEntryId: msg.streamId,
+              clipId: msg.streamId,
+              mediaUrl: `live://${encodeURIComponent(msg.mimeType)}${isOwnStream ? "?muted=1" : ""}`,
+              mediaType: "video",
+              title: msg.title ?? "Transmisja na żywo",
+              durationMs: Math.min(MAX_VIDEO_DURATION_SEC * 1000, Math.max(MIN_VIDEO_DURATION_SEC * 1000, msg.maxDurationMs)),
+              sender: msg.sender,
+              serverTimeMs: msg.serverTimeMs,
+              startAtMs: msg.startedAtMs,
+            };
+            liveVideoPendingChunksRef.current.set(msg.streamId, []);
+            activeOverlayEntryIdsRef.current.add(msg.streamId);
+            playHologramInOnce(msg.streamId);
+            enqueueOverlayTask(async () => {
+              await nativeBridge.showOverlay(payload);
+            });
+          } else if (!isOwnStream) {
+            const existing = liveAudioReceiversRef.current.get(msg.streamId);
+            if (existing) {
+              existing.player.destroy();
+              existing.audioEl.remove();
+            }
+            const audioEl = document.createElement("audio");
+            audioEl.autoplay = true;
+            audioEl.style.display = "none";
+            document.body.appendChild(audioEl);
+            const player = new LiveMsePlayer(msg.mimeType);
+            player.attach(audioEl, audioRef.current);
+            liveAudioReceiversRef.current.set(msg.streamId, { player, audioEl });
+            if (isTauri) {
+              void nativeBridge.pushChatOverlayLiveVoice({
+                action: "start",
+                streamId: msg.streamId,
+                senderUsername: msg.sender.username,
+                startedAtMs: msg.startedAtMs,
+                micLevel: 0,
+              });
+            } else {
+              setBrowserLiveVoices((prev) => [
+                ...prev.filter((item) => item.streamId !== msg.streamId),
+                {
+                  streamId: msg.streamId,
+                  senderUsername: msg.sender.username,
+                  startedAtMs: msg.startedAtMs,
+                  micLevel: 0,
+                },
+              ]);
+            }
+          }
+          break;
+        }
+
+        case "live:chunk": {
+          if (msg.roomId !== activeRoomIdRef.current || presenceRef.current === "afk") {
+            break;
+          }
+          const audioEntry = liveAudioReceiversRef.current.get(msg.streamId);
+          if (audioEntry) {
+            audioEntry.player.appendBase64Chunk(msg.seq, msg.data);
+            if (msg.micLevel !== undefined) {
+              if (isTauri) {
+                void nativeBridge.pushChatOverlayLiveVoice({
+                  action: "level",
+                  streamId: msg.streamId,
+                  micLevel: msg.micLevel,
+                });
+              } else {
+                setBrowserLiveVoices((prev) =>
+                  prev.map((item) =>
+                    item.streamId === msg.streamId
+                      ? { ...item, micLevel: msg.micLevel ?? item.micLevel }
+                      : item,
+                  ),
+                );
+              }
+            }
+            break;
+          }
+          if (liveVideoReadyIdsRef.current.has(msg.streamId)) {
+            void nativeBridge.sendOverlayCommand({
+              type: "live_chunk",
+              streamId: msg.streamId,
+              seq: msg.seq,
+              data: msg.data,
+            });
+          } else {
+            const buf = liveVideoPendingChunksRef.current.get(msg.streamId);
+            if (buf) {
+              buf.push({ seq: msg.seq, data: msg.data });
+            }
+          }
+          break;
+        }
+
+        case "live:stop": {
+          const audioEntry = liveAudioReceiversRef.current.get(msg.streamId);
+          if (audioEntry) {
+            liveAudioReceiversRef.current.delete(msg.streamId);
+            audioEntry.player.finish();
+            window.setTimeout(() => {
+              audioEntry.player.destroy();
+              audioEntry.audioEl.remove();
+            }, 600);
+            if (isTauri) {
+              void nativeBridge.pushChatOverlayLiveVoice({
+                action: "stop",
+                streamId: msg.streamId,
+              });
+            } else {
+              setBrowserLiveVoices((prev) =>
+                prev.filter((item) => item.streamId !== msg.streamId),
+              );
+            }
+            break;
+          }
+          const hadPending = liveVideoPendingChunksRef.current.delete(msg.streamId);
+          const hadReady = liveVideoReadyIdsRef.current.delete(msg.streamId);
+          if (hadPending || hadReady) {
+            activeOverlayEntryIdsRef.current.delete(msg.streamId);
+            playHologramOutOnce(msg.streamId);
+            void nativeBridge.sendOverlayCommand({
+              type: "live_stop",
+              streamId: msg.streamId,
+            });
+            window.setTimeout(() => {
+              void nativeBridge.hideOverlay(msg.streamId);
+            }, 250);
+            const roomId = activeRoomIdRef.current;
+            if (roomId) {
+              window.setTimeout(() => {
+                if (activeRoomIdRef.current === roomId) {
+                  void fetchRoomHistory(roomId);
+                }
+              }, 450);
             }
           }
           break;
@@ -1463,6 +1807,7 @@ function MainApp() {
           ) {
             stopOverlayNow();
             clearAllChatOverlays();
+            clearAllLiveReceivers();
             void refreshRoomsList().catch(() => {
               // Ignore secondary refresh error.
             });
@@ -1491,6 +1836,7 @@ function MainApp() {
       if (wsClientRef.current === client) {
         wsClientRef.current = null;
       }
+      clearAllLiveReceivers();
       clearAllOverlayTimers();
     };
   }, [
@@ -1499,11 +1845,15 @@ function MainApp() {
     serverBaseUrl,
     isTauri,
     clearAllChatOverlays,
+    clearAllLiveReceivers,
     clearAllOverlayTimers,
     dispatchOverlayPrepare,
     dispatchOverlayStart,
+    enqueueOverlayTask,
     fetchRoomHistory,
     performJoinRoom,
+    playHologramInOnce,
+    playHologramOutOnce,
     pushBrowserChatOverlay,
     pushPresenceToast,
     refreshRoomsList,
@@ -1567,6 +1917,7 @@ function MainApp() {
     const currentToken = tokenRef.current;
     stopOverlayNow();
     clearAllChatOverlays();
+    clearAllLiveReceivers();
     setToasts([]);
     void nativeBridge.hidePresenceToastOverlay();
     wsClientRef.current?.disconnect();
@@ -2287,10 +2638,10 @@ function MainApp() {
                     width: "100%",
                     maxHeight: "100%",
                     overflowY: "auto",
-                    padding: "16px 18px",
+                    padding: "11px 13px",
                     display: "flex",
                     flexDirection: "column",
-                    gap: 12,
+                    gap: 7,
                   }}
                 >
                   <div
@@ -2298,15 +2649,15 @@ function MainApp() {
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 12,
+                      gap: 8,
                     }}
                   >
-                    <span className="hw-silkscreen" style={{ fontSize: 11, color: "#d6dce2" }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
                       {isAdmin ? "Ustawienia / Admin" : "Ustawienia"}
                     </span>
                     <TactileKey
                       onClick={() => setSettingsOpen(false)}
-                      style={{ minHeight: 26, padding: "2px 10px" }}
+                      style={{ minHeight: 22, padding: "1px 8px", fontSize: 10 }}
                     >
                       Zamknij
                     </TactileKey>
@@ -2315,15 +2666,17 @@ function MainApp() {
                   <hr className="hw-seam" />
 
                   {/* Autostart & Menu kontekstowe */}
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <span className="hw-silkscreen">Autostart i system</span>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Autostart i system
+                    </span>
                     <div
                       className="hw-recessed"
                       style={{
-                        padding: "10px 12px",
+                        padding: "7px 9px",
                         display: "flex",
                         flexDirection: "column",
-                        gap: 8,
+                        gap: 5,
                       }}
                     >
                       <div
@@ -2331,10 +2684,10 @@ function MainApp() {
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "space-between",
-                          gap: 10,
+                          gap: 8,
                         }}
                       >
-                        <span style={{ fontSize: 12, color: "#d6dce2" }}>
+                        <span style={{ fontSize: 10.5, color: "#d6dce2" }}>
                           Uruchamiaj z systemem (Autostart)
                         </span>
                         <TactileKey
@@ -2342,7 +2695,7 @@ function MainApp() {
                           led={autostartEnabled ? "green" : "off"}
                           disabled={!isTauri}
                           onClick={() => void handleToggleAutostart(!autostartEnabled)}
-                          style={{ minHeight: 26, padding: "2px 10px" }}
+                          style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5 }}
                         >
                           {autostartEnabled ? "Włączony" : "Wyłączony"}
                         </TactileKey>
@@ -2354,11 +2707,11 @@ function MainApp() {
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "space-between",
-                            gap: 10,
+                            gap: 8,
                           }}
                         >
                           <span
-                            style={{ fontSize: 12, color: "#d6dce2" }}
+                            style={{ fontSize: 10.5, color: "#d6dce2" }}
                             title={contextMenuTargets.join(", ")}
                           >
                             Menu kontekstowe PPM
@@ -2367,7 +2720,7 @@ function MainApp() {
                             active={contextMenuEnabled}
                             led={contextMenuEnabled ? "green" : "off"}
                             onClick={() => void handleToggleContextMenu(!contextMenuEnabled)}
-                            style={{ minHeight: 26, padding: "2px 10px" }}
+                            style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5 }}
                           >
                             {contextMenuEnabled ? "Włączone" : "Wyłączone"}
                           </TactileKey>
@@ -2376,16 +2729,18 @@ function MainApp() {
                     </div>
                   </div>
 
-                  {/* Skala interfejsu */}
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <span className="hw-silkscreen">Skala interfejsu</span>
+                  {/* Nadawanie na żywo (Live) */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Transmisja na żywo
+                    </span>
                     <div
                       className="hw-recessed"
                       style={{
-                        padding: "10px 12px",
+                        padding: "7px 9px",
                         display: "flex",
                         flexDirection: "column",
-                        gap: 8,
+                        gap: 4,
                       }}
                     >
                       <div
@@ -2393,29 +2748,69 @@ function MainApp() {
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "space-between",
-                          gap: 10,
+                          gap: 8,
                         }}
                       >
-                        <span style={{ fontSize: 12, color: "#d6dce2" }}>
+                        <span style={{ fontSize: 10.5, color: "#d6dce2" }}>
+                          Nadawanie na żywo (Live)
+                        </span>
+                        <TactileKey
+                          active={liveBroadcastMode}
+                          led={liveBroadcastMode ? "red" : "off"}
+                          onClick={() => applyLiveBroadcastMode(!liveBroadcastMode)}
+                          style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5 }}
+                        >
+                          {liveBroadcastMode ? "Włączone" : "Wyłączone"}
+                        </TactileKey>
+                      </div>
+                      <span style={{ fontSize: 9.5, color: "#8b939c", lineHeight: 1.3 }}>
+                        Głosówki i wideo są od razu streamowane live do pokoju bez edycji i bez audio feedback.
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Skala interfejsu */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Skala interfejsu
+                    </span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "7px 9px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 5,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ fontSize: 10.5, color: "#d6dce2" }}>
                           Skala okien i nakładek
                         </span>
                         <span
                           style={{
                             fontFamily: "var(--hw-font-mono)",
-                            fontSize: 11,
+                            fontSize: 10,
                             color: "#f5a623",
-                            minWidth: 38,
+                            minWidth: 34,
                             textAlign: "right",
                           }}
                         >
                           {Math.round(uiScale * 100)}%
                         </span>
                       </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                         <TactileKey
                           disabled={uiScale <= MIN_UI_SCALE + 0.001}
                           onClick={() => applyUiScale(uiScale - 0.05)}
-                          style={{ minHeight: 26, padding: "2px 10px" }}
+                          style={{ minHeight: 22, padding: "1px 8px", fontSize: 10 }}
                         >
                           −
                         </TactileKey>
@@ -2438,38 +2833,40 @@ function MainApp() {
                         <TactileKey
                           disabled={uiScale >= MAX_UI_SCALE - 0.001}
                           onClick={() => applyUiScale(uiScale + 0.05)}
-                          style={{ minHeight: 26, padding: "2px 10px" }}
+                          style={{ minHeight: 22, padding: "1px 8px", fontSize: 10 }}
                         >
                           +
                         </TactileKey>
                         <TactileKey
                           onClick={() => applyUiScale(1)}
-                          style={{ minHeight: 26, padding: "2px 10px" }}
+                          style={{ minHeight: 22, padding: "1px 7px", fontSize: 9.5 }}
                         >
                           100%
                         </TactileKey>
                       </div>
-                      <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                      <span style={{ fontSize: 9.5, color: "#8b939c" }}>
                         Skróty: Ctrl + − / Ctrl + + / Ctrl + 0
                       </span>
                     </div>
                   </div>
 
                   {/* Aktualizacje */}
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <span className="hw-silkscreen">Aktualizacje</span>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Aktualizacje
+                    </span>
                     <div
                       className="hw-recessed"
                       style={{
-                        padding: "10px 12px",
+                        padding: "7px 9px",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
-                        gap: 10,
+                        gap: 8,
                       }}
                     >
-                      <span style={{ fontSize: 12, color: "#8b939c" }}>
-                        {updateFeedback ?? `Wersja aplikacji: ${appVersion}`}
+                      <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                        {updateFeedback ?? `Wersja: ${appVersion}`}
                       </span>
                       <TactileKey
                         disabled={checkingUpdate}
@@ -2477,7 +2874,7 @@ function MainApp() {
                           retroSounds.playClick();
                           void handleCheckForUpdates();
                         }}
-                        style={{ minHeight: 26, padding: "2px 10px", whiteSpace: "nowrap" }}
+                        style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5, whiteSpace: "nowrap" }}
                       >
                         {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
                       </TactileKey>
@@ -2485,17 +2882,19 @@ function MainApp() {
                   </div>
 
                   {/* Diagnostyka */}
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <span className="hw-silkscreen">Diagnostyka</span>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Diagnostyka
+                    </span>
                     <div
                       className="hw-recessed"
                       style={{
-                        padding: "10px 12px",
+                        padding: "7px 9px",
                         display: "grid",
                         gridTemplateColumns: "1fr 1fr",
-                        gap: 6,
+                        gap: 4,
                         fontFamily: "var(--hw-font-mono)",
-                        fontSize: 11,
+                        fontSize: 10,
                         color: "#f5a623",
                       }}
                     >
@@ -2519,6 +2918,7 @@ function MainApp() {
                             setSettingsOpen(false);
                             setRoomSettingsOpen(true);
                           }}
+                          style={{ minHeight: 24, padding: "2px 10px", fontSize: 10 }}
                         >
                           Ustawienia pokoju
                         </TactileKey>
@@ -2699,12 +3099,17 @@ function MainApp() {
           }}
           onSendChatMessage={handleSendChatMessage}
           onSendVoiceMessage={handleSendVoiceMessage}
+          liveBroadcastMode={liveBroadcastMode}
+          onLiveStart={handleLiveStart}
+          onLiveChunk={handleLiveChunk}
+          onLiveStop={handleLiveStop}
         />
       </WalkieTalkieShell>
 
-      {!isTauri && browserChatOverlayItems.length > 0 && (
+      {!isTauri && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
         <WalkieTalkieOverlayStack
           messages={browserChatOverlayItems}
+          liveVoices={browserLiveVoices}
           onPruneOldest={(messageId) => {
             const timer = browserChatOverlayTimersRef.current.get(messageId);
             if (timer !== undefined) {
