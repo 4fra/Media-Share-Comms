@@ -6,6 +6,42 @@ import { pickRandomCallVariant, type CallVariant } from "../../utils/sideSignals
 import { selectLastPlayedEntry } from "../../utils/mediaLimits";
 import { LedPip } from "../hardware/LedPip";
 
+function ReplayIcon() {
+  return (
+    <svg
+      className="hw-side-key-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M13 8a5 5 0 1 1-1.6-3.7" />
+      <path d="M13.2 2.6v3.2H10" />
+    </svg>
+  );
+}
+
+function BellIcon() {
+  return (
+    <svg
+      className="hw-side-key-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 6.4a4 4 0 0 0-8 0c0 4.2-1.7 5.2-1.7 5.2h11.4S12 10.6 12 6.4Z" />
+      <path d="M6.4 13.2a1.8 1.8 0 0 0 3.2 0" />
+    </svg>
+  );
+}
+
 export interface SideQuickKeysProps {
   history: readonly QueueEntry[];
   onOpenPreview: (entry: QueueEntry) => void;
@@ -124,10 +160,7 @@ export function SideQuickKeys({
           state={replayDone ? "green" : "off"}
           label="Stan podglądu"
         />
-        <span className="hw-side-key-glyph" aria-hidden="true">
-          ↻
-        </span>
-        <span className="hw-side-key-label">OSTATNI</span>
+        <ReplayIcon />
       </button>
 
       <button
@@ -190,10 +223,7 @@ export function SideQuickKeys({
           onTriggerSubscribe();
         }}
       >
-        <span className="hw-side-key-glyph hw-side-key-glyph--bell" aria-hidden="true">
-          🔔
-        </span>
-        <span className="hw-side-key-label">SUB</span>
+        <BellIcon />
       </button>
     </div>
   );

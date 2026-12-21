@@ -889,10 +889,10 @@ body:not(.overlay-mode) #root {
   z-index: 2;
 }
 
-/* Slim protruding side keys integrated into the chassis left edge below PTT */
+/* Slim ribbed side paddles — mini PTT hardware language, flush with chassis edge */
 .hw-side-keys {
   position: absolute;
-  top: 194px;
+  top: 192px;
   right: 0;
   z-index: 4;
   width: 22px;
@@ -905,38 +905,50 @@ body:not(.overlay-mode) #root {
 }
 
 .hw-side-key {
+  --side-key-accent: transparent;
   position: relative;
-  width: 20px;
-  height: 25px;
-  padding: 1px 1px 2px;
+  width: 22px;
+  height: 27px;
+  padding: 0 2px 0 3px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
   border-radius: 6px 0 0 6px;
-  border: 1px solid #080a0c;
+  border: 1px solid #07090b;
   border-right: none;
   background:
           repeating-linear-gradient(
                   180deg,
-                  rgba(0, 0, 0, 0.2) 0px,
-                  rgba(0, 0, 0, 0.2) 1px,
-                  rgba(255, 255, 255, 0.07) 1px,
-                  rgba(255, 255, 255, 0.07) 2px
+                  rgba(0, 0, 0, 0.24) 0px,
+                  rgba(0, 0, 0, 0.24) 1.5px,
+                  rgba(255, 255, 255, 0.075) 1.5px,
+                  rgba(255, 255, 255, 0.075) 3px
           ),
-          linear-gradient(90deg, #4a525c 0%, #2d333a 55%, #1d2126 100%);
-  color: #c7ced6;
+          linear-gradient(90deg, #454d57 0%, #2b3138 55%, #1a1e23 100%);
+  color: #cfd6dd;
   font-family: var(--hw-font-mono);
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
-  overflow: hidden;
   box-shadow:
           inset 1px 1px 1px rgba(255, 255, 255, 0.2),
-          inset 0 -2px 2px rgba(0, 0, 0, 0.5),
-          -2px 2px 4px rgba(0, 0, 0, 0.58);
+          inset 0 -2px 2px rgba(0, 0, 0, 0.55),
+          -3px 2px 5px rgba(0, 0, 0, 0.58);
   transition: transform 40ms ease, filter 80ms ease, box-shadow 40ms ease;
+}
+
+.hw-side-key::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--side-key-accent);
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 .hw-side-key:hover:not(:disabled) {
@@ -953,7 +965,7 @@ body:not(.overlay-mode) #root {
 }
 
 .hw-side-key:disabled {
-  opacity: 0.46;
+  opacity: 0.44;
   cursor: not-allowed;
   filter: saturate(0.55);
 }
@@ -963,49 +975,55 @@ body:not(.overlay-mode) #root {
   outline-offset: 1px;
 }
 
-/* Same dark rubber body for all keys — only the silkscreen accent differs */
 .hw-side-key--amber {
+  --side-key-accent: #f5a623;
   color: #ffd27d;
 }
 
 .hw-side-key--red {
+  --side-key-accent: #e55248;
   color: #ff9d96;
 }
 
 .hw-side-key .hw-led-socket {
+  position: absolute;
+  top: 2px;
+  right: 2px;
   width: 4px;
   height: 4px;
   border-width: 0.5px;
+  box-shadow:
+          inset 0 1px 1.5px rgba(0, 0, 0, 0.95),
+          0 0.5px 0 rgba(255, 255, 255, 0.08);
+  background-color: #0b0d10;
 }
 
 .hw-side-key .hw-led-lens {
-  width: 2.5px;
-  height: 2.5px;
+  width: 2.6px;
+  height: 2.6px;
+}
+
+.hw-side-key .hw-led-lens--off {
+  background: radial-gradient(circle at 35% 30%, #272d33 0%, #121518 75%);
 }
 
 .hw-side-key .hw-led-lens::after {
   display: none;
 }
 
-.hw-side-key-glyph {
-  font-family: var(--hw-font-sans);
-  font-size: 6px;
-  line-height: 1;
-  font-weight: 800;
-}
-
-.hw-side-key-glyph--bell {
-  font-size: 6px;
-  line-height: 1;
-  filter: saturate(0.9);
+.hw-side-key-icon {
+  width: 10px;
+  height: 10px;
+  display: block;
+  flex-shrink: 0;
 }
 
 .hw-side-key-label {
   font-family: var(--hw-font-mono);
-  font-size: 4.5px;
+  font-size: 6px;
   line-height: 1;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   white-space: nowrap;
 }
