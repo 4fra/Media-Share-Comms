@@ -609,21 +609,21 @@ export function WalkieTalkieShell({
 
         <div className="hw-wt-knobs-group">
           <RotaryKnob
-            label="Głośność"
+            label="Główna głośność (MASTER)"
             value={volume}
             muted={muted}
-            tooltip={`Głośność: ${volumePct}% (kółko / przeciągnij / 2× klik wycisz)`}
+            tooltip={`MASTER: ${volumePct}% — główna głośność wszystkiego (radio, video, SFX, TTS); 2× klik wycisz`}
             onChange={(next) => {
               onVolumeChange(next);
-              onKnobOsd?.(`Głośność: ${Math.round(next * 100)}%`);
+              onKnobOsd?.(`Master: ${Math.round(next * 100)}%`);
             }}
             onDoubleClick={() => {
               onToggleMute();
               const nextMuted = !muted;
               onKnobOsd?.(
                 nextMuted
-                  ? "Głośność: Wyciszono"
-                  : `Głośność: ${Math.round(volume * 100)}%`,
+                  ? "Master: Wyciszono"
+                  : `Master: ${Math.round(volume * 100)}%`,
               );
             }}
           />
@@ -804,7 +804,7 @@ export function WalkieTalkieShell({
                   color: muted ? "#d43f35" : "#8b939c",
                 }}
               >
-                VOL
+                MASTER
               </span>
               <span
                 data-tauri-drag-region

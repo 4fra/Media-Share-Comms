@@ -1140,14 +1140,16 @@ function MainApp() {
     const clamped = Math.max(0, Math.min(1, nextSfxVolume));
     setSfxVolume(clamped);
     saveSfxVolume(clamped);
-    retroSounds.setSfxVolume(clamped);
+    const master = audioRef.current.muted ? 0 : audioRef.current.volume;
+    retroSounds.setSfxVolume(clamped * master);
   }, []);
 
   const applyTtsVolume = useCallback((nextTtsVolume: number) => {
     const clamped = Math.max(0, Math.min(1, Number.isFinite(nextTtsVolume) ? nextTtsVolume : 0.75));
     setTtsVolume(clamped);
     saveTtsVolume(clamped);
-    ttsPlayer.setVolume(clamped);
+    const master = audioRef.current.muted ? 0 : audioRef.current.volume;
+    ttsPlayer.setVolume(clamped * master);
   }, []);
 
   const applyMicGain = useCallback((nextMicGain: number) => {
@@ -1461,12 +1463,14 @@ function MainApp() {
 
   // --- Initial SFX, theme, UI scale, tray & autostart sync on mount ---
   useEffect(() => {
-    retroSounds.setSfxVolume(sfxVolume);
-  }, [sfxVolume]);
+    const master = muted ? 0 : volume;
+    retroSounds.setSfxVolume(sfxVolume * master);
+  }, [sfxVolume, volume, muted]);
 
   useEffect(() => {
-    ttsPlayer.setVolume(ttsVolume);
-  }, [ttsVolume]);
+    const master = muted ? 0 : volume;
+    ttsPlayer.setVolume(ttsVolume * master);
+  }, [ttsVolume, volume, muted]);
 
   useEffect(() => {
     if (typeof document !== "undefined" && document.documentElement) {
