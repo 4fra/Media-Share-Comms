@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
+import { RETRO_SOUND_ASSETS } from "../services/retroSounds";
 import type { LiveVoiceOverlayEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
@@ -948,15 +949,100 @@ function TacticalSignalPacketCard({
   );
   const reduced = prefersReducedMotion();
   const [mouthOpen, setMouthOpen] = useState(false);
+  const [callFrame, setCallFrame] = useState<SpeechAvatarFrame>(IDLE_SPEECH_FRAME);
+  const callAnimatorRef = useRef(new AvatarSpeechAnimator());
+  const callEnvelopeRef = useRef<SpeechEnvelopeData | null>(null);
+
+  // Lip-sync the CALL avatar to the real ringtone audio envelope (with a rhythmic
+  // fallback until the asset decodes or if decoding is unavailable).
+  useEffect(() => {
+    setCallFrame(IDLE_SPEECH_FRAME);
+    callEnvelopeRef.current = null;
+    if (!isCall) {
+      return;
+    }
+    const soundId = variant === 2 ? "call2" : variant === 3 ? "call3" : "call1";
+    const soundUrl = RETRO_SOUND_ASSETS[soundId];
+    let cancelled = false;
+    void extractSpeechEnvelopeFromUrl(soundUrl, 30)
+      .then((env) => {
+        if (!cancelled && env) {
+          callEnvelopeRef.current = env;
+        }
+      })
+      .catch(() => {
+        // Rhythmic fallback animation still runs.
+      });
+
+    if (reduced) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const fallbackDurationSec = variant === 2 ? 2.368 : variant === 3 ? 2.1 : 3.826;
+    let rafId: number | null = null;
+    const startedAt = performance.now();
+    callAnimatorRef.current.reset(startedAt);
+
+    const tick = (now: number) => {
+      if (cancelled) {
+        return;
+      }
+      const elapsedSec = Math.max(0, (now - startedAt) / 1000);
+      const envelope = callEnvelopeRef.current;
+      const durationSec = envelope?.durationSec ?? fallbackDurationSec;
+      const active = elapsedSec <= durationSec + 0.06;
+      let level = 0;
+      if (active) {
+        if (envelope) {
+          level = sampleSpeechEnvelopeAtTime(envelope, elapsedSec);
+        } else {
+          const speed = variant === 2 ? 15 : variant === 3 ? 19 : 11;
+          const wave = Math.abs(Math.sin(elapsedSec * speed));
+          const gate =
+            variant === 1
+              ? elapsedSec % 1.05 < 0.78
+                ? 1
+                : 0.18
+              : variant === 2
+                ? elapsedSec % 0.72 < 0.5
+                  ? 1
+                  : 0.22
+                : elapsedSec % 0.6 < 0.4
+                  ? 1
+                  : 0.18;
+          level = Math.max(0.08, wave * gate);
+        }
+      }
+      const nextFrame = callAnimatorRef.current.step(
+        level,
+        now,
+        active,
+        true,
+      );
+      setCallFrame(nextFrame);
+      if (elapsedSec <= durationSec + 0.4) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        rafId = null;
+        setCallFrame(IDLE_SPEECH_FRAME);
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      callAnimatorRef.current.reset(performance.now());
+      setCallFrame(IDLE_SPEECH_FRAME);
+    };
+  }, [isCall, variant, message.id]);
 
   const frame: SpeechAvatarFrame = isCall
-    ? {
-        isOpen: mouthOpen || !reduced,
-        energy: reduced ? 0 : mouthOpen ? 0.85 : 0.45,
-        translateY: 0,
-        scale: reduced ? 1 : 1.015,
-        rotateDeg: 0,
-      }
+    ? callFrame
     : {
         isOpen: mouthOpen,
         energy: mouthOpen ? 0.45 : 0,
