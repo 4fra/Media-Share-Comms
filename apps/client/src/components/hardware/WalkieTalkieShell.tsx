@@ -4,10 +4,6 @@ import type { ActivePresenceStatus } from "@media-share/shared";
 import { retroSounds } from "../../services/retroSounds";
 import { loadAntennaState, saveAntennaState } from "../../services/storage";
 import {
-  formatLcdBrightnessPercent,
-  formatMicGainPercent,
-} from "../../utils/knobs";
-import {
   ANTENNA_DEFAULT_MAST_HEIGHT,
   ANTENNA_MAX_MAST_HEIGHT,
   antennaMountPosition,
@@ -41,24 +37,14 @@ export interface WalkieTalkieShellProps {
   nudgeBusy: boolean;
   volume: number;
   muted: boolean;
-  videoVolume: number;
   sfxVolume: number;
-  micGain: number;
-  audioTone: number;
-  lcdLevel: number;
-  ttsVolume: number;
   presence: ActivePresenceStatus;
   onSendNudge: () => void;
   onOpenSettings: () => void;
   onOpenAccount: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
-  onVideoVolumeChange: (videoVolume: number) => void;
   onSfxVolumeChange: (sfxVolume: number) => void;
-  onMicGainChange: (micGain: number) => void;
-  onAudioToneChange: (audioTone: number) => void;
-  onLcdLevelChange: (lcdLevel: number) => void;
-  onTtsVolumeChange: (ttsVolume: number) => void;
   onTogglePresence: () => void;
   onKnobOsd?: (text: string) => void;
   modalOverlay?: ReactNode;
@@ -298,24 +284,14 @@ export function WalkieTalkieShell({
   nudgeBusy,
   volume,
   muted,
-  videoVolume,
   sfxVolume,
-  micGain,
-  audioTone,
-  lcdLevel,
-  ttsVolume,
   presence,
   onSendNudge,
   onOpenSettings,
   onOpenAccount,
   onVolumeChange,
   onToggleMute,
-  onVideoVolumeChange,
   onSfxVolumeChange,
-  onMicGainChange,
-  onAudioToneChange,
-  onLcdLevelChange,
-  onTtsVolumeChange,
   onTogglePresence,
   onKnobOsd,
   modalOverlay,
@@ -325,22 +301,6 @@ export function WalkieTalkieShell({
   const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
   if (sfxVolume > 0.01) {
     lastNonZeroSfxRef.current = sfxVolume;
-  }
-  const lastNonZeroVideoRef = useRef<number>(
-    videoVolume > 0.01 ? videoVolume : 0.6,
-  );
-  if (videoVolume > 0.01) {
-    lastNonZeroVideoRef.current = videoVolume;
-  }
-  const lastNonZeroMicRef = useRef<number>(micGain > 0.01 ? micGain : 0.5);
-  if (micGain > 0.01) {
-    lastNonZeroMicRef.current = micGain;
-  }
-  const lastNonZeroTtsRef = useRef<number>(
-    ttsVolume > 0.01 ? ttsVolume : 0.75,
-  );
-  if (ttsVolume > 0.01) {
-    lastNonZeroTtsRef.current = ttsVolume;
   }
 
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -548,12 +508,7 @@ export function WalkieTalkieShell({
         : "Rozłączono";
 
   const volumePct = muted ? 0 : Math.round(volume * 100);
-  const videoPct = Math.round(videoVolume * 100);
   const sfxPct = Math.round(sfxVolume * 100);
-  const micPct = formatMicGainPercent(micGain);
-  const tonePct = Math.round(audioTone * 100);
-  const lcdPct = formatLcdBrightnessPercent(lcdLevel);
-  const ttsPct = Math.round(ttsVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
 
   const renderAntenna = (floating: boolean) => (
@@ -644,83 +599,6 @@ export function WalkieTalkieShell({
             }}
           />
 
-          <RotaryKnob
-            label="Głośność wideo"
-            value={videoVolume}
-            muted={videoVolume <= 0.005}
-            tooltip={`Video: ${videoPct}% (kółko / przeciągnij / 2× klik wycisz)`}
-            onChange={(next) => {
-              onVideoVolumeChange(next);
-              onKnobOsd?.(`Video: ${Math.round(next * 100)}%`);
-            }}
-            onDoubleClick={() => {
-              const next = videoVolume > 0.01 ? 0 : lastNonZeroVideoRef.current;
-              onVideoVolumeChange(next);
-              onKnobOsd?.(`Video: ${Math.round(next * 100)}%`);
-            }}
-          />
-
-          <RotaryKnob
-            label="Wzmocnienie mikrofonu"
-            value={micGain}
-            muted={micGain <= 0.005}
-            tooltip={`MIC: ${micPct}% (kółko / przeciągnij / 2× klik wycisz)`}
-            onChange={(next) => {
-              onMicGainChange(next);
-              onKnobOsd?.(`MIC: ${formatMicGainPercent(next)}%`);
-            }}
-            onDoubleClick={() => {
-              const next = micGain > 0.01 ? 0 : lastNonZeroMicRef.current;
-              onMicGainChange(next);
-              onKnobOsd?.(`MIC: ${formatMicGainPercent(next)}%`);
-            }}
-          />
-
-          <RotaryKnob
-            label="Barwa radiowa"
-            value={audioTone}
-            muted={false}
-            tooltip={`Tone: ${tonePct}% (barwa radia, 2× klik reset)`}
-            onChange={(next) => {
-              onAudioToneChange(next);
-              onKnobOsd?.(`Tone: ${Math.round(next * 100)}%`);
-            }}
-            onDoubleClick={() => {
-              onAudioToneChange(0.5);
-              onKnobOsd?.("Tone: 50%");
-            }}
-          />
-
-          <RotaryKnob
-            label="Jasność LCD"
-            value={lcdLevel}
-            muted={false}
-            tooltip={`LCD: ${lcdPct}% (jasność ekranu, 2× klik reset)`}
-            onChange={(next) => {
-              onLcdLevelChange(next);
-              onKnobOsd?.(`LCD: ${formatLcdBrightnessPercent(next)}%`);
-            }}
-            onDoubleClick={() => {
-              onLcdLevelChange(1);
-              onKnobOsd?.("LCD: 100%");
-            }}
-          />
-
-          <RotaryKnob
-            label="Głośność TTS"
-            value={ttsVolume}
-            muted={ttsVolume <= 0.005}
-            tooltip={`TTS: ${ttsPct}% (kółko / przeciągnij / 2× klik wycisz)`}
-            onChange={(next) => {
-              onTtsVolumeChange(next);
-              onKnobOsd?.(`TTS: ${Math.round(next * 100)}%`);
-            }}
-            onDoubleClick={() => {
-              const next = ttsVolume > 0.01 ? 0 : lastNonZeroTtsRef.current;
-              onTtsVolumeChange(next);
-              onKnobOsd?.(`TTS: ${Math.round(next * 100)}%`);
-            }}
-          />
         </div>
       </div>
 
@@ -788,7 +666,7 @@ export function WalkieTalkieShell({
                 alignItems: "center",
                 justifyContent: "flex-end",
                 paddingRight: 10,
-                gap: 9,
+                gap: 14,
                 flexShrink: 0,
                 cursor: "grab",
               }}
@@ -818,71 +696,6 @@ export function WalkieTalkieShell({
                 }}
               >
                 SFX
-              </span>
-              <span
-                data-tauri-drag-region
-                className="hw-silkscreen"
-                style={{
-                  width: 44,
-                  textAlign: "center",
-                  fontSize: 8,
-                  letterSpacing: "0.14em",
-                  color: videoVolume <= 0.005 ? "#d43f35" : "#8b939c",
-                }}
-              >
-                VID
-              </span>
-              <span
-                data-tauri-drag-region
-                className="hw-silkscreen"
-                style={{
-                  width: 44,
-                  textAlign: "center",
-                  fontSize: 8,
-                  letterSpacing: "0.14em",
-                  color: micGain <= 0.005 ? "#d43f35" : "#8b939c",
-                }}
-              >
-                MIC
-              </span>
-              <span
-                data-tauri-drag-region
-                className="hw-silkscreen"
-                style={{
-                  width: 44,
-                  textAlign: "center",
-                  fontSize: 8,
-                  letterSpacing: "0.14em",
-                  color: "#8b939c",
-                }}
-              >
-                TONE
-              </span>
-              <span
-                data-tauri-drag-region
-                className="hw-silkscreen"
-                style={{
-                  width: 44,
-                  textAlign: "center",
-                  fontSize: 8,
-                  letterSpacing: "0.14em",
-                  color: "#8b939c",
-                }}
-              >
-                LCD
-              </span>
-              <span
-                data-tauri-drag-region
-                className="hw-silkscreen"
-                style={{
-                  width: 44,
-                  textAlign: "center",
-                  fontSize: 8,
-                  letterSpacing: "0.14em",
-                  color: ttsVolume <= 0.005 ? "#d43f35" : "#8b939c",
-                }}
-              >
-                TTS
               </span>
             </div>
 

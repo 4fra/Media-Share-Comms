@@ -938,7 +938,7 @@ body:not(.overlay-mode) #root {
   bottom: -2px;
   display: flex;
   align-items: flex-end;
-  gap: 9px;
+  gap: 14px;
 }
 
 .hw-wt-rotary-knob {

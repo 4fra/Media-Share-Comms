@@ -70,7 +70,11 @@ import {
 } from "./components/SubscribeEffectOverlay";
 import { useUploadBatch } from "./hooks/useUploadBatch";
 import { extractDroppedFiles } from "./utils/uploadBatch";
-import { lcdLevelToBrightness } from "./utils/knobs";
+import {
+  formatLcdBrightnessPercent,
+  formatMicGainPercent,
+  lcdLevelToBrightness,
+} from "./utils/knobs";
 import {
   evaluateSubscribeLimit,
   SUBSCRIBE_MAX_CONCURRENT,
@@ -3718,12 +3722,7 @@ function MainApp() {
         nudgeBusy={nudgeBusy}
         volume={volume}
         muted={muted}
-        videoVolume={videoVolume}
         sfxVolume={sfxVolume}
-        micGain={micGain}
-        audioTone={audioTone}
-        lcdLevel={lcdLevel}
-        ttsVolume={ttsVolume}
         presence={presence}
         sideActions={
           <SideQuickKeys
@@ -3749,12 +3748,7 @@ function MainApp() {
           retroSounds.playClick();
           applyAudio(volume, !muted);
         }}
-        onVideoVolumeChange={applyVideoVolume}
         onSfxVolumeChange={applySfxVolume}
-        onMicGainChange={applyMicGain}
-        onAudioToneChange={applyAudioTone}
-        onLcdLevelChange={applyLcdLevel}
-        onTtsVolumeChange={applyTtsVolume}
         onTogglePresence={() => {
           retroSounds.playClick();
           applyPresence(presence === "online" ? "afk" : "online");
@@ -4015,6 +4009,101 @@ function MainApp() {
                           </TactileKey>
                         </div>
                       )}
+                    </div>
+                  </div>
+
+                  {/* Audio i wyświetlacz — suwaki przeniesione z gałek */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Audio i wyświetlacz
+                    </span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "7px 9px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 7,
+                      }}
+                    >
+                      {[
+                        {
+                          key: "video",
+                          label: "VIDEO",
+                          aria: "Głośność wideo",
+                          value: Math.round(videoVolume * 100),
+                          display: `${Math.round(videoVolume * 100)}%`,
+                          onChange: (v: number) => applyVideoVolume(v / 100),
+                        },
+                        {
+                          key: "tts",
+                          label: "TTS",
+                          aria: "Głośność zapowiedzi TTS",
+                          value: Math.round(ttsVolume * 100),
+                          display: `${Math.round(ttsVolume * 100)}%`,
+                          onChange: (v: number) => applyTtsVolume(v / 100),
+                        },
+                        {
+                          key: "mic",
+                          label: "MIC",
+                          aria: "Wzmocnienie mikrofonu",
+                          value: Math.round(micGain * 100),
+                          display: `${formatMicGainPercent(micGain)}%`,
+                          onChange: (v: number) => applyMicGain(v / 100),
+                        },
+                        {
+                          key: "tone",
+                          label: "TONE",
+                          aria: "Barwa radiowa",
+                          value: Math.round(audioTone * 100),
+                          display: `${Math.round(audioTone * 100)}%`,
+                          onChange: (v: number) => applyAudioTone(v / 100),
+                        },
+                        {
+                          key: "lcd",
+                          label: "LCD",
+                          aria: "Jasność LCD",
+                          value: Math.round(lcdLevel * 100),
+                          display: `${formatLcdBrightnessPercent(lcdLevel)}%`,
+                          onChange: (v: number) => applyLcdLevel(v / 100),
+                        },
+                      ].map((row) => (
+                        <div
+                          key={row.key}
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "46px 1fr 42px",
+                            alignItems: "center",
+                            gap: 8,
+                          }}
+                        >
+                          <span style={{ fontSize: 10, color: "#d6dce2" }}>
+                            {row.label}
+                          </span>
+                          <input
+                            type="range"
+                            className="hw-range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={row.value}
+                            aria-label={row.aria}
+                            onChange={(e) => row.onChange(Number(e.target.value))}
+                            style={{ margin: 0 }}
+                          />
+                          <span
+                            style={{
+                              fontFamily: "var(--hw-font-mono)",
+                              fontSize: 9.5,
+                              textAlign: "right",
+                              color: "#ffd27d",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            {row.display}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
 
