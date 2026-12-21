@@ -75,6 +75,7 @@ Open **PowerShell** (as regular user; some `winget` installers will prompt for e
      sudo apt-get install -y \
        git curl wget file build-essential pkg-config \
        libwebkit2gtk-4.1-dev \
+       libgtk-layer-shell-dev \
        libssl-dev \
        libayatana-appindicator3-dev \
        librsvg2-dev \
@@ -86,6 +87,7 @@ Open **PowerShell** (as regular user; some `winget` installers will prompt for e
      sudo dnf install -y \
        git curl wget file pkg-config \
        webkit2gtk4.1-devel \
+       gtk-layer-shell-devel \
        openssl-devel \
        libappindicator-gtk3-devel \
        librsvg2-devel \
@@ -96,6 +98,7 @@ Open **PowerShell** (as regular user; some `winget` installers will prompt for e
      sudo pacman -S --needed \
        git curl wget file base-devel pkgconf \
        webkit2gtk-4.1 \
+       gtk-layer-shell \
        openssl \
        libappindicator-gtk3 \
        librsvg \
@@ -308,7 +311,9 @@ cargo test
 
 - **Windows — `link.exe` not found during `tauri dev` / `tauri build`:** Install the **"Desktop development with C++"** workload in Visual Studio Build Tools and restart your terminal.
 - **Windows — CORS error when connecting from the built `.exe`:** Ensure `CORS_ORIGIN` in `.env` includes `http://tauri.localhost` (WebView2 uses `http://tauri.localhost` in production builds).
-- **Linux (KDE Wayland) — Overlay position:** Wayland compositors restrict programmatic window positioning; the overlay window still appears on top without stealing focus and falls back cleanly if `outer_position` / `set_position` is ignored.
+- **Linux (KDE Wayland) — Overlay position / always-on-top:** When the compositor supports `zwlr_layer_shell_v1` (KDE Plasma/KWin, wlroots/Sway), overlay windows are mapped as native layer-shell surfaces on the overlay layer, so they stay above normal windows without forcing X11 and use layer margins instead of `set_position` for positioning. Compositors without layer-shell support (e.g. GNOME/Mutter) fall back to regular windows, where Wayland intentionally does not allow applications to force always-on-top. Linux builds link against `libgtk-layer-shell` (install `libgtk-layer-shell-dev` / `gtk-layer-shell-devel` / `gtk-layer-shell`).
+- **Linux — WebKitGTK performance:** Linux automatically uses a reduced-effects mode (no CSS `filter` / `backdrop-filter` / `mix-blend-mode`, continuous LED/CRT animations stopped) so WebKitGTK does not re-rasterize the whole UI on every keystroke or video frame. Windows keeps the full visual effects.
+- **Linux — Drag & drop and multi-file upload:** WebKitGTK's HTML5 file drop is unreliable, so Linux uses Tauri's native drop events (`tauri.linux.conf.json` keeps `dragDropEnabled: true`) with the scoped `asset://` protocol to read dropped files. Dropping or selecting multiple files queues a batch: videos/images are sent to the room queue (up to 3 active slots per user; extra items wait for a free slot automatically), while audio files are sent as voice messages. Windows/browser keep the HTML5 drag & drop path and multi-file picker.
 - **Linux — `permission denied` on Docker socket:** Run `sudo usermod -aG docker "$USER"` and start a new login session.
 - **Links failing to download (`yt-dlp` errors):** Rebuild the server image (`docker compose build --no-cache server`) to pull the latest `yt-dlp` release from PyPI.
 - **YouTube bot verification (`Sign in to confirm you're not a bot`) or Reddit/Instagram login walls (`requires account authentication` / `Reddit blocked the request or requires login`):**

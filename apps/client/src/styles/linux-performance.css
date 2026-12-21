@@ -1,0 +1,67 @@
+/* ==========================================================================
+   Linux / WebKitGTK performance mode
+   --------------------------------------------------------------------------
+   WebKitGTK composites through GTK/Cairo and, depending on driver and
+   transparent-window state, rasterizes filter / backdrop-filter / blend-mode
+   layers and continuously animated keyframes on the CPU. A single typed
+   character then invalidates and repaints the whole shell.
+
+   Windows WebView2 is GPU accelerated and keeps the full visual effects.
+   These overrides only activate when <html> has the `msc-linux` class added
+   in main.tsx before stylesheets/app code run.
+   ========================================================================== */
+
+/* Kill expensive per-pixel compositing operations on every element. */
+html.msc-linux *,
+html.msc-linux *::before,
+html.msc-linux *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  mix-blend-mode: normal !important;
+  filter: none !important;
+  text-shadow: none !important;
+}
+
+/* Flatten texture overlays that previously relied on mix-blend-mode/filter. */
+html.msc-linux .hw-matte::before,
+html.msc-linux .hw-brushed::before,
+html.msc-linux .hw-wt-chassis::before,
+html.msc-linux .hw-lcd-glass::after,
+html.msc-linux .hud-optic-artifacts,
+html.msc-linux .hud-optic-sweep,
+html.msc-linux .hud-crt-sync-layer,
+html.msc-linux .hud-crt-scan-beam,
+html.msc-linux .hud-vox-holo-sweep,
+html.msc-linux .hud-vox-scanline {
+  display: none !important;
+}
+
+/* Stop continuously running animations (LED pulses, CRT sweep, blinks,
+   progress slides) that would otherwise schedule a repaint on every frame. */
+html.msc-linux .hw-led-lens--pulse,
+html.msc-linux .hw-unread-tab .hw-led-lens--amber,
+html.msc-linux .hw-progress-fill--indeterminate,
+html.msc-linux .updater-progress-fill.indeterminate,
+html.msc-linux .hud-media-element.is-syncing,
+html.msc-linux .hud-optic-live-dot,
+html.msc-linux .hud-blink-cursor,
+html.msc-linux .hud-type-cursor,
+html.msc-linux .hud-vox-dot.is-live,
+html.msc-linux .hud-vox-visualizer.is-live .hud-vox-scanline {
+  animation: none !important;
+}
+
+html.msc-linux .hw-led-lens--pulse {
+  opacity: 1;
+}
+
+/* Keep the glass panels readable without their blur pass. */
+html.msc-linux .aero-panel {
+  background: var(--aero-glass-strong);
+}
+
+/* Typing-heavy inputs: avoid subpixel-heavy effects. */
+html.msc-linux input,
+html.msc-linux textarea {
+  text-rendering: optimizeSpeed;
+}

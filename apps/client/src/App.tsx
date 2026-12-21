@@ -58,6 +58,8 @@ import { LedPip } from "./components/hardware/LedPip";
 import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
+import { useUploadBatch } from "./hooks/useUploadBatch";
+import { extractDroppedFiles } from "./utils/uploadBatch";
 import type {
   HandheldLcdTab,
   IncomingDropFile,
@@ -347,6 +349,94 @@ function MainApp() {
     }
     return roomStates[focusedRoomId]?.chatMessages ?? [];
   }, [focusedRoomId, roomStates]);
+
+  const {
+    items: batchItems,
+    enqueueFiles: enqueueBatchFiles,
+    enqueuePaths: enqueueBatchPaths,
+    removeItem: removeBatchItem,
+    retryItem: retryBatchItem,
+    clearAll: clearUploadBatch,
+  } = useUploadBatch({
+    serverBaseUrl,
+    token,
+    user,
+    roomStates,
+  });
+
+  const useNativeFileDrop =
+    isTauri &&
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("msc-linux");
+
+  useEffect(() => {
+    if (!useNativeFileDrop) {
+      return;
+    }
+    const preventFileNavigation = (event: Event) => {
+      const dragEvent = event as DragEvent;
+      if (dragEvent.dataTransfer?.types?.includes("Files")) {
+        dragEvent.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+
+    const unsubscribe = nativeBridge.onNativeFileDrop((event) => {
+      if (event.type === "enter") {
+        if (event.paths.length > 0) {
+          setIsDraggingFile(true);
+        }
+        return;
+      }
+      if (event.type === "leave") {
+        setIsDraggingFile(false);
+        return;
+      }
+      if (event.type !== "drop") {
+        return;
+      }
+      setIsDraggingFile(false);
+      const paths = event.paths
+        .map((path) => path.trim())
+        .filter((path) => path.length > 0);
+      if (paths.length === 0) {
+        return;
+      }
+      if (!activeRoom) {
+        setBannerError("Dołącz do kanału, aby wysyłać pliki.");
+        return;
+      }
+      if (paths.length === 1) {
+        const firstPath = paths[0];
+        if (!firstPath) {
+          return;
+        }
+        void nativeBridge
+          .readDroppedFile(firstPath)
+          .then((file) => {
+            dropFileSeqRef.current += 1;
+            setIncomingDropFile({ id: dropFileSeqRef.current, file });
+          })
+          .catch((err: unknown) => {
+            retroSounds.playErrorBonk();
+            setBannerError(
+              err instanceof Error && err.message.trim().length > 0
+                ? err.message
+                : "Nie udało się odczytać upuszczonego pliku.",
+            );
+          });
+        return;
+      }
+      enqueueBatchPaths(paths, activeRoom);
+    });
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, [useNativeFileDrop, activeRoom, enqueueBatchPaths]);
 
   serverBaseUrlRef.current = serverBaseUrl;
   tokenRef.current = token;
@@ -2531,6 +2621,7 @@ function MainApp() {
     setNudgeCooldownSec(0);
     setClockOffsetMs(0);
     setActiveJobs([]);
+    clearUploadBatch();
     setBannerError(null);
   }
 
@@ -3150,6 +3241,9 @@ function MainApp() {
       className={isNudgeShaking ? "nudge-shake" : undefined}
       data-window="main"
       onDragEnter={(e) => {
+        if (useNativeFileDrop) {
+          return;
+        }
         if (e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
           dragDepthRef.current += 1;
@@ -3157,11 +3251,17 @@ function MainApp() {
         }
       }}
       onDragOver={(e) => {
+        if (useNativeFileDrop) {
+          return;
+        }
         if (e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
         }
       }}
       onDragLeave={(e) => {
+        if (useNativeFileDrop) {
+          return;
+        }
         if (e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
           dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
@@ -3174,10 +3274,25 @@ function MainApp() {
         e.preventDefault();
         dragDepthRef.current = 0;
         setIsDraggingFile(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file && activeRoom) {
-          dropFileSeqRef.current += 1;
-          setIncomingDropFile({ id: dropFileSeqRef.current, file });
+        if (useNativeFileDrop) {
+          return;
+        }
+        const files = extractDroppedFiles(e.dataTransfer);
+        if (files.length === 0) {
+          return;
+        }
+        if (!activeRoom) {
+          setBannerError("Dołącz do kanału, aby wysyłać pliki.");
+          return;
+        }
+        if (files.length === 1) {
+          const firstFile = files[0];
+          if (firstFile) {
+            dropFileSeqRef.current += 1;
+            setIncomingDropFile({ id: dropFileSeqRef.current, file: firstFile });
+          }
+        } else {
+          enqueueBatchFiles(files, activeRoom);
         }
       }}
       style={{
@@ -3809,7 +3924,7 @@ function MainApp() {
                     className="hw-silkscreen"
                     style={{ fontSize: 12, color: "#f5a623" }}
                   >
-                    Upuść plik, aby dodać do kolejki
+                    Upuść pliki, aby dodać do kolejki
                   </span>
                 </ChassisPlate>
               </div>
@@ -3886,6 +4001,14 @@ function MainApp() {
           voiceSubmitting={voiceSubmitting}
           notice={lcdNotice}
           incomingDropFile={incomingDropFile}
+          batchItems={batchItems}
+          onRemoveBatchItem={removeBatchItem}
+          onRetryBatchItem={retryBatchItem}
+          onEnqueueBatch={(files) => {
+            if (activeRoom) {
+              enqueueBatchFiles(files, activeRoom);
+            }
+          }}
           onDismissNotice={() => {
             setBannerError(null);
             setTransientNotice(null);

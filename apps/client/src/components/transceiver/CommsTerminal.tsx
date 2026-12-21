@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary } from "@media-share/shared";
 import {
   loadAudioSettings,
@@ -41,17 +41,56 @@ function resolveVoiceUrl(rawMediaUrl: string): string {
   );
 }
 
-export function CommsTerminal({ messages }: CommsTerminalProps) {
+export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [progressRatio, setProgressRatio] = useState(0);
 
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  const lastMessageId =
+    messages.length > 0 ? messages[messages.length - 1]?.id ?? null : null;
+
+  const scrollToBottom = useCallback(() => {
+    const container = scrollRef.current;
+    if (!container) {
+      return;
     }
-  }, [messages.length]);
+    container.scrollTop = container.scrollHeight;
+  }, []);
+
+  // Depend on the last message id as well as length: once the room history hits
+  // CHAT_ROOM_HISTORY_LIMIT, a new message shifts the array but keeps the same
+  // length. Scroll after layout and again on the next frames because WebKitGTK
+  // may relayout new messages/avatars asynchronously.
+  useLayoutEffect(() => {
+    scrollToBottom();
+    let secondRaf = 0;
+    const firstRaf = window.requestAnimationFrame(() => {
+      scrollToBottom();
+      secondRaf = window.requestAnimationFrame(scrollToBottom);
+    });
+    return () => {
+      window.cancelAnimationFrame(firstRaf);
+      if (secondRaf !== 0) {
+        window.cancelAnimationFrame(secondRaf);
+      }
+    };
+  }, [lastMessageId, messages.length, activeRoom?.id, scrollToBottom]);
+
+  // Catch late layout growth (loaded avatars, wrapped text) while new content
+  // is appended so the newest message stays visible at the bottom.
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      scrollToBottom();
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
 
   useEffect(() => {
     return () => {
@@ -128,14 +167,21 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
-          display: "flex",
-          flexDirection: "column",
-          gap: 5,
           fontSize: 11,
           lineHeight: 1.35,
           paddingRight: 2,
         }}
       >
+        <div
+          ref={contentRef}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 5,
+            minHeight: "min-content",
+            flexShrink: 0,
+          }}
+        >
         {messages.length === 0 ? (
           <span className="hw-lcd-dim">Brak wiadomości na kanale.</span>
         ) : (
@@ -156,6 +202,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                     display: "flex",
                     flexDirection: "column",
                     gap: 3,
+                    flexShrink: 0,
                     padding: "4px 6px",
                     backgroundColor: isLiveVoice
                       ? isPlaying
@@ -282,6 +329,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
                     display: "flex",
                     flexDirection: "column",
                     gap: 3,
+                    flexShrink: 0,
                     padding: "4px 6px",
                     backgroundColor: "rgba(229, 82, 72, 0.08)",
                     borderLeft: "2px solid #e55248",
@@ -348,7 +396,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
             }
 
             return (
-              <div key={msg.id} style={{ wordBreak: "break-word" }}>
+              <div key={msg.id} style={{ wordBreak: "break-word", flexShrink: 0 }}>
                 <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
                 <AvatarImage
                   src={msg.sender.avatarClosedUrl}
@@ -368,6 +416,7 @@ export function CommsTerminal({ messages }: CommsTerminalProps) {
             );
           })
         )}
+        </div>
       </div>
     </div>
   );

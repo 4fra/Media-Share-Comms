@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::overlay::{
@@ -103,14 +102,16 @@ fn place_toast_overlay_top_right(toast_window: &WebviewWindow, ui_scale: f64) {
     let margin = (f64::from(TOAST_OVERLAY_MARGIN_LOGICAL) * scale).round() as i32;
     let (x, y) = compute_top_right_toast_position(monitor, width, height, margin);
 
-    if let Err(err) = toast_window.set_size(Size::Physical(PhysicalSize::new(width, height))) {
-        eprintln!("[toast_overlay] Ignoring non-fatal set_size failure: {err}");
-    }
-    if let Err(err) = toast_window.set_position(Position::Physical(PhysicalPosition::new(x, y))) {
-        eprintln!(
-            "[toast_overlay] Ignoring non-fatal set_position failure (expected on Wayland): {err}"
-        );
-    }
+    crate::overlay::apply_position_best_effort(
+        toast_window,
+        crate::overlay::OverlayPosition {
+            x,
+            y,
+            width,
+            height,
+            target_area_logical: None,
+        },
+    );
 }
 
 fn create_toast_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {

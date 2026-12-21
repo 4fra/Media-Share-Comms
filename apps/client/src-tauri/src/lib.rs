@@ -1,6 +1,8 @@
 mod chat_overlay;
 mod commands;
 mod context_menu;
+#[cfg(target_os = "linux")]
+mod layer_shell;
 mod memory;
 mod overlay;
 mod quick_send;
@@ -8,16 +10,20 @@ mod toast_overlay;
 mod tray;
 mod ui_scale;
 
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Manager, WindowEvent};
 
 pub const MINIMIZED_STARTUP_ARG: &str = "--minimized";
+#[allow(dead_code)]
 const AUTOSTART_PREFS_FILE: &str = "autostart-prefs.json";
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 struct AutostartPrefs {
     initialized: bool,
 }
 
+#[allow(dead_code)]
 fn should_enable_autostart_by_default(prefs_path: &std::path::Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(prefs_path) else {
         return true;
@@ -60,6 +66,20 @@ where
         .any(|arg| arg.as_ref() == MINIMIZED_STARTUP_ARG)
 }
 
+/// Grants microphone/camera capture to the main application window so
+/// getUserMedia()/MediaRecorder voice and video recording works in WebKitGTK
+/// (where an unhandled permission-request signal is denied by default) and
+/// WebView2 alike. Overlay windows never receive capture permissions.
+fn respond_to_permission_request(label: &str, kind: PermissionKind) -> PermissionResponse {
+    if label != overlay::MAIN_WINDOW_LABEL {
+        return PermissionResponse::Default;
+    }
+    match kind {
+        PermissionKind::Microphone | PermissionKind::Camera => PermissionResponse::Allow,
+        _ => PermissionResponse::Default,
+    }
+}
+
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -92,7 +112,9 @@ pub fn run() {
         std::process::exit(exit_code);
     }
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().on_permission_request(|webview, kind| {
+        respond_to_permission_request(webview.label(), kind)
+    });
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
@@ -119,6 +141,7 @@ pub fn run() {
     builder
         .setup(|app| {
             let scale = ui_scale::current_scale(app.handle());
+            overlay::init_linux_layer_shell();
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
             toast_overlay::init_toast_overlay(app.handle())?;
@@ -188,6 +211,8 @@ pub fn run() {
             commands::get_overlay_position,
             commands::save_overlay_position,
             commands::resize_overlay_for_aspect,
+            commands::move_overlay_window_by,
+            commands::is_layer_shell_active,
             commands::send_overlay_command,
             commands::get_overlay_window_state,
             commands::push_chat_overlay_message,
@@ -216,6 +241,27 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_can_record_but_overlays_cannot() {
+        use tauri::webview::{PermissionKind, PermissionResponse};
+        assert_eq!(
+            respond_to_permission_request("main", PermissionKind::Microphone),
+            PermissionResponse::Allow
+        );
+        assert_eq!(
+            respond_to_permission_request("main", PermissionKind::Camera),
+            PermissionResponse::Allow
+        );
+        assert_eq!(
+            respond_to_permission_request("main", PermissionKind::Geolocation),
+            PermissionResponse::Default
+        );
+        assert_eq!(
+            respond_to_permission_request("overlay_s0_1", PermissionKind::Microphone),
+            PermissionResponse::Default
+        );
+    }
 
     #[test]
     fn detects_minimized_startup_flag() {
