@@ -7,6 +7,7 @@ import {
   NUDGE_COOLDOWN_MS,
   PREBUFFER_LEAD_MS,
   ROOM_ACK_COOLDOWN_MS,
+  ROOM_CALL_COOLDOWN_MS,
   serverWsMessageSchema,
 } from "@media-share/shared";
 import Fastify from "fastify";
@@ -988,10 +989,27 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
 
     await vi.advanceTimersByTimeAsync(ROOM_ACK_COOLDOWN_MS);
     s2.clearMessages();
-    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "call" });
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "call1" });
     await flushMicrotasks(8);
     expect(
-      s2.messages().some((m) => m.type === "room:signal" && m.kind === "call"),
+      s2.messages().some((m) => m.type === "room:signal" && m.kind === "call1"),
+    ).toBe(true);
+
+    // All CALL ringtone variants share one cooldown window
+    s1.clearMessages();
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "call2" });
+    await flushMicrotasks(8);
+    expect(
+      s1
+        .messages()
+        .some((m) => m.type === "error" && m.code === "SIGNAL_COOLDOWN"),
+    ).toBe(true);
+    await vi.advanceTimersByTimeAsync(ROOM_CALL_COOLDOWN_MS);
+    s2.clearMessages();
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "call3" });
+    await flushMicrotasks(8);
+    expect(
+      s2.messages().some((m) => m.type === "room:signal" && m.kind === "call3"),
     ).toBe(true);
   });
 

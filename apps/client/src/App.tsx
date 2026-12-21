@@ -16,6 +16,7 @@ import type {
   PlaybackPayload,
   QueueEntry,
   RoomMember,
+  RoomSignalKind,
   RoomSummary,
   ServerWsMessage,
   UserPublic,
@@ -59,6 +60,7 @@ import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
 import { SideQuickKeys } from "./components/transceiver/SideQuickKeys";
+import { SubscribeEffectOverlay } from "./components/SubscribeEffectOverlay";
 import { useUploadBatch } from "./hooks/useUploadBatch";
 import { extractDroppedFiles } from "./utils/uploadBatch";
 import type {
@@ -180,6 +182,7 @@ function MainApp() {
 
   // --- Auth & connection state ---
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
+  const [subscribeEffectSeq, setSubscribeEffectSeq] = useState(0);
   const [token, setToken] = useState<string | null>(() => loadAuthToken());
   const [user, setUser] = useState<UserPublic | null>(null);
   const [startupAuthState, setStartupAuthState] = useState<StartupAuthState>(() => {
@@ -2156,8 +2159,12 @@ function MainApp() {
           ) {
             if (msg.kind === "ack") {
               void retroSounds.playAck();
+            } else if (msg.kind === "call2") {
+              void retroSounds.playCall(2);
+            } else if (msg.kind === "call3") {
+              void retroSounds.playCall(3);
             } else {
-              void retroSounds.playCall();
+              void retroSounds.playCall(1);
             }
           }
           break;
@@ -2949,7 +2956,7 @@ function MainApp() {
     }
   }
 
-  function handleSendRoomSignal(kind: "ack" | "call"): boolean {
+  function handleSendRoomSignal(kind: RoomSignalKind): boolean {
     const roomId = activeRoomIdRef.current;
     const client = wsClientRef.current;
     if (!roomId || !client) {
@@ -2961,10 +2968,19 @@ function MainApp() {
     }
     if (kind === "ack") {
       void retroSounds.playAck();
+    } else if (kind === "call2") {
+      void retroSounds.playCall(2);
+    } else if (kind === "call3") {
+      void retroSounds.playCall(3);
     } else {
-      void retroSounds.playCall();
+      void retroSounds.playCall(1);
     }
     return true;
+  }
+
+  function handleTriggerSubscribe(): void {
+    void retroSounds.playSubscribe();
+    setSubscribeEffectSeq((seq) => seq + 1);
   }
 
   async function handleToggleAutostart(enabled: boolean) {
@@ -3399,6 +3415,7 @@ function MainApp() {
             activeRoom={activeRoom}
             wsStatus={wsStatus}
             onSendRoomSignal={handleSendRoomSignal}
+            onTriggerSubscribe={handleTriggerSubscribe}
           />
         }
         onSendNudge={() => void handleSendNudge()}
@@ -4252,6 +4269,13 @@ function MainApp() {
           onDismiss={(id) =>
             setToasts((prev) => prev.filter((item) => item.id !== id))
           }
+        />
+      )}
+
+      {subscribeEffectSeq > 0 && (
+        <SubscribeEffectOverlay
+          key={subscribeEffectSeq}
+          onDone={() => setSubscribeEffectSeq(0)}
         />
       )}
     </main>

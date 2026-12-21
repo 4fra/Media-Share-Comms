@@ -1928,9 +1928,9 @@ export class WsHub implements WsHubCoordinator {
     }
 
     const nowMs = this.now();
-    const cooldownMs =
-      kind === "ack" ? ROOM_ACK_COOLDOWN_MS : ROOM_CALL_COOLDOWN_MS;
-    const cooldownKey = `${actor.id}:${kind}`;
+    const isAck = kind === "ack";
+    const cooldownMs = isAck ? ROOM_ACK_COOLDOWN_MS : ROOM_CALL_COOLDOWN_MS;
+    const cooldownKey = `${actor.id}:${isAck ? "ack" : "call"}`;
     const lastAt = this.userLastSignalAtMs.get(cooldownKey);
     if (lastAt !== undefined && nowMs - lastAt < cooldownMs) {
       const retryAfterSec = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastAt)) / 1000));

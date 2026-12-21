@@ -32,6 +32,9 @@ describe("Client -> Server WebSocket schemas", () => {
       { type: "room:nudge", roomId: ROOM_ID },
       { type: "room:signal", roomId: ROOM_ID, kind: "ack" },
       { type: "room:signal", roomId: ROOM_ID, kind: "call" },
+      { type: "room:signal", roomId: ROOM_ID, kind: "call1" },
+      { type: "room:signal", roomId: ROOM_ID, kind: "call2" },
+      { type: "room:signal", roomId: ROOM_ID, kind: "call3" },
       { type: "chat:send", roomId: ROOM_ID, text: "Hello chat!" },
     ];
 

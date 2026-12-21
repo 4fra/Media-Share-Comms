@@ -8,7 +8,10 @@ import messageInUrl from "../assets/sounds/message-in.mp3";
 import messageOutUrl from "../assets/sounds/message-out.mp3";
 import radioUrl from "../assets/sounds/radio.mp3";
 import motorolaPttUrl from "../assets/sounds/motorola-ptt.mp3";
-import callRingUrl from "../assets/sounds/fnaf-phone-ringing.mp3";
+import call1Url from "../assets/sounds/fnaf-1-phone-call.mp3";
+import call2Url from "../assets/sounds/fnaf-2-phone-call.mp3";
+import call3Url from "../assets/sounds/fnaf-3-phone-call.mp3";
+import subscribeUrl from "../assets/sounds/subscribe.mp3";
 import volumeClickUrl from "../assets/sounds/volume-click.mp3";
 import { loadDefaultAudioOutputId } from "./storage";
 
@@ -26,7 +29,10 @@ export type RetroSoundId =
   | "roomSwitch"
   | "ptt"
   | "ack"
-  | "call"
+  | "call1"
+  | "call2"
+  | "call3"
+  | "subscribe"
   | "volumeClick"
   | "click"
   | "errorBonk";
@@ -41,7 +47,10 @@ export const RETRO_SOUND_ASSETS: Readonly<Record<RetroSoundId, string>> = {
   roomSwitch: radioUrl,
   ptt: pttUrl,
   ack: motorolaPttUrl,
-  call: callRingUrl,
+  call1: call1Url,
+  call2: call2Url,
+  call3: call3Url,
+  subscribe: subscribeUrl,
   volumeClick: volumeClickUrl,
   click: buttonUrl,
   errorBonk: errorUrl,
@@ -322,8 +331,14 @@ export class RetroSoundEngine {
     return this.playSound("ack", 1);
   }
 
-  playCall(): Promise<void> {
-    return this.playSound("call", 1);
+  playCall(variant: 1 | 2 | 3 = 1): Promise<void> {
+    const id: RetroSoundId =
+      variant === 2 ? "call2" : variant === 3 ? "call3" : "call1";
+    return this.playSound(id, 1);
+  }
+
+  playSubscribe(): Promise<void> {
+    return this.playSound("subscribe", 1);
   }
 
   playVoiceStart(): Promise<void> {

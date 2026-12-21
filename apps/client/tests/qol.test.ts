@@ -258,7 +258,7 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
     }
   });
 
-  it("maps all 11 UI sound IDs to bundled WAV/MP3 assets", () => {
+  it("maps all UI sound IDs to bundled WAV/MP3 assets", () => {
     const ids: RetroSoundId[] = [
       "buddyOnline",
       "buddyOffline",
@@ -268,6 +268,11 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
       "hologramOut",
       "roomSwitch",
       "ptt",
+      "ack",
+      "call1",
+      "call2",
+      "call3",
+      "subscribe",
       "volumeClick",
       "click",
       "errorBonk",

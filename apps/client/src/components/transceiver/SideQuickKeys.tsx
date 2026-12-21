@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { QueueEntry, RoomSummary } from "@media-share/shared";
+import type { QueueEntry, RoomSignalKind, RoomSummary } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { retroSounds } from "../../services/retroSounds";
 import { selectLastPlayedEntry } from "../../utils/mediaLimits";
@@ -13,7 +13,8 @@ export interface SideQuickKeysProps {
   ) => void | Promise<boolean>;
   activeRoom: RoomSummary | null;
   wsStatus: WsConnectionStatus;
-  onSendRoomSignal: (kind: "ack" | "call") => boolean;
+  onSendRoomSignal: (kind: RoomSignalKind) => boolean;
+  onTriggerSubscribe: () => void;
 }
 
 export function SideQuickKeys({
@@ -23,15 +24,19 @@ export function SideQuickKeys({
   activeRoom,
   wsStatus,
   onSendRoomSignal,
+  onTriggerSubscribe,
 }: SideQuickKeysProps) {
   const [replayState, setReplayState] = useState<"idle" | "busy" | "done">(
     "idle",
   );
   const [ackCooling, setAckCooling] = useState(false);
-  const [callCooling, setCallCooling] = useState(false);
+  const [callCoolingVariant, setCallCoolingVariant] = useState<1 | 2 | 3 | null>(
+    null,
+  );
   const replayTimerRef = useRef<number | null>(null);
   const ackTimerRef = useRef<number | null>(null);
   const callTimerRef = useRef<number | null>(null);
+  const callCooling = callCoolingVariant !== null;
 
   useEffect(() => {
     return () => {
@@ -72,17 +77,25 @@ export function SideQuickKeys({
           ? "Klip ponownie dodany do kolejki"
           : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
 
-  const sendQuickSignal = (signal: "ACK" | "CALL") => {
+  const sendQuickSignal = (signal: "ACK" | 1 | 2 | 3) => {
     if (!activeRoom || wsStatus !== "connected") {
       return;
     }
     if (signal === "ACK" && ackCooling) {
       return;
     }
-    if (signal === "CALL" && callCooling) {
+    if (signal !== "ACK" && callCooling) {
       return;
     }
-    if (!onSendRoomSignal(signal === "ACK" ? "ack" : "call")) {
+    const kind: RoomSignalKind =
+      signal === "ACK"
+        ? "ack"
+        : signal === 1
+          ? "call1"
+          : signal === 2
+            ? "call2"
+            : "call3";
+    if (!onSendRoomSignal(kind)) {
       return;
     }
     if (signal === "ACK") {
@@ -92,10 +105,10 @@ export function SideQuickKeys({
         setAckCooling(false);
       }, 1500);
     } else {
-      setCallCooling(true);
+      setCallCoolingVariant(signal);
       callTimerRef.current = window.setTimeout(() => {
         callTimerRef.current = null;
-        setCallCooling(false);
+        setCallCoolingVariant(null);
       }, 3000);
     }
   };
@@ -183,31 +196,53 @@ export function SideQuickKeys({
         </span>
       </button>
 
+      {([1, 2, 3] as const).map((variant) => {
+        const cooling = callCoolingVariant === variant;
+        return (
+          <button
+            key={variant}
+            type="button"
+            className="hw-side-key hw-side-key--amber"
+            disabled={!activeRoom || wsStatus !== "connected" || callCooling}
+            data-pressed={cooling ? "true" : undefined}
+            aria-label={`Wywołaj kanał (CALL ${variant})`}
+            title={
+              !activeRoom
+                ? "Dołącz do kanału, aby nadać CALL"
+                : wsStatus !== "connected"
+                  ? "Brak połączenia z kanałem"
+                  : callCooling
+                    ? "CALL nadany — odczekaj chwilę"
+                    : `Wywołaj kanał — nadaj sygnał CALL ${variant}`
+            }
+            onClick={() => sendQuickSignal(variant)}
+          >
+            <LedPip
+              state={cooling ? "amber" : "off"}
+              pulse={cooling}
+              label={`Stan CALL ${variant}`}
+            />
+            <span className="hw-side-key-label">
+              {cooling ? `CALL ${variant} ✓` : `CALL ${variant}`}
+            </span>
+          </button>
+        );
+      })}
+
       <button
         type="button"
-        className="hw-side-key hw-side-key--amber"
-        disabled={!activeRoom || wsStatus !== "connected" || callCooling}
-        data-pressed={callCooling ? "true" : undefined}
-        aria-label="Wywołaj kanał (CALL)"
-        title={
-          !activeRoom
-            ? "Dołącz do kanału, aby nadać CALL"
-            : wsStatus !== "connected"
-              ? "Brak połączenia z kanałem"
-              : callCooling
-                ? "CALL nadany — odczekaj chwilę"
-                : "Wywołaj kanał — nadaj sygnał CALL"
-        }
-        onClick={() => sendQuickSignal("CALL")}
+        className="hw-side-key hw-side-key--red"
+        aria-label="Subskrybuj (efekt wideo + dzwonek)"
+        title="Subskrybuj — efekt na ekranie i dzwonek"
+        onClick={() => {
+          retroSounds.playClick();
+          onTriggerSubscribe();
+        }}
       >
-        <LedPip
-          state={callCooling ? "amber" : "off"}
-          pulse={callCooling}
-          label="Stan CALL"
-        />
-        <span className="hw-side-key-label">
-          {callCooling ? "CALL ✓" : "CALL"}
+        <span className="hw-side-key-glyph hw-side-key-glyph--bell" aria-hidden="true">
+          🔔
         </span>
+        <span className="hw-side-key-label">SUB</span>
       </button>
     </div>
   );
