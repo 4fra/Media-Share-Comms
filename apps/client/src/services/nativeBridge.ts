@@ -52,13 +52,23 @@ export interface UpdaterProgressEvent {
   contentLength?: number;
 }
 
-export type PresenceToastTone = "online" | "offline" | "nudge";
+export type PresenceToastTone =
+  | "online"
+  | "offline"
+  | "nudge"
+  | "ack"
+  | "call";
 
 export interface PresenceToastPayload {
   id: string;
   username: string;
   subtitle: string;
   tone?: PresenceToastTone;
+  ttlMs?: number;
+  variant?: 1 | 2 | 3;
+  direction?: "in" | "out";
+  avatarClosedUrl?: string | null;
+  avatarOpenUrl?: string | null;
 }
 
 /**

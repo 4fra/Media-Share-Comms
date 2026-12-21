@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { nativeBridge } from "../services/nativeBridge";
 import type {
   PresenceToastPayload,
@@ -25,11 +26,80 @@ function ledStateForTone(tone: PresenceToastTone | undefined): LedState {
     case "offline":
       return "red";
     case "nudge":
+    case "call":
       return "amber";
+    case "ack":
     case "online":
     default:
       return "green";
   }
+}
+
+function SignalIcon({ call }: { call: boolean }) {
+  if (call) {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none" />
+        <path d="M5 5a4.2 4.2 0 0 0 0 6" />
+        <path d="M11 5a4.2 4.2 0 0 1 0 6" />
+        <path d="M2.8 2.8a7.4 7.4 0 0 0 0 10.4" />
+        <path d="M13.2 2.8a7.4 7.4 0 0 1 0 10.4" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1.8 8.4h2.4l1.2-3 2 6 1.8-7 1.6 5 1-1h2.4" />
+    </svg>
+  );
+}
+
+function SignalToast({
+  toast,
+}: {
+  toast: PresenceToastItem;
+}) {
+  const isCall = toast.tone === "call";
+  const variant = toast.variant ?? 1;
+  const variantClass = isCall
+    ? ` hw-signal-toast--v${variant}`
+    : " hw-signal-toast--ack";
+  const ttlMs = toast.ttlMs ?? (isCall ? 3800 : 2600);
+  return (
+    <div
+      className={`hw-presence-toast hw-signal-toast${variantClass}${
+        toast.direction === "out" ? " is-out" : ""
+      }`}
+      style={{ "--signal-ttl": `${ttlMs}ms` } as CSSProperties}
+      role="status"
+    >
+      <div className="hw-signal-toast-frame">
+        <div className="hw-signal-toast-icon">
+          <SignalIcon call={isCall} />
+        </div>
+        <div className="hw-signal-toast-content">
+          <div className="hw-signal-toast-top">
+            <span className="hw-signal-toast-kind">
+              {isCall ? `CALL ${variant}` : "ACK"}
+            </span>
+            <span className="hw-signal-toast-dir">
+              {toast.direction === "out" ? "TX" : "RX"}
+            </span>
+          </div>
+          <div className="hw-signal-toast-who">
+            <LedPip
+              state={isCall ? "amber" : "green"}
+              pulse={isCall}
+              label={isCall ? "Sygnał CALL" : "Sygnał ACK"}
+            />
+            <strong>{toast.username}</strong>
+          </div>
+          <p className="hw-signal-toast-sub">{toast.subtitle}</p>
+        </div>
+      </div>
+      <span className="hw-signal-toast-life" aria-hidden="true" />
+    </div>
+  );
 }
 
 export function PresenceToastStack({
@@ -45,9 +115,13 @@ export function PresenceToastStack({
     <aside
       className={`hw-toast-stack${standalone ? " standalone" : ""}`}
       aria-live="polite"
-      aria-label="Powiadomienia o obecności znajomych"
+      aria-label="Powiadomienia i sygnały radia"
     >
-      {toasts.map((toast) => (
+      {toasts.map((toast) => {
+        if (toast.tone === "ack" || toast.tone === "call") {
+          return <SignalToast key={toast.id} toast={toast} />;
+        }
+        return (
         <div key={toast.id} className="hw-presence-toast" role="status">
           <div className="hw-presence-toast-cavity">
             <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
@@ -89,7 +163,8 @@ export function PresenceToastStack({
             )}
           </div>
         </div>
-      ))}
+        );
+      })}
     </aside>
   );
 }
@@ -144,6 +219,10 @@ export function PresenceToastOverlayWindow() {
         window.clearTimeout(existingTimer);
       }
 
+      const ttlMs =
+        typeof toast.ttlMs === "number" && toast.ttlMs > 0
+          ? toast.ttlMs
+          : TOAST_OVERLAY_TTL_MS;
       const timerId = window.setTimeout(() => {
         timersRef.current.delete(toast.id);
         toastIdsRef.current = toastIdsRef.current.filter((id) => id !== toast.id);
@@ -151,7 +230,7 @@ export function PresenceToastOverlayWindow() {
         if (timersRef.current.size === 0) {
           void nativeBridge.hidePresenceToastOverlay();
         }
-      }, TOAST_OVERLAY_TTL_MS);
+      }, ttlMs);
 
       timersRef.current.set(toast.id, timerId);
     };

@@ -971,9 +971,33 @@ function MainApp() {
   );
 
   const pushPresenceToast = useCallback(
-    (username: string, subtitle: string, tone: PresenceToastTone = "online") => {
+    (
+      username: string,
+      subtitle: string,
+      tone: PresenceToastTone = "online",
+      extra?: Partial<
+        Pick<
+          PresenceToastItem,
+          "ttlMs" | "variant" | "direction" | "avatarClosedUrl" | "avatarOpenUrl"
+        >
+      >,
+    ) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const toast: PresenceToastItem = { id, username, subtitle, tone };
+      const ttlMs =
+        typeof extra?.ttlMs === "number" && extra.ttlMs > 0
+          ? extra.ttlMs
+          : 5200;
+      const toast: PresenceToastItem = {
+        id,
+        username,
+        subtitle,
+        tone,
+        ttlMs,
+        ...(extra?.variant ? { variant: extra.variant } : {}),
+        ...(extra?.direction ? { direction: extra.direction } : {}),
+        ...(extra?.avatarClosedUrl ? { avatarClosedUrl: extra.avatarClosedUrl } : {}),
+        ...(extra?.avatarOpenUrl ? { avatarOpenUrl: extra.avatarOpenUrl } : {}),
+      };
       if (isTauri) {
         void nativeBridge.pushPresenceToast(toast).catch((err) => {
           console.error("[toast-overlay] pushPresenceToast failed:", err);
@@ -983,7 +1007,7 @@ function MainApp() {
       setToasts((prev) => [...prev.slice(-3), toast]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, 5200);
+      }, ttlMs);
     },
     [isTauri],
   );
@@ -2229,12 +2253,26 @@ function MainApp() {
           ) {
             if (msg.kind === "ack") {
               void retroSounds.playAck();
-            } else if (msg.kind === "call2") {
-              void retroSounds.playCall(2);
-            } else if (msg.kind === "call3") {
-              void retroSounds.playCall(3);
+              pushPresenceToast(msg.from.username, "potwierdza odbiór", "ack", {
+                direction: "in",
+                ttlMs: 2600,
+                avatarClosedUrl: msg.from.avatarClosedUrl ?? null,
+              });
             } else {
-              void retroSounds.playCall(1);
+              const variant: 1 | 2 | 3 =
+                msg.kind === "call2" ? 2 : msg.kind === "call3" ? 3 : 1;
+              void retroSounds.playCall(variant);
+              pushPresenceToast(
+                msg.from.username,
+                "wywołuje kanał",
+                "call",
+                {
+                  direction: "in",
+                  variant,
+                  ttlMs: 3800,
+                  avatarClosedUrl: msg.from.avatarClosedUrl ?? null,
+                },
+              );
             }
           }
           break;
@@ -3038,14 +3076,22 @@ function MainApp() {
     if (!sent) {
       return false;
     }
+    const senderName = userRef.current?.username ?? "Ty";
     if (kind === "ack") {
       void retroSounds.playAck();
-    } else if (kind === "call2") {
-      void retroSounds.playCall(2);
-    } else if (kind === "call3") {
-      void retroSounds.playCall(3);
+      pushPresenceToast(senderName, "potwierdzenie wysłane", "ack", {
+        direction: "out",
+        ttlMs: 2400,
+      });
     } else {
-      void retroSounds.playCall(1);
+      const variant: 1 | 2 | 3 =
+        kind === "call2" ? 2 : kind === "call3" ? 3 : 1;
+      void retroSounds.playCall(variant);
+      pushPresenceToast(senderName, "sygnał wysłany", "call", {
+        direction: "out",
+        variant,
+        ttlMs: 3400,
+      });
     }
     return true;
   }

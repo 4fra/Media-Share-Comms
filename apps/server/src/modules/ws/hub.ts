@@ -1949,7 +1949,12 @@ export class WsHub implements WsHubCoordinator {
         type: "room:signal",
         roomId,
         kind,
-        from: { id: actor.id, username: actor.username },
+        from: {
+          id: actor.id,
+          username: actor.username,
+          ...(actor.avatarClosedUrl ? { avatarClosedUrl: actor.avatarClosedUrl } : {}),
+          ...(actor.avatarOpenUrl ? { avatarOpenUrl: actor.avatarOpenUrl } : {}),
+        },
         serverTimeMs: nowMs,
       } satisfies ServerWsMessage);
       for (const peer of conns) {
