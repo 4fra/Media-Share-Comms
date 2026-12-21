@@ -1,0 +1,181 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  PLUTOMIERZ_WS_URL,
+  loadPlutomierzCache,
+  parsePlutomierzMessage,
+  savePlutomierzCache,
+} from "../utils/plutomierz";
+
+export type PlutomierzStatus = "connecting" | "online" | "offline";
+
+export interface PlutomierzState {
+  value: number | null;
+  activeUsers: number | null;
+  status: PlutomierzStatus;
+  lastUpdatedMs: number | null;
+  reconnect: () => void;
+}
+
+const INITIAL_RECONNECT_MS = 2_000;
+const MAX_RECONNECT_MS = 30_000;
+
+export function usePlutomierz(): PlutomierzState {
+  const cachedRef = useRef(loadPlutomierzCache());
+  const [value, setValue] = useState<number | null>(cachedRef.current.value);
+  const [activeUsers, setActiveUsers] = useState<number | null>(
+    cachedRef.current.activeUsers,
+  );
+  const [lastUpdatedMs, setLastUpdatedMs] = useState<number | null>(
+    cachedRef.current.lastUpdatedMs,
+  );
+  const [status, setStatus] = useState<PlutomierzStatus>("connecting");
+
+  const socketRef = useRef<WebSocket | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const attemptRef = useRef(0);
+  const disposedRef = useRef(false);
+  const connectRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    disposedRef.current = false;
+
+    const clearTimer = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposedRef.current) {
+        return;
+      }
+      clearTimer();
+      const base = Math.min(
+        MAX_RECONNECT_MS,
+        INITIAL_RECONNECT_MS * 2 ** Math.min(attemptRef.current, 4),
+      );
+      const jitter = base * (0.85 + Math.random() * 0.3);
+      attemptRef.current += 1;
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        connectRef.current();
+      }, Math.round(jitter));
+    };
+
+    const connect = () => {
+      if (disposedRef.current) {
+        return;
+      }
+      clearTimer();
+      if (socketRef.current) {
+        const prev = socketRef.current;
+        socketRef.current = null;
+        try {
+          prev.onopen = null;
+          prev.onmessage = null;
+          prev.onerror = null;
+          prev.onclose = null;
+          prev.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
+      setStatus("connecting");
+
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(PLUTOMIERZ_WS_URL);
+      } catch {
+        setStatus("offline");
+        scheduleReconnect();
+        return;
+      }
+      socketRef.current = socket;
+
+      socket.onopen = () => {
+        if (disposedRef.current || socketRef.current !== socket) {
+          return;
+        }
+        attemptRef.current = 0;
+      };
+
+      socket.onmessage = (event) => {
+        if (disposedRef.current || socketRef.current !== socket) {
+          return;
+        }
+        const message = parsePlutomierzMessage(event.data);
+        if (!message) {
+          return;
+        }
+        if (message.kind === "pluta") {
+          const nextUpdated = Date.now();
+          setValue(message.value);
+          setLastUpdatedMs(nextUpdated);
+          setStatus("online");
+          savePlutomierzCache({
+            value: message.value,
+            activeUsers: cachedRef.current.activeUsers,
+            lastUpdatedMs: nextUpdated,
+          });
+          cachedRef.current = {
+            value: message.value,
+            activeUsers: cachedRef.current.activeUsers,
+            lastUpdatedMs: nextUpdated,
+          };
+        } else {
+          setActiveUsers(message.count);
+          cachedRef.current = {
+            ...cachedRef.current,
+            activeUsers: message.count,
+          };
+          savePlutomierzCache(cachedRef.current);
+        }
+      };
+
+      socket.onerror = () => {
+        if (disposedRef.current || socketRef.current !== socket) {
+          return;
+        }
+        setStatus("offline");
+      };
+
+      socket.onclose = () => {
+        if (disposedRef.current || socketRef.current !== socket) {
+          return;
+        }
+        socketRef.current = null;
+        setStatus("offline");
+        scheduleReconnect();
+      };
+    };
+
+    connectRef.current = connect;
+    connect();
+
+    return () => {
+      disposedRef.current = true;
+      clearTimer();
+      const socket = socketRef.current;
+      socketRef.current = null;
+      if (socket) {
+        try {
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.onclose = null;
+          socket.close();
+        } catch {
+          // Ignore close errors during teardown.
+        }
+      }
+    };
+  }, []);
+
+  const reconnect = useCallback(() => {
+    attemptRef.current = 0;
+    connectRef.current();
+  }, []);
+
+  return { value, activeUsers, status, lastUpdatedMs, reconnect };
+}

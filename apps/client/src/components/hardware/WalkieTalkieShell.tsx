@@ -14,6 +14,7 @@ import {
 } from "../../utils/antenna";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { LedPip } from "./LedPip";
+import { PlutometerGauge } from "./PlutometerGauge";
 import { TactileKey } from "./TactileKey";
 
 type ResizeDirection =
@@ -571,6 +572,8 @@ export function WalkieTalkieShell({
         ) : (
           renderAntenna(false)
         )}
+
+        <PlutometerGauge />
 
         <div className="hw-wt-knobs-group">
           <RotaryKnob
