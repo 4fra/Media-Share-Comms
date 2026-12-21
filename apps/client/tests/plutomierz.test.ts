@@ -4,6 +4,8 @@ import {
   PLUTA_DOMAIN_MIN,
   clampPlutaValue,
   formatPlutaValue,
+  PLUTOMETER_SEGMENT_COUNT,
+  buildPlutometerSegments,
   parsePlutomierzMessage,
   plutaNeedleAngleDeg,
   plutometerRatio,
@@ -55,5 +57,35 @@ describe("Plutomierz WebSocket helpers", () => {
     expect(formatPlutaValue(null)).toBe("--");
     expect(formatPlutaValue(5)).toBe("5");
     expect(formatPlutaValue(23.34)).toBe("23.3");
+  });
+});
+
+describe("Plutometer segmented LED bargraph", () => {
+  it("builds 20 segments with zone colors across the -30..50 scale", () => {
+    const segments = buildPlutometerSegments(null);
+    expect(segments).toHaveLength(PLUTOMETER_SEGMENT_COUNT);
+    expect(segments.every((seg) => !seg.lit)).toBe(true);
+    expect(segments[0]?.color).toBe("red");
+    expect(segments[2]?.color).toBe("orange");
+    expect(segments[5]?.color).toBe("yellow");
+    expect(segments[10]?.color).toBe("green");
+    expect(segments[19]?.color).toBe("mint");
+  });
+
+  it("lights segments up to the current value and none when offline", () => {
+    const low = buildPlutometerSegments(-30);
+    expect(low.filter((seg) => seg.lit)).toHaveLength(1);
+    const mid = buildPlutometerSegments(2.6);
+    expect(mid.filter((seg) => seg.lit)).toHaveLength(9);
+    const high = buildPlutometerSegments(50);
+    expect(high.filter((seg) => seg.lit)).toHaveLength(PLUTOMETER_SEGMENT_COUNT);
+    expect(buildPlutometerSegments(null).filter((seg) => seg.lit)).toHaveLength(0);
+  });
+
+  it("clamps values outside the domain when lighting segments", () => {
+    const below = buildPlutometerSegments(-999);
+    expect(below.filter((seg) => seg.lit)).toHaveLength(1);
+    const above = buildPlutometerSegments(999);
+    expect(above.filter((seg) => seg.lit)).toHaveLength(PLUTOMETER_SEGMENT_COUNT);
   });
 });

@@ -738,11 +738,11 @@ export function WalkieTalkieShell({
               </span>
             </div>
 
-            {/* Slim Top Title Bar (28px, Window Drag Region) */}
+            {/* Slim Top Title Bar (Window Drag Region) */}
             <header
               data-tauri-drag-region
               style={{
-                height: 28,
+                height: 32,
                 padding: "0 2px",
                 display: "flex",
                 alignItems: "center",

@@ -2,6 +2,7 @@ export const PLUTOMIERZ_WS_URL = "wss://api.plutomierz.ovh";
 export const PLUTA_DOMAIN_MIN = -30;
 export const PLUTA_DOMAIN_MAX = 50;
 export const PLUTOMIERZ_CACHE_KEY = "msc:plutomierzCache";
+export const PLUTOMETER_SEGMENT_COUNT = 20;
 
 export interface PlutomierzCache {
   value: number | null;
@@ -113,4 +114,51 @@ export function savePlutomierzCache(cache: PlutomierzCache): void {
   } catch {
     // Ignore storage quota or sandbox restrictions.
   }
+}
+
+export type PlutometerSegmentColor =
+  | "red"
+  | "orange"
+  | "yellow"
+  | "green"
+  | "mint";
+
+export interface PlutometerSegment {
+  index: number;
+  color: PlutometerSegmentColor;
+  lit: boolean;
+}
+
+function segmentColorForValue(value: number): PlutometerSegmentColor {
+  if (value < -20) {
+    return "red";
+  }
+  if (value < -10) {
+    return "orange";
+  }
+  if (value < 10) {
+    return "yellow";
+  }
+  if (value < 25) {
+    return "green";
+  }
+  return "mint";
+}
+
+export function buildPlutometerSegments(
+  value: number | null,
+): PlutometerSegment[] {
+  const span =
+    (PLUTA_DOMAIN_MAX - PLUTA_DOMAIN_MIN) / PLUTOMETER_SEGMENT_COUNT;
+  const clampedValue =
+    value !== null && Number.isFinite(value) ? clampPlutaValue(value) : null;
+  return Array.from({ length: PLUTOMETER_SEGMENT_COUNT }, (_, index) => {
+    const segMin = PLUTA_DOMAIN_MIN + index * span;
+    const mid = segMin + span / 2;
+    return {
+      index,
+      color: segmentColorForValue(mid),
+      lit: clampedValue !== null && clampedValue >= segMin - 0.001,
+    };
+  });
 }
