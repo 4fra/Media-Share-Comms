@@ -8,6 +8,7 @@ import { retroSounds } from "../services/retroSounds";
 export interface SubscribeEffectOverlayProps {
   onDone: () => void;
   playSound?: boolean;
+  randomPlacement?: boolean;
 }
 
 const FRAME_W = 480;
@@ -19,10 +20,19 @@ const EFFECT_DURATION_MS = 4950;
 export function SubscribeEffectOverlay({
   onDone,
   playSound = false,
+  randomPlacement = false,
 }: SubscribeEffectOverlayProps) {
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [freePosition] = useState<{ left: string; top: string } | null>(() => {
+    if (!randomPlacement) {
+      return null;
+    }
+    const leftPct = 4 + Math.random() * 62;
+    const topPct = 4 + Math.random() * 64;
+    return { left: `${leftPct.toFixed(1)}vw`, top: `${topPct.toFixed(1)}vh` };
+  });
 
   useEffect(() => {
     if (playSound) {
@@ -123,7 +133,11 @@ export function SubscribeEffectOverlay({
   }, []);
 
   const overlay = (
-    <div className="hw-subscribe-fx" aria-hidden="true">
+    <div
+      className={`hw-subscribe-fx${freePosition ? " hw-subscribe-fx--free" : ""}`}
+      style={freePosition ?? undefined}
+      aria-hidden="true"
+    >
       <canvas
         ref={canvasRef}
         width={FRAME_W}
@@ -198,7 +212,8 @@ export function SubscribeEffectWindow() {
     <SubscribeEffectOverlay
       key={triggerId}
       onDone={() => {
-        // The main window hides/destroys this overlay window after the effect.
+        setTriggerId(null);
+        void nativeBridge.hideSubscribeOverlay();
       }}
     />
   );

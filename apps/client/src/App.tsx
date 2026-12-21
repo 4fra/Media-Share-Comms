@@ -193,9 +193,8 @@ function MainApp() {
 
   // --- Auth & connection state ---
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
-  const [subscribeEffectSeq, setSubscribeEffectSeq] = useState(0);
+  const [subscribeEffects, setSubscribeEffects] = useState<number[]>([]);
   const subscribeTriggerSeqRef = useRef(0);
-  const subscribeHideTimerRef = useRef<number | null>(null);
   const [token, setToken] = useState<string | null>(() => loadAuthToken());
   const [user, setUser] = useState<UserPublic | null>(null);
   const [startupAuthState, setStartupAuthState] = useState<StartupAuthState>(() => {
@@ -3055,28 +3054,13 @@ function MainApp() {
     const nextId = (subscribeTriggerSeqRef.current += 1);
     void retroSounds.playSubscribe();
     if (isTauri) {
-      if (subscribeHideTimerRef.current !== null) {
-        window.clearTimeout(subscribeHideTimerRef.current);
-        subscribeHideTimerRef.current = null;
-      }
-      void nativeBridge
-        .pushSubscribeOverlay({ id: nextId })
-        .then(() => {
-          if (subscribeHideTimerRef.current !== null) {
-            window.clearTimeout(subscribeHideTimerRef.current);
-          }
-          subscribeHideTimerRef.current = window.setTimeout(() => {
-            subscribeHideTimerRef.current = null;
-            void nativeBridge.hideSubscribeOverlay();
-          }, 5000);
-        })
-        .catch(() => {
-          // Fallback to the in-window effect if the native window cannot open.
-          setSubscribeEffectSeq(nextId);
-        });
+      void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch(() => {
+        // Fallback to the in-window effect if the native window cannot open.
+        setSubscribeEffects((prev) => [...prev, nextId]);
+      });
       return;
     }
-    setSubscribeEffectSeq(nextId);
+    setSubscribeEffects((prev) => [...prev, nextId]);
   }
 
   async function handleToggleAutostart(enabled: boolean) {
@@ -4371,12 +4355,18 @@ function MainApp() {
         />
       )}
 
-      {!isTauri && subscribeEffectSeq > 0 && (
-        <SubscribeEffectOverlay
-          key={subscribeEffectSeq}
-          onDone={() => setSubscribeEffectSeq(0)}
-        />
-      )}
+      {!isTauri &&
+        subscribeEffects.map((effectId) => (
+          <SubscribeEffectOverlay
+            key={effectId}
+            randomPlacement
+            onDone={() =>
+              setSubscribeEffects((prev) =>
+                prev.filter((id) => id !== effectId),
+              )
+            }
+          />
+        ))}
     </main>
   );
 }

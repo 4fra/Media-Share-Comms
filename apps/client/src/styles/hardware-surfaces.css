@@ -518,7 +518,7 @@ body:not(.overlay-mode) #root {
 /* === Walkie-Talkie DMR Handheld Shell === */
 .hw-wt-shell {
   position: relative;
-  --hw-wt-left-rail: 64px;
+  --hw-wt-left-rail: 30px;
   --hw-wt-right-rail: 12px;
   width: 100vw;
   height: 100vh;
@@ -876,40 +876,7 @@ body:not(.overlay-mode) #root {
   justify-content: flex-start;
   background: transparent;
   z-index: 3;
-}
-
-/* Molded side wall of the radio chassis behind the minimal side keys */
-.hw-wt-left-rail::before {
-  content: "";
-  position: absolute;
-  top: 16px;
-  bottom: 14px;
-  left: 10px;
-  right: -2px;
-  border-radius: 11px 0 0 18px;
-  background-color: #191d22;
-  background-image:
-          linear-gradient(
-                  180deg,
-                  rgba(255, 255, 255, 0.1) 0%,
-                  rgba(255, 255, 255, 0.02) 14%,
-                  rgba(0, 0, 0, 0.22) 100%
-          ),
-          linear-gradient(
-                  90deg,
-                  rgba(0, 0, 0, 0.42) 0%,
-                  rgba(255, 255, 255, 0.06) 30%,
-                  rgba(255, 255, 255, 0.03) 64%,
-                  rgba(0, 0, 0, 0.34) 100%
-          );
-  border: 2px solid #080a0c;
-  border-left-color: #060708;
-  border-right: none;
-  box-shadow:
-          inset 2px 0 2px rgba(255, 255, 255, 0.14),
-          inset -4px 0 7px rgba(0, 0, 0, 0.56),
-          -3px 3px 8px rgba(0, 0, 0, 0.55);
-  z-index: 0;
+  overflow: visible;
 }
 
 .hw-wt-side-ptt-column {
@@ -922,52 +889,53 @@ body:not(.overlay-mode) #root {
   z-index: 2;
 }
 
-/* Minimal slim side-key stack — placed on the empty side wall below the PTT key */
+/* Slim protruding side keys integrated into the chassis left edge below PTT */
 .hw-side-keys {
   position: absolute;
-  top: 190px;
+  top: 194px;
   right: 0;
-  z-index: 3;
-  width: 30px;
+  z-index: 4;
+  width: 22px;
   padding: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  gap: 11px;
 }
 
 .hw-side-key {
   position: relative;
-  width: 28px;
-  height: 30px;
-  padding: 2px 1px 2px;
+  width: 20px;
+  height: 25px;
+  padding: 1px 1px 2px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 1px;
-  border-radius: 5px 2px 2px 5px;
+  border-radius: 6px 0 0 6px;
   border: 1px solid #080a0c;
   border-right: none;
   background:
           repeating-linear-gradient(
                   180deg,
-                  rgba(0, 0, 0, 0.16) 0px,
-                  rgba(0, 0, 0, 0.16) 1px,
-                  rgba(255, 255, 255, 0.065) 1px,
-                  rgba(255, 255, 255, 0.065) 2px
+                  rgba(0, 0, 0, 0.2) 0px,
+                  rgba(0, 0, 0, 0.2) 1px,
+                  rgba(255, 255, 255, 0.07) 1px,
+                  rgba(255, 255, 255, 0.07) 2px
           ),
-          linear-gradient(90deg, #454d57 0%, #2f353d 55%, #20252b 100%);
-  color: #cfd6dd;
+          linear-gradient(90deg, #4a525c 0%, #2d333a 55%, #1d2126 100%);
+  color: #c7ced6;
   font-family: var(--hw-font-mono);
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
+  overflow: hidden;
   box-shadow:
-          inset 1px 1px 1px rgba(255, 255, 255, 0.22),
+          inset 1px 1px 1px rgba(255, 255, 255, 0.2),
           inset 0 -2px 2px rgba(0, 0, 0, 0.5),
-          -2px 2px 4px rgba(0, 0, 0, 0.55);
+          -2px 2px 4px rgba(0, 0, 0, 0.58);
   transition: transform 40ms ease, filter 80ms ease, box-shadow 40ms ease;
 }
 
@@ -995,62 +963,49 @@ body:not(.overlay-mode) #root {
   outline-offset: 1px;
 }
 
-/* Subtle accent only — same rubber body as PTT, just tinted label/LED */
+/* Same dark rubber body for all keys — only the silkscreen accent differs */
 .hw-side-key--amber {
   color: #ffd27d;
-  background:
-          repeating-linear-gradient(
-                  180deg,
-                  rgba(0, 0, 0, 0.16) 0px,
-                  rgba(0, 0, 0, 0.16) 1px,
-                  rgba(255, 255, 255, 0.065) 1px,
-                  rgba(255, 255, 255, 0.065) 2px
-          ),
-          linear-gradient(90deg, #574424 0%, #3b2d18 55%, #281e0f 100%);
 }
 
 .hw-side-key--red {
   color: #ff9d96;
-  background:
-          repeating-linear-gradient(
-                  180deg,
-                  rgba(0, 0, 0, 0.16) 0px,
-                  rgba(0, 0, 0, 0.16) 1px,
-                  rgba(255, 255, 255, 0.065) 1px,
-                  rgba(255, 255, 255, 0.065) 2px
-          ),
-          linear-gradient(90deg, #5a2c2c 0%, #3c1e1e 55%, #271313 100%);
 }
 
 .hw-side-key .hw-led-socket {
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
+  border-width: 0.5px;
 }
 
 .hw-side-key .hw-led-lens {
-  width: 4px;
-  height: 4px;
+  width: 2.5px;
+  height: 2.5px;
+}
+
+.hw-side-key .hw-led-lens::after {
+  display: none;
 }
 
 .hw-side-key-glyph {
   font-family: var(--hw-font-sans);
-  font-size: 9px;
-  line-height: 0.9;
+  font-size: 6px;
+  line-height: 1;
   font-weight: 800;
 }
 
 .hw-side-key-glyph--bell {
-  font-size: 9px;
+  font-size: 6px;
   line-height: 1;
   filter: saturate(0.9);
 }
 
 .hw-side-key-label {
   font-family: var(--hw-font-mono);
-  font-size: 6px;
-  line-height: 1.05;
+  font-size: 4.5px;
+  line-height: 1;
   font-weight: 800;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.02em;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -2200,6 +2155,19 @@ body:not(.overlay-mode) #root {
   align-items: center;
   justify-content: center;
   pointer-events: none;
+}
+
+.hw-subscribe-fx--free {
+  inset: auto;
+  width: min(380px, 36vw);
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.hw-subscribe-fx--free .hw-subscribe-canvas {
+  width: 100%;
+  height: auto;
+  max-height: none;
 }
 
 body.subscribe-overlay-mode .hw-subscribe-canvas {

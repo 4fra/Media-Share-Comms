@@ -5,6 +5,7 @@
 //! stealing focus, and destroyed once the effect finishes so zero idle WebViews
 //! are retained.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,18 +29,25 @@ pub const SUBSCRIBE_OVERLAY_CLEAR_EVENT: &str = "subscribe_overlay:clear";
 pub const SUBSCRIBE_OVERLAY_WIDTH_LOGICAL: u32 = 520;
 pub const SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL: u32 = 292;
 pub const SUBSCRIBE_OVERLAY_MARGIN_LOGICAL: i32 = 16;
+pub const MAX_CONCURRENT_SUBSCRIBE_WINDOWS: usize = 6;
 
 pub fn is_subscribe_overlay_window_label(label: &str) -> bool {
     label == SUBSCRIBE_OVERLAY_WINDOW_LABEL
         || label.starts_with(SUBSCRIBE_OVERLAY_LABEL_PREFIX)
 }
 
+#[derive(Clone)]
+struct ActiveSubscribeWindow {
+    trigger: serde_json::Value,
+    rect: Rect,
+    seq: u64,
+}
+
 #[derive(Default)]
 pub struct SubscribeOverlayState {
     lifecycle_lock: Mutex<()>,
-    active_label: Mutex<Option<String>>,
+    active: Mutex<HashMap<String, ActiveSubscribeWindow>>,
     next_seq: AtomicU64,
-    pending_trigger: Mutex<Option<serde_json::Value>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -92,6 +100,7 @@ pub fn compute_random_subscribe_position(
     height: u32,
     margin_px: i32,
     main_rect: Option<Rect>,
+    occupied: &[Rect],
     seed: u64,
 ) -> (i32, i32) {
     let margin = i64::from(margin_px.max(0));
@@ -109,7 +118,7 @@ pub fn compute_random_subscribe_position(
 
     let mut rng = seed;
     let mut fallback = (left as i32, top as i32);
-    for attempt in 0..48u32 {
+    for attempt in 0..200u32 {
         let x = left + (next_rand(&mut rng) % span_x) as i64;
         let y = top + (next_rand(&mut rng) % span_y) as i64;
         let candidate = Rect {
@@ -122,7 +131,8 @@ pub fn compute_random_subscribe_position(
             .as_ref()
             .map(|main| candidate.overlaps(main))
             .unwrap_or(false);
-        if !overlaps_main {
+        let overlaps_occupied = occupied.iter().any(|rect| candidate.overlaps(rect));
+        if !overlaps_main && !overlaps_occupied {
             return (candidate.x, candidate.y);
         }
         if attempt == 0 {
@@ -130,9 +140,47 @@ pub fn compute_random_subscribe_position(
         }
     }
 
-    // Main window occupies nearly the whole monitor — fall back to a clamped
-    // corner farthest from the main window's center so the effect stays visible.
+    // Random rejection can miss tight free pockets when several effects are
+    // already on screen; scan rectangle-aligned candidate slots as a fallback.
+    let gap = 10i64;
+    let mut candidate_xs: Vec<i64> = vec![left, right, (left + right) / 2];
+    let mut candidate_ys: Vec<i64> = vec![top, bottom, (top + bottom) / 2];
+    let mut blocked: Vec<Rect> = occupied.to_vec();
     if let Some(main) = main_rect {
+        blocked.push(main);
+    }
+    for rect in &blocked {
+        candidate_xs.push((i64::from(rect.right()) + gap).clamp(left, right));
+        candidate_xs.push((i64::from(rect.x) - i64::from(width) - gap).clamp(left, right));
+        candidate_ys.push((rect.bottom() + gap).clamp(top, bottom));
+        candidate_ys.push((i64::from(rect.y) - i64::from(height) - gap).clamp(top, bottom));
+    }
+    candidate_xs.sort_unstable();
+    candidate_xs.dedup();
+    candidate_ys.sort_unstable();
+    candidate_ys.dedup();
+    let mut valid_slots: Vec<(i32, i32)> = Vec::new();
+    for &x in &candidate_xs {
+        for &y in &candidate_ys {
+            let candidate = Rect {
+                x: x as i32,
+                y: y as i32,
+                width,
+                height,
+            };
+            if !blocked.iter().any(|rect| candidate.overlaps(rect)) {
+                valid_slots.push((candidate.x, candidate.y));
+            }
+        }
+    }
+    if !valid_slots.is_empty() {
+        let pick = (next_rand(&mut rng) as usize) % valid_slots.len();
+        return valid_slots[pick];
+    }
+
+    // Main window occupies nearly the whole monitor — fall back to a clamped
+    // corner farthest from blocked rects so the effect stays visible.
+    if let Some(main) = main_rect.or_else(|| occupied.first().copied()) {
         let center_x = i64::from(main.x) + i64::from(main.width) / 2;
         let center_y = i64::from(main.y) + i64::from(main.height) / 2;
         let mut best = fallback;
@@ -222,19 +270,37 @@ fn random_seed(seq: u64) -> u64 {
     seed
 }
 
-fn place_subscribe_overlay(window: &WebviewWindow, app: &AppHandle, seq: u64) {
-    let Some((monitor, raw_scale)) = pick_target_monitor_and_scale(window) else {
-        return;
+fn place_subscribe_overlay(
+    window: &WebviewWindow,
+    app: &AppHandle,
+    seq: u64,
+    occupied: &[Rect],
+) -> Rect {
+    let ui_scale = crate::ui_scale::current_scale(app);
+    let ui_scale = if ui_scale.is_finite() && ui_scale > 0.25 {
+        ui_scale
+    } else {
+        1.0
+    };
+
+    let (monitor, raw_scale) = match pick_target_monitor_and_scale(window) {
+        Some(pair) => pair,
+        None => {
+            let width = ((f64::from(SUBSCRIBE_OVERLAY_WIDTH_LOGICAL) * ui_scale).round() as u32)
+                .max(1);
+            let height = ((f64::from(SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL) * ui_scale).round() as u32)
+                .max(1);
+            return Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+        }
     };
 
     let display_scale = if raw_scale.is_finite() && raw_scale > 0.25 {
         raw_scale
-    } else {
-        1.0
-    };
-    let ui_scale = crate::ui_scale::current_scale(app);
-    let ui_scale = if ui_scale.is_finite() && ui_scale > 0.25 {
-        ui_scale
     } else {
         1.0
     };
@@ -250,9 +316,16 @@ fn place_subscribe_overlay(window: &WebviewWindow, app: &AppHandle, seq: u64) {
         height,
         margin,
         main_rect,
+        occupied,
         random_seed(seq),
     );
 
+    let rect = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
     crate::overlay::apply_position_best_effort(
         window,
         OverlayPosition {
@@ -263,6 +336,7 @@ fn place_subscribe_overlay(window: &WebviewWindow, app: &AppHandle, seq: u64) {
             target_area_logical: None,
         },
     );
+    rect
 }
 
 fn create_subscribe_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
@@ -314,10 +388,16 @@ pub fn init_subscribe_overlay(_app: &AppHandle) -> tauri::Result<()> {
 /// webview never misses the event that spawned it.
 pub fn get_subscribe_overlay_trigger(
     app: &AppHandle,
-    _window: &WebviewWindow,
+    window: &WebviewWindow,
 ) -> Option<serde_json::Value> {
-    app.try_state::<SubscribeOverlayState>()
-        .and_then(|state| state.pending_trigger.lock().ok().and_then(|g| g.clone()))
+    let label = window.label();
+    app.try_state::<SubscribeOverlayState>().and_then(|state| {
+        state
+            .active
+            .lock()
+            .ok()
+            .and_then(|active| active.get(label).map(|slot| slot.trigger.clone()))
+    })
 }
 
 /// Lazily creates/reuses the separate always-on-top subscribe effect window,
@@ -335,42 +415,65 @@ pub fn push_subscribe_overlay(
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
-    if let Ok(mut pending) = state.pending_trigger.lock() {
-        *pending = Some(payload.clone());
+    // Limit concurrent effect windows by evicting the oldest one.
+    let evicted: Vec<String> = {
+        let active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active.len() >= MAX_CONCURRENT_SUBSCRIBE_WINDOWS {
+            active
+                .iter()
+                .min_by_key(|(_, slot)| slot.seq)
+                .map(|(label, _)| label.clone())
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    for label in evicted {
+        let removed = state
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&label);
+        if removed.is_some() {
+            let _ = app.emit_to(&label, SUBSCRIBE_OVERLAY_CLEAR_EVENT, &serde_json::json!({}));
+            if let Some(effect_window) = app.get_webview_window(&label) {
+                let _ = hide_window_platform(&effect_window);
+            }
+            schedule_window_destroy(app.clone(), label);
+        }
     }
 
-    let existing_label = state
-        .active_label
+    let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let label = format!("{SUBSCRIBE_OVERLAY_LABEL_PREFIX}{seq}");
+    let occupied: Vec<Rect> = state
+        .active
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
+        .values()
+        .map(|slot| slot.rect)
+        .collect();
 
-    let (seq, label, effect_window) = if let Some(lbl) = existing_label {
-        if let Some(win) = app.get_webview_window(&lbl) {
-            let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            (seq, lbl, win)
-        } else {
-            let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            let new_label = format!("{SUBSCRIBE_OVERLAY_LABEL_PREFIX}{seq}");
-            let win = create_subscribe_overlay_window(app, &new_label)?;
-            *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(new_label.clone());
-            (seq, new_label, win)
-        }
-    } else {
-        let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let new_label = format!("{SUBSCRIBE_OVERLAY_LABEL_PREFIX}{seq}");
-        let win = create_subscribe_overlay_window(app, &new_label)?;
-        *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
-        (seq, new_label, win)
-    };
-
+    let effect_window = create_subscribe_overlay_window(app, &label)?;
     let ui_scale = crate::ui_scale::current_scale(app);
     let _ = effect_window.set_zoom(ui_scale);
-    place_subscribe_overlay(&effect_window, app, seq);
+    let rect = place_subscribe_overlay(&effect_window, app, seq, &occupied);
+    state.active.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        label.clone(),
+        ActiveSubscribeWindow {
+            trigger: payload.clone(),
+            rect,
+            seq,
+        },
+    );
+
     let _ = effect_window.set_always_on_top(true);
     let _ = effect_window.set_skip_taskbar(true);
-    show_click_through_overlay_without_focus(&effect_window)?;
+    if let Err(err) = show_click_through_overlay_without_focus(&effect_window) {
+        state.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+        schedule_window_destroy(app.clone(), label);
+        return Err(err);
+    }
     let _ = app.emit_to(&label, SUBSCRIBE_OVERLAY_TRIGGER_EVENT, &payload);
 
     Ok(())
@@ -382,31 +485,29 @@ pub fn hide_subscribe_overlay(
     app: &AppHandle,
     caller_label: Option<&str>,
 ) -> Result<(), String> {
-    let label_to_destroy = if let Some(state) = app.try_state::<SubscribeOverlayState>() {
+    let labels_to_destroy: Vec<String> = if let Some(state) = app.try_state::<SubscribeOverlayState>() {
         let _guard = state
             .lifecycle_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let mut active = state
-            .active_label
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
+        let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(caller) = caller_label {
-            if is_subscribe_overlay_window_label(caller) && active.as_deref() != Some(caller) {
+            if !is_subscribe_overlay_window_label(caller) {
                 return Ok(());
             }
+            if active.remove(caller).is_some() {
+                vec![caller.to_string()]
+            } else {
+                Vec::new()
+            }
+        } else {
+            active.drain().map(|(label, _)| label).collect()
         }
-
-        if let Ok(mut pending) = state.pending_trigger.lock() {
-            *pending = None;
-        }
-        active.take()
     } else {
-        None
+        Vec::new()
     };
 
-    if let Some(label) = label_to_destroy {
+    for label in labels_to_destroy {
         let _ = app.emit_to(&label, SUBSCRIBE_OVERLAY_CLEAR_EVENT, &serde_json::json!({}));
         if let Some(effect_window) = app.get_webview_window(&label) {
             let _ = hide_window_platform(&effect_window);
@@ -440,6 +541,7 @@ mod tests {
                 SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL,
                 SUBSCRIBE_OVERLAY_MARGIN_LOGICAL,
                 None,
+                &[],
                 seed,
             );
             assert!(x >= SUBSCRIBE_OVERLAY_MARGIN_LOGICAL);
@@ -465,6 +567,7 @@ mod tests {
                 SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL,
                 SUBSCRIBE_OVERLAY_MARGIN_LOGICAL,
                 Some(main),
+                &[],
                 seed,
             );
             let candidate = Rect {
@@ -477,6 +580,47 @@ mod tests {
             positions.insert((x, y));
         }
         assert!(positions.len() > 1, "positions should vary between clicks");
+    }
+
+    #[test]
+    fn multiple_subscribe_windows_avoid_each_other() {
+        let main = Rect {
+            x: 860,
+            y: 440,
+            width: 200,
+            height: 200,
+        };
+        let mut occupied: Vec<Rect> = Vec::new();
+        let mut seen_positions = std::collections::HashSet::new();
+        for seq in 1..=4u64 {
+            let (x, y) = compute_random_subscribe_position(
+                monitor(),
+                SUBSCRIBE_OVERLAY_WIDTH_LOGICAL,
+                SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL,
+                SUBSCRIBE_OVERLAY_MARGIN_LOGICAL,
+                Some(main),
+                &occupied,
+                100 + seq,
+            );
+            let rect = Rect {
+                x,
+                y,
+                width: SUBSCRIBE_OVERLAY_WIDTH_LOGICAL,
+                height: SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL,
+            };
+            assert!(!rect.overlaps(&main));
+            for existing in &occupied {
+                assert!(
+                    !rect.overlaps(existing),
+                    "seq {seq} rect {:?} overlapped existing {:?}; occupied={:?}",
+                    rect,
+                    existing,
+                    occupied
+                );
+            }
+            assert!(seen_positions.insert((x, y)));
+            occupied.push(rect);
+        }
     }
 
     #[test]
@@ -493,6 +637,7 @@ mod tests {
             SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL,
             SUBSCRIBE_OVERLAY_MARGIN_LOGICAL,
             Some(fullscreen_main),
+            &[],
             42,
         );
         // Still clamped to a valid monitor corner.
