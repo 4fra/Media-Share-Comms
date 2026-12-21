@@ -376,3 +376,22 @@ export function isMediaExpired(
   }
   return expMs <= nowMs;
 }
+/**
+ * Returns the most recent non-expired clip that has already been played in the
+ * room history (history is ordered newest-first by the server).
+ */
+export function selectLastPlayedEntry(
+  history: readonly QueueEntry[],
+  nowMs: number = Date.now(),
+): QueueEntry | null {
+  for (const entry of history) {
+    if (entry.status !== "played") {
+      continue;
+    }
+    if (isMediaExpired(entry.media.expiresAt, nowMs)) {
+      continue;
+    }
+    return entry;
+  }
+  return null;
+}

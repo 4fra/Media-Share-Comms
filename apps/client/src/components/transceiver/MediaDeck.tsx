@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   CHAT_MESSAGE_MAX_LENGTH,
+  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
@@ -30,12 +31,17 @@ import { useMediaRecorder } from "../../hooks/useMediaRecorder";
 import { blobToBase64 } from "../../utils/liveStreamPlayer";
 import type { LiveStreamKind } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
+import { retroSounds } from "../../services/retroSounds";
 import {
   extractWaveformFromAudioFile,
   sliceWaveformForTrim,
 } from "../../utils/audioWaveform";
 import { extractPastedMedia } from "../../utils/clipboardMedia";
-import { clampImageDisplaySec } from "../../utils/mediaLimits";
+import {
+  clampImageDisplaySec,
+  countUserActiveSlots,
+  selectLastPlayedEntry,
+} from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
 import type { UploadBatchItem } from "../../utils/uploadBatch";
@@ -393,6 +399,25 @@ export function MediaDeck({
       activeRoom?.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
     ),
   );
+
+  const lastPlayedEntry = useMemo(
+    () => selectLastPlayedEntry(history),
+    [history],
+  );
+  const userQueueSlots = countUserActiveSlots(queue, currentUser.id);
+  const replaySlotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
+  const replayBusy = replayingId !== null;
+  const replayDisabled =
+    !activeRoom || !lastPlayedEntry || replayBusy || replaySlotsFull;
+  const replayTitle = !activeRoom
+    ? "Dołącz do kanału, aby odtwarzać ponownie"
+    : !lastPlayedEntry
+      ? "Brak ostatniego zagranego klipu w historii"
+      : replaySlotsFull
+        ? `Limit ${MAX_QUEUE_PER_USER} aktywnych klipów w kolejce`
+        : replayBusy
+          ? "Dodawanie do kolejki..."
+          : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
 
   const videoRecorder = useMediaRecorder({
     mode: "video",
@@ -3858,6 +3883,32 @@ export function MediaDeck({
           />
           <span>MSG</span>
         </div>
+
+        <TactileKey
+          type="button"
+          disabled={replayDisabled}
+          onClick={() => {
+            if (replayDisabled || !lastPlayedEntry) {
+              return;
+            }
+            retroSounds.playClick();
+            onReplayHistoryItem(lastPlayedEntry);
+          }}
+          aria-label="Odtwórz ponownie ostatni zagrany klip"
+          title={replayTitle}
+          style={{
+            width: 104,
+            minHeight: 34,
+            height: 34,
+            padding: "0 8px",
+            fontSize: 9.5,
+            letterSpacing: "0.08em",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
+          {replayBusy ? "↻ ..." : "↻ OSTATNI"}
+        </TactileKey>
       </div>
     </div>
   );
