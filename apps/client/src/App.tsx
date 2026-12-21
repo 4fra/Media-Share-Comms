@@ -70,6 +70,11 @@ import {
 } from "./components/SubscribeEffectOverlay";
 import { useUploadBatch } from "./hooks/useUploadBatch";
 import { extractDroppedFiles } from "./utils/uploadBatch";
+import {
+  evaluateSubscribeLimit,
+  SUBSCRIBE_MAX_CONCURRENT,
+  SUBSCRIBE_MAX_PER_WINDOW,
+} from "./utils/subscribeLimits";
 import type {
   HandheldLcdTab,
   IncomingDropFile,
@@ -199,6 +204,7 @@ function MainApp() {
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
   const [subscribeEffects, setSubscribeEffects] = useState<number[]>([]);
   const subscribeTriggerSeqRef = useRef(0);
+  const subscribeSendTimesRef = useRef<number[]>([]);
   const [token, setToken] = useState<string | null>(() => loadAuthToken());
   const [user, setUser] = useState<UserPublic | null>(null);
   const [startupAuthState, setStartupAuthState] = useState<StartupAuthState>(() => {
@@ -3145,10 +3151,58 @@ function MainApp() {
   }
 
   function handleTriggerSubscribe(): void {
+    const nowMs = Date.now();
+    const activeCount = isTauri ? 0 : subscribeEffects.length;
+    const check = evaluateSubscribeLimit(
+      subscribeSendTimesRef.current,
+      activeCount,
+      nowMs,
+    );
+    subscribeSendTimesRef.current = check.recent;
+    if (!check.allowed) {
+      retroSounds.playErrorBonk();
+      if (check.reason === "active") {
+        showTransientNotice(
+          `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
+          3000,
+        );
+      } else {
+        showTransientNotice(
+          `Limit SUBSCRIBE: odczekaj ${check.retryAfterSec}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
+          3000,
+        );
+      }
+      return;
+    }
+
     const nextId = (subscribeTriggerSeqRef.current += 1);
+    const previousTimes = subscribeSendTimesRef.current;
+    const nextTimes = [...previousTimes, nowMs];
+    subscribeSendTimesRef.current = nextTimes;
     void retroSounds.playSubscribe();
     if (isTauri) {
-      void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch(() => {
+      void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch((err: unknown) => {
+        const message =
+          err instanceof Error ? err.message : typeof err === "string" ? err : "";
+        if (message.includes("SUBSCRIBE_LIMIT_ACTIVE")) {
+          subscribeSendTimesRef.current = previousTimes;
+          retroSounds.playErrorBonk();
+          showTransientNotice(
+            `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
+            3000,
+          );
+          return;
+        }
+        if (message.includes("SUBSCRIBE_RATE_LIMIT")) {
+          subscribeSendTimesRef.current = previousTimes;
+          const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
+          retroSounds.playErrorBonk();
+          showTransientNotice(
+            `Limit SUBSCRIBE: odczekaj ${Number.isFinite(retrySec) ? retrySec : 60}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
+            3000,
+          );
+          return;
+        }
         // Fallback to the in-window effect if the native window cannot open.
         setSubscribeEffects((prev) => [...prev, nextId]);
       });

@@ -30,6 +30,8 @@ pub const SUBSCRIBE_OVERLAY_WIDTH_LOGICAL: u32 = 520;
 pub const SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL: u32 = 292;
 pub const SUBSCRIBE_OVERLAY_MARGIN_LOGICAL: i32 = 16;
 pub const MAX_CONCURRENT_SUBSCRIBE_WINDOWS: usize = 6;
+pub const SUBSCRIBE_RATE_LIMIT_MAX_SENDS: usize = 6;
+pub const SUBSCRIBE_RATE_LIMIT_WINDOW_MS: u64 = 60_000;
 
 pub fn is_subscribe_overlay_window_label(label: &str) -> bool {
     label == SUBSCRIBE_OVERLAY_WINDOW_LABEL
@@ -40,7 +42,6 @@ pub fn is_subscribe_overlay_window_label(label: &str) -> bool {
 struct ActiveSubscribeWindow {
     trigger: serde_json::Value,
     rect: Rect,
-    seq: u64,
 }
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ pub struct SubscribeOverlayState {
     lifecycle_lock: Mutex<()>,
     active: Mutex<HashMap<String, ActiveSubscribeWindow>>,
     next_seq: AtomicU64,
+    recent_sends: Mutex<Vec<u64>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +92,36 @@ fn next_rand(state: &mut u64) -> u64 {
     x ^= x >> 27;
     *state = x;
     x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+pub fn has_concurrent_subscribe_capacity(active_count: usize) -> bool {
+    active_count < MAX_CONCURRENT_SUBSCRIBE_WINDOWS
+}
+
+/// Enforces max 6 SUBSCRIBE sends in a rolling 60-second window.
+/// Returns `Err(retry_ms)` with the remaining wait time when blocked.
+pub fn evaluate_subscribe_rate_limit(
+    recent_sends: &mut Vec<u64>,
+    now_ms: u64,
+) -> Result<(), u64> {
+    recent_sends.retain(|ts| now_ms.saturating_sub(*ts) < SUBSCRIBE_RATE_LIMIT_WINDOW_MS);
+    recent_sends.sort_unstable();
+    if recent_sends.len() >= SUBSCRIBE_RATE_LIMIT_MAX_SENDS {
+        let oldest = recent_sends[0];
+        let elapsed = now_ms.saturating_sub(oldest);
+        let retry_ms = SUBSCRIBE_RATE_LIMIT_WINDOW_MS
+            .saturating_sub(elapsed)
+            .max(1);
+        return Err(retry_ms);
+    }
+    Ok(())
+}
+
+fn current_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Picks a random on-screen position inside the monitor work area, trying to
@@ -415,32 +447,29 @@ pub fn push_subscribe_overlay(
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
-    // Limit concurrent effect windows by evicting the oldest one.
-    let evicted: Vec<String> = {
-        let active = state.active.lock().unwrap_or_else(|e| e.into_inner());
-        if active.len() >= MAX_CONCURRENT_SUBSCRIBE_WINDOWS {
-            active
-                .iter()
-                .min_by_key(|(_, slot)| slot.seq)
-                .map(|(label, _)| label.clone())
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
+    let now_ms = current_time_ms();
+    {
+        let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+        let stale: Vec<String> = active
+            .keys()
+            .filter(|label| app.get_webview_window(label).is_none())
+            .cloned()
+            .collect();
+        for label in stale {
+            active.remove(&label);
         }
-    };
-    for label in evicted {
-        let removed = state
-            .active
+        if !has_concurrent_subscribe_capacity(active.len()) {
+            return Err("SUBSCRIBE_LIMIT_ACTIVE".to_string());
+        }
+    }
+    {
+        let mut recent = state
+            .recent_sends
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&label);
-        if removed.is_some() {
-            let _ = app.emit_to(&label, SUBSCRIBE_OVERLAY_CLEAR_EVENT, &serde_json::json!({}));
-            if let Some(effect_window) = app.get_webview_window(&label) {
-                let _ = hide_window_platform(&effect_window);
-            }
-            schedule_window_destroy(app.clone(), label);
+            .unwrap_or_else(|e| e.into_inner());
+        if let Err(retry_ms) = evaluate_subscribe_rate_limit(&mut recent, now_ms) {
+            let retry_sec = ((retry_ms + 999) / 1000).max(1);
+            return Err(format!("SUBSCRIBE_RATE_LIMIT:{retry_sec}"));
         }
     }
 
@@ -463,7 +492,6 @@ pub fn push_subscribe_overlay(
         ActiveSubscribeWindow {
             trigger: payload.clone(),
             rect,
-            seq,
         },
     );
 
@@ -475,6 +503,10 @@ pub fn push_subscribe_overlay(
         return Err(err);
     }
     let _ = app.emit_to(&label, SUBSCRIBE_OVERLAY_TRIGGER_EVENT, &payload);
+    if let Ok(mut recent) = state.recent_sends.lock() {
+        recent.push(now_ms);
+        recent.sort_unstable();
+    }
 
     Ok(())
 }
@@ -621,6 +653,30 @@ mod tests {
             assert!(seen_positions.insert((x, y)));
             occupied.push(rect);
         }
+    }
+
+    #[test]
+    fn rate_limit_allows_six_sends_per_minute_and_blocks_seventh() {
+        let mut sends: Vec<u64> = Vec::new();
+        for i in 0..6u64 {
+            assert!(evaluate_subscribe_rate_limit(&mut sends, 10_000 + i * 100).is_ok());
+            sends.push(10_000 + i * 100);
+        }
+        let err = evaluate_subscribe_rate_limit(&mut sends, 10_600).unwrap_err();
+        assert!(err > 0 && err <= SUBSCRIBE_RATE_LIMIT_WINDOW_MS);
+        // Still blocked inside the rolling window.
+        assert!(evaluate_subscribe_rate_limit(&mut sends.clone(), 40_000).is_err());
+        // After the oldest send leaves the 60s window, a new send is allowed.
+        assert!(evaluate_subscribe_rate_limit(&mut sends, 10_000 + SUBSCRIBE_RATE_LIMIT_WINDOW_MS).is_ok());
+    }
+
+    #[test]
+    fn concurrent_limit_blocks_seventh_window_without_evicting() {
+        assert!(has_concurrent_subscribe_capacity(0));
+        assert!(has_concurrent_subscribe_capacity(MAX_CONCURRENT_SUBSCRIBE_WINDOWS - 1));
+        assert!(!has_concurrent_subscribe_capacity(MAX_CONCURRENT_SUBSCRIBE_WINDOWS));
+        assert_eq!(MAX_CONCURRENT_SUBSCRIBE_WINDOWS, 6);
+        assert_eq!(SUBSCRIBE_RATE_LIMIT_MAX_SENDS, 6);
     }
 
     #[test]
