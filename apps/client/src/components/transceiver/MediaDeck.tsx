@@ -46,7 +46,9 @@ import {
   ChannelListLcdPanel,
   ChannelMembersLcdPanel,
 } from "./ChannelSidebar";
+import { ChatComposer } from "./ChatComposer";
 import { CommsTerminal } from "./CommsTerminal";
+import { DebouncedTextInput } from "./DebouncedTextInput";
 import { MicLevelMeter } from "./MicLevelMeter";
 
 export type HandheldLcdTab = "media" | "chat";
@@ -253,41 +255,6 @@ function formatTimerSec(sec: number): string {
   return `${String(min).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
-function MicGlyph({ size = 13 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-      style={{ display: "block" }}
-    >
-      <rect
-        x="5.5"
-        y="1.5"
-        width="5"
-        height="8"
-        rx="2.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M3.2 7.5C3.2 10.15 5.35 12.2 8 12.2C10.65 12.2 12.8 10.15 12.8 7.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M8 12.2V14.5M5.5 14.5H10.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
 function roundTenth(value: number): number {
   return Math.round(value * 10) / 10;
 }
@@ -359,7 +326,6 @@ export function MediaDeck({
   onLiveStop,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
-  const [chatDraft, setChatDraft] = useState("");
   const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
   const [stagedVoiceClip, setStagedVoiceClip] = useState<StagedVoiceClip | null>(
     null,
@@ -382,8 +348,6 @@ export function MediaDeck({
   const videoRecTitleRef = useRef("");
   videoRecTitleRef.current = videoRecTitle;
 
-  const linkInputRef = useRef<HTMLInputElement | null>(null);
-  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaPreviewRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const liveCameraRef = useRef<HTMLVideoElement | null>(null);
@@ -763,6 +727,11 @@ export function MediaDeck({
     };
   }, [stagedClip?.kind === "file" ? stagedClip.objectUrl : null]);
 
+  const linkInputLatestRef = useRef(linkInput);
+  useEffect(() => {
+    linkInputLatestRef.current = linkInput;
+  }, [linkInput]);
+
   const linkDetection = useMemo(
     () => analyzeMediaLinkInput(linkInput),
     [linkInput],
@@ -1034,12 +1003,13 @@ export function MediaDeck({
     if (!activeRoom || mediaSubmitting) {
       return;
     }
-    if (linkDetection.status === "detected") {
+    const currentDetection = analyzeMediaLinkInput(linkInputLatestRef.current);
+    if (currentDetection.status === "detected") {
       if (
         stagedClip?.kind !== "link" ||
-        stagedClip.url !== linkDetection.normalizedUrl
+        stagedClip.url !== currentDetection.normalizedUrl
       ) {
-        stageLinkUrl(linkDetection.normalizedUrl);
+        stageLinkUrl(currentDetection.normalizedUrl);
       }
     }
   };
@@ -1067,31 +1037,6 @@ export function MediaDeck({
       e.preventDefault();
       setLinkInput(parsed.normalizedUrl);
       stageLinkUrl(parsed.normalizedUrl);
-    }
-  };
-
-  const submitChatDraft = () => {
-    const trimmed = chatDraft.trim();
-    if (!trimmed || !activeRoom || wsStatus !== "connected") {
-      return;
-    }
-    if (onSendChatMessage(trimmed)) {
-      setChatDraft("");
-      window.requestAnimationFrame(() => {
-        chatTextareaRef.current?.focus();
-      });
-    }
-  };
-
-  const handleChatBarSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    submitChatDraft();
-  };
-
-  const handleChatKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submitChatDraft();
     }
   };
 
@@ -2742,11 +2687,13 @@ export function MediaDeck({
                   Plik
                 </TactileKey>
 
-                <input
-                  ref={linkInputRef}
+                <DebouncedTextInput
                   type="text"
                   value={linkInput}
-                  onChange={(e) => setLinkInput(e.target.value)}
+                  onValueChange={setLinkInput}
+                  onImmediateValueChange={(next) => {
+                    linkInputLatestRef.current = next;
+                  }}
                   onPaste={handleLinkInputPaste}
                   placeholder="Wklej link lub Ctrl+V..."
                   aria-label="Link do mediów"
@@ -2924,13 +2871,12 @@ export function MediaDeck({
                       >
                         Nazwa
                       </label>
-                      <input
+                      <DebouncedTextInput
                         id="staged-clip-title"
                         type="text"
                         maxLength={255}
                         value={stagedClip.title}
-                        onChange={(e) => {
-                          const nextTitle = e.target.value;
+                        onValueChange={(nextTitle) => {
                           setStagedClip((prev) =>
                             prev ? { ...prev, title: nextTitle } : prev,
                           );
@@ -3798,121 +3744,17 @@ export function MediaDeck({
               </div>
             </div>
           ) : (
-            /* MSG Bottom Screen: 2-line Textarea + Mic Button + Wyślij */
-            <form
-              onSubmit={handleChatBarSubmit}
-              style={{
-                flex: 1,
-                minHeight: 0,
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                overflow: "hidden",
-              }}
-            >
-              <div
-                className="hw-lcd-dim"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  fontSize: 9.5,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  borderBottom: "1px solid rgba(245, 166, 35, 0.16)",
-                  paddingBottom: 4,
-                  flexShrink: 0,
-                }}
-              >
-                <span>Nadajnik MSG</span>
-                <span>
-                  {wsStatus === "connected"
-                    ? "RX READY"
-                    : wsStatus === "connecting"
-                      ? "ŁĄCZENIE..."
-                      : "OFFLINE"}{" "}
-                  · {chatDraft.length}/{CHAT_MESSAGE_MAX_LENGTH}
-                </span>
-              </div>
-
-              <textarea
-                ref={chatTextareaRef}
-                rows={2}
-                value={chatDraft}
-                onChange={(e) => setChatDraft(e.target.value)}
-                onKeyDown={handleChatKeyDown}
-                maxLength={CHAT_MESSAGE_MAX_LENGTH}
-                placeholder={
-                  activeRoom && wsStatus === "connected"
-                    ? "Napisz wiadomość..."
-                    : "Łączenie z kanałem..."
-                }
-                aria-label="Treść wiadomości"
-                disabled={!activeRoom || wsStatus !== "connected"}
-                className="hw-lcd-textarea hw-lcd-scroll"
-                style={{ flex: 1, minHeight: 54 }}
-              />
-
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  flexShrink: 0,
-                }}
-              >
-                <TactileKey
-                  type="button"
-                  className={liveBroadcastMode ? "hw-key--danger" : undefined}
-                  disabled={
-                    !activeRoom || wsStatus !== "connected" || voiceSubmitting
-                  }
-                  onClick={handleStartVoiceRecording}
-                  onContextMenu={handleToggleLiveBroadcastMode}
-                  aria-label={
-                    liveBroadcastMode
-                      ? "Nadaj głosówkę na żywo"
-                      : "Nagraj wiadomość głosową"
-                  }
-                  title={
-                    liveBroadcastMode
-                      ? `Nadawaj głosówkę NA ŻYWO (maks. ${roomMaxVoiceSec}s) — PPM: przełącz tryb Live`
-                      : `Nagraj głosówkę (maks. ${roomMaxVoiceSec}s) — PPM: przełącz tryb Live`
-                  }
-                  style={{
-                    minHeight: 30,
-                    minWidth: 36,
-                    padding: "2px 9px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
-                >
-                  <MicGlyph size={14} />
-                </TactileKey>
-
-                <TactileKey
-                  type="submit"
-                  className="hw-key--amber"
-                  disabled={
-                    !activeRoom ||
-                    wsStatus !== "connected" ||
-                    chatDraft.trim().length === 0
-                  }
-                  style={{
-                    flex: 1,
-                    minHeight: 30,
-                    padding: "2px 14px",
-                    fontSize: 10,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Wyślij
-                </TactileKey>
-              </div>
-            </form>
+            /* MSG Bottom Screen: isolated composer keeps typing cheap */
+            <ChatComposer
+              activeRoom={activeRoom}
+              wsStatus={wsStatus}
+              liveBroadcastMode={liveBroadcastMode}
+              voiceSubmitting={voiceSubmitting}
+              roomMaxVoiceSec={roomMaxVoiceSec}
+              onSendChatMessage={onSendChatMessage}
+              onStartVoiceRecording={handleStartVoiceRecording}
+              onToggleLiveBroadcastMode={handleToggleLiveBroadcastMode}
+            />
           )}
         </div>
       </LcdBay>

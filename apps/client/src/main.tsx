@@ -1,10 +1,24 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { applyDocumentTheme, loadTheme } from "./services/storage";
+import "./styles/linux-performance.css";
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {
   throw new Error("Root element #root not found");
+}
+
+// WebKitGTK on Linux rasterizes CSS filters, backdrop blurs, blend modes and
+// continuous keyframe animations on the CPU, which turns typing and live video
+// into slow-motion. Tag the document before any stylesheet is evaluated so the
+// Linux performance overrides never flash the expensive effects.
+{
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isLinuxDesktop =
+    /Linux/i.test(ua) && !/Android/i.test(ua) && !/CrOS/i.test(ua);
+  if (isLinuxDesktop) {
+    document.documentElement.classList.add("msc-linux");
+  }
 }
 
 const winMode = new URLSearchParams(window.location.search).get("window");
