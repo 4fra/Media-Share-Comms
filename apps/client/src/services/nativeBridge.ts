@@ -3,7 +3,7 @@ import type {
   ChatMessage,
   PlaybackPayload,
 } from "@media-share/shared";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -109,6 +109,12 @@ export type LiveVoiceOverlayEvent =
 
 export type Unsubscribe = () => void;
 
+export type NativeFileDragDropEvent =
+  | { type: "enter"; paths: string[] }
+  | { type: "over" }
+  | { type: "drop"; paths: string[] }
+  | { type: "leave" };
+
 /**
  * Frozen contract between `tauri-native-release` (implementation owner) and
  * `client-ui` (consumer) for Wave 2 parallel swarm execution.
@@ -126,6 +132,8 @@ export interface NativeBridge {
   getOverlayPosition(): Promise<OverlayPosition | null>;
   saveOverlayPosition(pos: OverlayPosition): Promise<void>;
   resizeOverlayForAspect(width: number, height: number): Promise<void>;
+  onNativeFileDrop(handler: (event: NativeFileDragDropEvent) => void): Unsubscribe;
+  readDroppedFile(path: string): Promise<File>;
   isLayerShellActive(): Promise<boolean>;
   moveOverlayWindowBy(deltaX: number, deltaY: number): Promise<void>;
   sendOverlayCommand(command: OverlayCommandEvent): Promise<void>;
@@ -408,6 +416,84 @@ export const nativeBridge: NativeBridge = {
     await invoke<void>("resize_overlay_for_aspect", {
       width: Math.round(width),
       height: Math.round(height),
+    });
+  },
+
+  onNativeFileDrop(handler) {
+    if (!isTauriEnvironment()) {
+      return () => {};
+    }
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    const subscribe = async () => {
+      try {
+        const fn = await getCurrentWebviewWindow().onDragDropEvent((event) => {
+          if (disposed) {
+            return;
+          }
+          const payload = event.payload;
+          if (payload.type === "enter") {
+            handler({ type: "enter", paths: payload.paths });
+          } else if (payload.type === "drop") {
+            handler({ type: "drop", paths: payload.paths });
+          } else if (payload.type === "over") {
+            handler({ type: "over" });
+          } else if (payload.type === "leave") {
+            handler({ type: "leave" });
+          }
+        });
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      } catch (err) {
+        if (!disposed) {
+          console.error("[nativeBridge] Failed to listen for native drag/drop:", err);
+        }
+      }
+    };
+    void subscribe();
+    return () => {
+      disposed = true;
+      if (unlisten !== null) {
+        const release = unlisten;
+        unlisten = null;
+        release();
+      }
+    };
+  },
+
+  async readDroppedFile(path) {
+    if (!isTauriEnvironment()) {
+      throw new Error("Odczyt upuszczonych plików wymaga aplikacji desktopowej.");
+    }
+    const normalized = path.trim();
+    if (!normalized) {
+      throw new Error("Nieprawidłowa ścieżka upuszczonego pliku.");
+    }
+    const name = normalized.split(/[\\/]/).filter(Boolean).pop() || "plik";
+    let response: Response;
+    try {
+      response = await fetch(convertFileSrc(normalized));
+    } catch {
+      throw new Error("Nie udało się odczytać upuszczonego pliku.");
+    }
+    if (!response.ok) {
+      throw new Error(
+        response.status === 403 || response.status === 404
+          ? "Nie udało się odczytać upuszczonego pliku (brak dostępu lub to folder)."
+          : `Nie udało się odczytać upuszczonego pliku (HTTP ${response.status}).`,
+      );
+    }
+    const blob = await response.blob();
+    const headerType = response.headers
+      .get("content-type")
+      ?.split(";")[0]
+      ?.trim();
+    return new File([blob], name, {
+      type: headerType || blob.type || "application/octet-stream",
+      lastModified: Date.now(),
     });
   },
 

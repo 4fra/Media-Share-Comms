@@ -38,6 +38,7 @@ import { extractPastedMedia } from "../../utils/clipboardMedia";
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
+import type { UploadBatchItem } from "../../utils/uploadBatch";
 import { AvatarImage } from "../AvatarImage";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
@@ -46,6 +47,7 @@ import {
   ChannelListLcdPanel,
   ChannelMembersLcdPanel,
 } from "./ChannelSidebar";
+import { BatchUploadPanel } from "./BatchUploadPanel";
 import { ChatComposer } from "./ChatComposer";
 import { CommsTerminal } from "./CommsTerminal";
 import { DebouncedTextInput } from "./DebouncedTextInput";
@@ -124,6 +126,10 @@ export interface MediaDeckProps {
   voiceSubmitting: boolean;
   notice: LcdNotice | null;
   incomingDropFile: IncomingDropFile | null;
+  batchItems: readonly UploadBatchItem[];
+  onRemoveBatchItem: (id: string) => void;
+  onRetryBatchItem: (id: string) => void;
+  onEnqueueBatch: (files: File[]) => void;
   onDismissNotice: () => void;
   onPreviewLink: (url: string) => Promise<LinkPreviewResponse>;
   onSubmitLink: (payload: SubmitLinkPayload) => Promise<boolean>;
@@ -305,6 +311,10 @@ export function MediaDeck({
   voiceSubmitting,
   notice,
   incomingDropFile,
+  batchItems,
+  onRemoveBatchItem,
+  onRetryBatchItem,
+  onEnqueueBatch,
   onDismissNotice,
   onPreviewLink,
   onSubmitLink,
@@ -1385,12 +1395,21 @@ export function MediaDeck({
         ref={fileInputRef}
         type="file"
         accept="video/*,image/*,audio/*"
+        multiple
         style={{ display: "none" }}
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            stageLocalFile(file);
-            e.target.value = "";
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (files.length === 0) {
+            return;
+          }
+          if (files.length === 1) {
+            const firstFile = files[0];
+            if (firstFile) {
+              stageLocalFile(firstFile);
+            }
+          } else {
+            onEnqueueBatch(files);
           }
         }}
       />
@@ -2374,6 +2393,11 @@ export function MediaDeck({
             padding: "8px 9px",
           }}
         >
+          <BatchUploadPanel
+            items={batchItems}
+            onRemove={onRemoveBatchItem}
+            onRetry={onRetryBatchItem}
+          />
           {channelsModeOpen ? (
             <ChannelListLcdPanel
               currentUser={currentUser}
