@@ -31,6 +31,8 @@ export interface OverlayWindowInitState {
   clockOffsetMs: number | null;
   volume: number | null;
   muted: boolean | null;
+  videoVolume: number | null;
+  mutedClipIds: string[] | null;
 }
 
 export interface UpdateCheckResult {
@@ -74,7 +76,13 @@ export type OverlayCommandEvent =
   | { type: "prepare"; payload: PlaybackPayload }
   | { type: "start"; payload: PlaybackPayload; clockOffsetMs: number }
   | { type: "stop" }
-  | { type: "set_audio"; volume: number; muted: boolean }
+  | {
+      type: "set_audio";
+      volume: number;
+      muted: boolean;
+      videoVolume?: number;
+      mutedClipIds?: string[];
+    }
   | { type: "live_chunk"; streamId: string; seq: number; data: string }
   | { type: "live_stop"; streamId: string };
 
@@ -144,6 +152,8 @@ export interface NativeBridge {
   ): Unsubscribe;
   notifyOverlayPresented(queueEntryId: string): Promise<void>;
   onOverlayPresented(handler: (queueEntryId: string) => void): Unsubscribe;
+  notifyClipMuteToggle(mediaId: string): Promise<void>;
+  onClipMuteToggle(handler: (mediaId: string) => void): Unsubscribe;
 
   // Dedicated transparent click-through Walkie-Talkie chat overlay
   pushChatOverlayMessage(message: ChatMessage): Promise<void>;
@@ -210,6 +220,8 @@ const THEME_STORAGE_KEY = "msc:theme";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
 const OVERLAY_PRESENTED_EVENT = "overlay:presented";
 const OVERLAY_PRESENTED_BROADCAST_CHANNEL = "media-share-comms:overlay-presented";
+const OVERLAY_CLIP_MUTE_EVENT = "overlay:clip_mute_toggle";
+const OVERLAY_CLIP_MUTE_BROADCAST_CHANNEL = "media-share-comms:overlay-clip-mute";
 const CHAT_OVERLAY_MESSAGE_EVENT = "chat_overlay:message";
 const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const CHAT_OVERLAY_LIVE_VOICE_EVENT = "chat_overlay:live_voice";
@@ -602,6 +614,53 @@ export const nativeBridge: NativeBridge = {
     const listener = (event: MessageEvent<{ queueEntryId?: unknown }>) => {
       if (typeof event.data?.queueEntryId === "string" && event.data.queueEntryId.length > 0) {
         handler(event.data.queueEntryId);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  async notifyClipMuteToggle(mediaId) {
+    if (typeof mediaId !== "string" || mediaId.length === 0) {
+      return;
+    }
+    if (isTauriEnvironment()) {
+      try {
+        await emitTo(MAIN_WINDOW_LABEL, OVERLAY_CLIP_MUTE_EVENT, { mediaId });
+      } catch {
+        // Ignore if main webview is tearing down.
+      }
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(OVERLAY_CLIP_MUTE_BROADCAST_CHANNEL);
+      channel.postMessage({ mediaId });
+      channel.close();
+    }
+  },
+
+  onClipMuteToggle(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<{ mediaId?: unknown }>(
+        OVERLAY_CLIP_MUTE_EVENT,
+        MAIN_WINDOW_LABEL,
+        (payload) => {
+          if (typeof payload?.mediaId === "string" && payload.mediaId.length > 0) {
+            handler(payload.mediaId);
+          }
+        },
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(OVERLAY_CLIP_MUTE_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<{ mediaId?: unknown }>) => {
+      if (typeof event.data?.mediaId === "string" && event.data.mediaId.length > 0) {
+        handler(event.data.mediaId);
       }
     };
     channel.addEventListener("message", listener);

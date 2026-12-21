@@ -6,7 +6,9 @@ import type { OverlayCommandEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
   loadAuthToken,
+  loadMutedClipIds,
   loadServerUrl,
+  loadVideoVolume,
 } from "../services/storage";
 import {
   formatCountdownMs,
@@ -34,6 +36,38 @@ interface ActiveOverlayClip {
   isLive?: boolean;
   liveMimeType?: string;
   forceMuted?: boolean;
+}
+
+interface OverlayAudioState {
+  volume: number;
+  muted: boolean;
+  videoVolume: number;
+  mutedClipIds: string[];
+}
+
+function clampUnit(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.min(1, value));
+}
+
+function getEffectiveMediaAudio(
+  audioState: OverlayAudioState,
+  clip: ActiveOverlayClip | null,
+  autoplayBlocked: boolean,
+): { volume: number; muted: boolean } {
+  const clipMuted = Boolean(
+    clip && audioState.mutedClipIds.includes(clip.payload.clipId),
+  );
+  return {
+    volume: clampUnit(audioState.volume * audioState.videoVolume, 0),
+    muted:
+      Boolean(clip?.forceMuted) ||
+      clipMuted ||
+      audioState.muted ||
+      autoplayBlocked,
+  };
 }
 
 const LIVE_URL_PREFIX = "live://";
@@ -99,12 +133,15 @@ export function isHologramVideoClip(
 }
 
 export function OverlayWindow() {
-  const initialAudio = loadAudioSettings();
   const [phase, setPhase] = useState<OverlayPhase>("idle");
   const [activeClip, setActiveClip] = useState<ActiveOverlayClip | null>(null);
   const [remainingMs, setRemainingMs] = useState<number>(0);
   const [waitingToStartMs, setWaitingToStartMs] = useState<number>(0);
-  const [audio, setAudio] = useState(initialAudio);
+  const [audio, setAudio] = useState<OverlayAudioState>(() => ({
+    ...loadAudioSettings(),
+    videoVolume: loadVideoVolume(),
+    mutedClipIds: loadMutedClipIds(),
+  }));
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
   const [syncLockState, setSyncLockState] = useState<SyncLockState>("none");
@@ -119,7 +156,7 @@ export function OverlayWindow() {
   const [corsFallbackEntryId, setCorsFallbackEntryId] = useState<string | null>(
     null,
   );
-  const audioRef = useRef(initialAudio);
+  const audioRef = useRef<OverlayAudioState>(audio);
   const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
   const startedEntryIdRef = useRef<string | null>(null);
@@ -292,7 +329,12 @@ export function OverlayWindow() {
     if (!video) {
       return;
     }
-    applyAudioToVideo(audioRef.current.volume, audioRef.current.muted);
+    const effectiveAudio = getEffectiveMediaAudio(
+      audioRef.current,
+      clipRef.current,
+      false,
+    );
+    applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
     void video.play().catch((err: unknown) => {
       if (isAutoplayNotAllowedError(err)) {
         autoplayBlockedRef.current = true;
@@ -358,7 +400,12 @@ export function OverlayWindow() {
 
         // Apply volume & muted strictly BEFORE calling play().
         video.playbackRate = 1;
-        applyAudioToVideo(audioRef.current.volume, audioRef.current.muted);
+        const effectiveAudio = getEffectiveMediaAudio(
+          audioRef.current,
+          clipRef.current,
+          autoplayBlockedRef.current,
+        );
+        applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
 
         void video.play().catch((err: unknown) => {
           if (activeRunIdRef.current !== runId) {
@@ -470,22 +517,32 @@ export function OverlayWindow() {
 
       switch (command.type) {
         case "set_audio": {
-          const nextAudio = {
-            volume: Math.max(0, Math.min(1, command.volume)),
+          const prevAudio = audioRef.current;
+          const nextAudio: OverlayAudioState = {
+            volume: clampUnit(command.volume, prevAudio.volume),
             muted: command.muted,
+            videoVolume: clampUnit(
+              command.videoVolume,
+              prevAudio.videoVolume,
+            ),
+            mutedClipIds:
+              command.mutedClipIds !== undefined
+                ? command.mutedClipIds
+                : prevAudio.mutedClipIds,
           };
           audioRef.current = nextAudio;
           setAudio(nextAudio);
           setPlaybackNotice(null);
-          const forceMuted = Boolean(clipRef.current?.forceMuted);
-          applyAudioToVideo(
-            forceMuted ? 0 : nextAudio.volume,
-            forceMuted || nextAudio.muted || autoplayBlockedRef.current,
+          const effectiveAudio = getEffectiveMediaAudio(
+            nextAudio,
+            clipRef.current,
+            autoplayBlockedRef.current,
           );
+          applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
           if (livePlayerRef.current) {
             livePlayerRef.current.setAudio(
-              forceMuted ? 0 : nextAudio.volume,
-              forceMuted || nextAudio.muted || autoplayBlockedRef.current,
+              effectiveAudio.volume,
+              effectiveAudio.muted,
             );
           }
           break;
@@ -555,11 +612,16 @@ export function OverlayWindow() {
               }
               const video = videoRef.current;
               if (video) {
+                const effectiveAudio = getEffectiveMediaAudio(
+                  audioRef.current,
+                  liveClip,
+                  autoplayBlockedRef.current,
+                );
                 player.attach(
                   video,
                   liveInfo.forceMuted
                     ? { volume: 0, muted: true }
-                    : audioRef.current,
+                    : effectiveAudio,
                 );
               }
             });
@@ -719,6 +781,8 @@ export function OverlayWindow() {
               type: "set_audio",
               volume: initState.volume,
               muted: initState.muted,
+              videoVolume: initState.videoVolume ?? undefined,
+              mutedClipIds: initState.mutedClipIds ?? undefined,
             },
             true,
           );
@@ -819,12 +883,17 @@ export function OverlayWindow() {
   useEffect(() => {
     const isCorsFallback =
       corsFallbackEntryId === activeClip?.payload.queueEntryId;
+    const filterAudio = getEffectiveMediaAudio(
+      audioRef.current,
+      activeClip,
+      autoplayBlocked,
+    );
     const shouldFilter =
       Boolean(isHologramVideo) &&
       !isCorsFallback &&
       phase === "playing" &&
-      !activeClip?.forceMuted &&
-      !autoplayBlocked;
+      !filterAudio.muted &&
+      filterAudio.volume > 0.001;
     const video = videoRef.current;
 
     if (!shouldFilter || !video) {
@@ -834,20 +903,26 @@ export function OverlayWindow() {
     }
 
     let cancelled = false;
-    void attachRadioFilterToMediaElement(video, audioRef.current).then(
-      (attached) => {
-        if (cancelled) {
-          attached?.dispose();
-          return;
-        }
-        radioFilterRef.current?.dispose();
-        radioFilterRef.current = attached;
-        if (attached) {
-          attached.setVolume(audioRef.current.volume, audioRef.current.muted);
-          attached.setNoiseActive(true);
-        }
-      },
-    );
+    void attachRadioFilterToMediaElement(video, {
+      volume: filterAudio.volume,
+      muted: filterAudio.muted,
+    }).then((attached) => {
+      if (cancelled) {
+        attached?.dispose();
+        return;
+      }
+      radioFilterRef.current?.dispose();
+      radioFilterRef.current = attached;
+      if (attached) {
+        const latest = getEffectiveMediaAudio(
+          audioRef.current,
+          clipRef.current,
+          autoplayBlockedRef.current,
+        );
+        attached.setVolume(latest.volume, latest.muted);
+        attached.setNoiseActive(true);
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -859,15 +934,34 @@ export function OverlayWindow() {
     corsFallbackEntryId,
     phase,
     activeClip?.payload.queueEntryId,
+    activeClip?.payload.clipId,
     activeClip?.forceMuted,
     autoplayBlocked,
+    audio.muted,
+    audio.videoVolume,
+    audio.mutedClipIds,
   ]);
 
   useEffect(() => {
     if (radioFilterRef.current) {
-      radioFilterRef.current.setVolume(audio.volume, audio.muted);
+      const effectiveAudio = getEffectiveMediaAudio(
+        audioRef.current,
+        clipRef.current,
+        autoplayBlockedRef.current,
+      );
+      radioFilterRef.current.setVolume(
+        effectiveAudio.volume,
+        effectiveAudio.muted,
+      );
     }
-  }, [audio.volume, audio.muted]);
+  }, [
+    audio.volume,
+    audio.muted,
+    audio.videoVolume,
+    audio.mutedClipIds,
+    activeClip?.payload.clipId,
+    activeClip?.forceMuted,
+  ]);
 
   useEffect(() => {
     if (
@@ -882,10 +976,12 @@ export function OverlayWindow() {
     if (!video) {
       return;
     }
-    applyAudioToVideo(
-      audioRef.current.volume,
-      Boolean(activeClip.forceMuted) || audioRef.current.muted || autoplayBlocked,
+    const effectiveAudio = getEffectiveMediaAudio(
+      audioRef.current,
+      activeClip,
+      autoplayBlocked,
     );
+    applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
     void video.play().catch((err: unknown) => {
       if (isAutoplayNotAllowedError(err)) {
         autoplayBlockedRef.current = true;
@@ -1007,6 +1103,9 @@ export function OverlayWindow() {
   const isLocalPreview = Boolean(
     activeClip?.payload.queueEntryId.startsWith("preview:"),
   );
+  const activeClipMuted = Boolean(
+    activeClip && audio.mutedClipIds.includes(activeClip.payload.clipId),
+  );
   const opticVideoClass = isHologramVideo
     ? ` is-optic${activeClip?.isLive ? " is-optic-live" : ""}`
     : "";
@@ -1078,11 +1177,18 @@ export function OverlayWindow() {
             />
 
             <div className="hud-media-dragbar-right" data-tauri-drag-region>
-              {!activeClip?.forceMuted && (audio.muted || autoplayBlocked) && (
+              {activeClipMuted && (
                 <span className="hud-muted-tag" data-tauri-drag-region>
-                  [WYCISZONO]
+                  [WYCISZONY]
                 </span>
               )}
+              {!activeClipMuted &&
+                !activeClip?.forceMuted &&
+                (audio.muted || autoplayBlocked) && (
+                  <span className="hud-muted-tag" data-tauri-drag-region>
+                    [WYCISZONO]
+                  </span>
+                )}
               {activeClip?.isLive && (
                 <span
                   className="hud-sender-tag"
@@ -1119,7 +1225,20 @@ export function OverlayWindow() {
             </div>
           </header>
 
-          <section className="hud-media-stage" aria-label="Odtwarzacz overlay">
+          <section
+            className="hud-media-stage"
+            aria-label="Odtwarzacz overlay"
+            onContextMenu={(e) => {
+              if (
+                activeClip &&
+                activeClip.payload.mediaType === "video" &&
+                !activeClip.isLive
+              ) {
+                e.preventDefault();
+                void nativeBridge.notifyClipMuteToggle(activeClip.payload.clipId);
+              }
+            }}
+          >
             {!activeClip ? (
               <div className="hud-media-idle">
                 <span className="hud-media-idle-label">
@@ -1149,6 +1268,7 @@ export function OverlayWindow() {
                   playsInline
                   muted={
                     Boolean(activeClip.forceMuted) ||
+                    activeClipMuted ||
                     phase !== "playing" ||
                     audio.muted ||
                     autoplayBlocked

@@ -121,6 +121,10 @@ pub enum OverlayCommandEvent {
     SetAudio {
         volume: f64,
         muted: bool,
+        #[serde(default, rename = "videoVolume", skip_serializing_if = "Option::is_none")]
+        video_volume: Option<f64>,
+        #[serde(default, rename = "mutedClipIds", skip_serializing_if = "Option::is_none")]
+        muted_clip_ids: Option<Vec<String>>,
     },
     LiveChunk {
         #[serde(rename = "streamId")]
@@ -146,6 +150,8 @@ pub struct OverlayWindowInitState {
     pub clock_offset_ms: Option<f64>,
     pub volume: Option<f64>,
     pub muted: Option<bool>,
+    pub video_volume: Option<f64>,
+    pub muted_clip_ids: Option<Vec<String>>,
 }
 
 enum PersistMessage {
@@ -176,7 +182,15 @@ pub struct OverlayState {
     active_slots: Mutex<HashMap<String, ActiveOverlaySlot>>,
     next_window_seq: AtomicU64,
     /// Last broadcast audio state so newly spawned overlay windows inherit volume/mute immediately.
-    last_audio: Mutex<Option<(f64, bool)>>,
+    last_audio: Mutex<Option<LastAudioState>>,
+}
+
+#[derive(Debug, Clone)]
+struct LastAudioState {
+    volume: f64,
+    muted: bool,
+    video_volume: Option<f64>,
+    muted_clip_ids: Option<Vec<String>>,
 }
 
 impl OverlayState {
@@ -1954,6 +1968,8 @@ pub fn get_overlay_window_state(
             clock_offset_ms: None,
             volume: None,
             muted: None,
+            video_volume: None,
+            muted_clip_ids: None,
         };
     };
 
@@ -1974,12 +1990,11 @@ pub fn get_overlay_window_state(
         }
     };
 
-    let (volume, muted) = state
+    let last_audio = state
         .last_audio
         .lock()
         .ok()
-        .and_then(|g| *g)
-        .map_or((None, None), |(v, m)| (Some(v), Some(m)));
+        .and_then(|g| g.clone());
 
     OverlayWindowInitState {
         window_label: label,
@@ -1987,8 +2002,10 @@ pub fn get_overlay_window_state(
         prepare_payload,
         start_payload,
         clock_offset_ms,
-        volume,
-        muted,
+        volume: last_audio.as_ref().map(|a| a.volume),
+        muted: last_audio.as_ref().map(|a| a.muted),
+        video_volume: last_audio.as_ref().and_then(|a| a.video_volume),
+        muted_clip_ids: last_audio.as_ref().and_then(|a| a.muted_clip_ids.clone()),
     }
 }
 
@@ -2136,11 +2153,16 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
 
     show_overlay_without_focus(&target_window)?;
 
-    if let Some((volume, muted)) = state.last_audio.lock().ok().and_then(|g| *g) {
+    if let Some(last) = state.last_audio.lock().ok().and_then(|g| g.clone()) {
         let _ = app.emit_to(
             &target_label,
             OVERLAY_COMMAND_EVENT,
-            &OverlayCommandEvent::SetAudio { volume, muted },
+            &OverlayCommandEvent::SetAudio {
+                volume: last.volume,
+                muted: last.muted,
+                video_volume: last.video_volume,
+                muted_clip_ids: last.muted_clip_ids,
+            },
         );
     }
 
@@ -2205,9 +2227,19 @@ pub fn send_overlay_command(
     };
 
     match &command {
-        OverlayCommandEvent::SetAudio { volume, muted } => {
+        OverlayCommandEvent::SetAudio {
+            volume,
+            muted,
+            video_volume,
+            muted_clip_ids,
+        } => {
             if let Ok(mut guard) = state.last_audio.lock() {
-                *guard = Some((*volume, *muted));
+                *guard = Some(LastAudioState {
+                    volume: *volume,
+                    muted: *muted,
+                    video_volume: *video_volume,
+                    muted_clip_ids: muted_clip_ids.clone(),
+                });
             }
             for label in state.active_window_labels() {
                 let _ = app.emit_to(&label, OVERLAY_COMMAND_EVENT, &command);

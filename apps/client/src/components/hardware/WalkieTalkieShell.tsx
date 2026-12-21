@@ -36,6 +36,7 @@ export interface WalkieTalkieShellProps {
   nudgeBusy: boolean;
   volume: number;
   muted: boolean;
+  videoVolume: number;
   sfxVolume: number;
   presence: ActivePresenceStatus;
   onSendNudge: () => void;
@@ -43,6 +44,7 @@ export interface WalkieTalkieShellProps {
   onOpenAccount: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
+  onVideoVolumeChange: (videoVolume: number) => void;
   onSfxVolumeChange: (sfxVolume: number) => void;
   onTogglePresence: () => void;
   onKnobOsd?: (text: string) => void;
@@ -283,6 +285,7 @@ export function WalkieTalkieShell({
   nudgeBusy,
   volume,
   muted,
+  videoVolume,
   sfxVolume,
   presence,
   onSendNudge,
@@ -290,6 +293,7 @@ export function WalkieTalkieShell({
   onOpenAccount,
   onVolumeChange,
   onToggleMute,
+  onVideoVolumeChange,
   onSfxVolumeChange,
   onTogglePresence,
   onKnobOsd,
@@ -300,6 +304,12 @@ export function WalkieTalkieShell({
   const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
   if (sfxVolume > 0.01) {
     lastNonZeroSfxRef.current = sfxVolume;
+  }
+  const lastNonZeroVideoRef = useRef<number>(
+    videoVolume > 0.01 ? videoVolume : 0.6,
+  );
+  if (videoVolume > 0.01) {
+    lastNonZeroVideoRef.current = videoVolume;
   }
 
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -507,6 +517,7 @@ export function WalkieTalkieShell({
         : "Rozłączono";
 
   const volumePct = muted ? 0 : Math.round(volume * 100);
+  const videoPct = Math.round(videoVolume * 100);
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
 
@@ -595,6 +606,22 @@ export function WalkieTalkieShell({
               const next = sfxVolume > 0.01 ? 0 : lastNonZeroSfxRef.current;
               onSfxVolumeChange(next);
               onKnobOsd?.(`SFX: ${Math.round(next * 100)}%`);
+            }}
+          />
+
+          <RotaryKnob
+            label="Głośność wideo"
+            value={videoVolume}
+            muted={videoVolume <= 0.005}
+            tooltip={`Video: ${videoPct}% (kółko / przeciągnij / 2× klik wycisz)`}
+            onChange={(next) => {
+              onVideoVolumeChange(next);
+              onKnobOsd?.(`Video: ${Math.round(next * 100)}%`);
+            }}
+            onDoubleClick={() => {
+              const next = videoVolume > 0.01 ? 0 : lastNonZeroVideoRef.current;
+              onVideoVolumeChange(next);
+              onKnobOsd?.(`Video: ${Math.round(next * 100)}%`);
             }}
           />
         </div>
@@ -694,6 +721,19 @@ export function WalkieTalkieShell({
                 }}
               >
                 SFX
+              </span>
+              <span
+                data-tauri-drag-region
+                className="hw-silkscreen"
+                style={{
+                  width: 44,
+                  textAlign: "center",
+                  fontSize: 8,
+                  letterSpacing: "0.14em",
+                  color: videoVolume <= 0.005 ? "#d43f35" : "#8b939c",
+                }}
+              >
+                VID
               </span>
             </div>
 

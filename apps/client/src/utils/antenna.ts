@@ -10,7 +10,7 @@ export const ANTENNA_MAX_MAST_HEIGHT = 142;
 export const ANTENNA_DEFAULT_MAST_HEIGHT = 118;
 
 export const ANTENNA_TOP_ZONE_HEIGHT = 208;
-export const ANTENNA_MOUNT_LEFT = 82 + 28; // left rail width + antenna left offset inside top zone // left rail width + antenna left offset inside top zone
+export const ANTENNA_MOUNT_LEFT = 64 + 28; // left rail width + antenna left offset inside top zone // left rail width + antenna left offset inside top zone
 export const ANTENNA_MOUNT_BOTTOM_OFFSET = 2;
 export const ANTENNA_SNAP_DISTANCE = 44;
 

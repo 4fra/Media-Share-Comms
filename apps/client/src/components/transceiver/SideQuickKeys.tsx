@@ -160,13 +160,7 @@ export function SideQuickKeys({
         <span className="hw-side-key-glyph" aria-hidden="true">
           ↻
         </span>
-        <span className="hw-side-key-label">
-          {replayVisibleState === "done"
-            ? "OK"
-            : replayVisibleState === "busy"
-              ? "WYSYŁ."
-              : "OSTATNI"}
-        </span>
+        <span className="hw-side-key-label">OSTATNI</span>
       </button>
 
       <button
@@ -191,9 +185,7 @@ export function SideQuickKeys({
           pulse={ackCooling}
           label="Stan ACK"
         />
-        <span className="hw-side-key-label">
-          {ackCooling ? "ACK ✓" : "ACK"}
-        </span>
+        <span className="hw-side-key-label">ACK</span>
       </button>
 
       {([1, 2, 3] as const).map((variant) => {
@@ -222,9 +214,7 @@ export function SideQuickKeys({
               pulse={cooling}
               label={`Stan CALL ${variant}`}
             />
-            <span className="hw-side-key-label">
-              {cooling ? `CALL ${variant} ✓` : `CALL ${variant}`}
-            </span>
+            <span className="hw-side-key-label">CALL {variant}</span>
           </button>
         );
       })}

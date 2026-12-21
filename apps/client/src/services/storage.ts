@@ -23,6 +23,8 @@ const STORAGE_KEYS = {
   defaultVideoInputId: "msc:defaultVideoInputId",
   defaultAudioOutputId: "msc:defaultAudioOutputId",
   antennaState: "msc:antennaState",
+  videoVolume: "msc:videoVolume",
+  mutedClipIds: "msc:mutedClipIds",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -294,6 +296,65 @@ export function loadSfxVolume(): number {
 export function saveSfxVolume(volume: number): void {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : DEFAULT_SFX_VOLUME));
   safeSetItem(STORAGE_KEYS.sfxVolume, String(clamped));
+}
+
+export const DEFAULT_VIDEO_VOLUME = 1.0;
+
+export function loadVideoVolume(): number {
+  const raw = safeGetItem(STORAGE_KEYS.videoVolume);
+  if (raw === null) {
+    return DEFAULT_VIDEO_VOLUME;
+  }
+  const num = Number.parseFloat(raw);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_VIDEO_VOLUME;
+  }
+  return Math.max(0, Math.min(1, num));
+}
+
+export function saveVideoVolume(volume: number): void {
+  const clamped = Math.max(
+    0,
+    Math.min(1, Number.isFinite(volume) ? volume : DEFAULT_VIDEO_VOLUME),
+  );
+  safeSetItem(STORAGE_KEYS.videoVolume, String(clamped));
+}
+
+const MAX_MUTED_CLIP_IDS = 500;
+
+export function loadMutedClipIds(): string[] {
+  const raw = safeGetItem(STORAGE_KEYS.mutedClipIds);
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const unique = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string" && item.trim().length > 0) {
+        unique.add(item);
+      }
+    }
+    return Array.from(unique).slice(-MAX_MUTED_CLIP_IDS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveMutedClipIds(ids: Iterable<string>): void {
+  const unique = new Set<string>();
+  for (const item of ids) {
+    if (typeof item === "string" && item.trim().length > 0) {
+      unique.add(item);
+    }
+  }
+  safeSetItem(
+    STORAGE_KEYS.mutedClipIds,
+    JSON.stringify(Array.from(unique).slice(-MAX_MUTED_CLIP_IDS)),
+  );
 }
 
 export function loadTheme(): AeroTheme {

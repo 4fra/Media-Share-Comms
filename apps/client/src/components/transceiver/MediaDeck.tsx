@@ -118,6 +118,8 @@ export interface MediaDeckProps {
   voteSkipSubmitting: boolean;
   cancellingEntryId: string | null;
   history: QueueEntry[];
+  mutedClipIds: ReadonlySet<string>;
+  onToggleClipMute: (mediaId: string) => void;
   historyLoading: boolean;
   historyError: string | null;
   replayingId: string | null;
@@ -303,6 +305,8 @@ export function MediaDeck({
   voteSkipSubmitting,
   cancellingEntryId,
   history,
+  mutedClipIds,
+  onToggleClipMute,
   historyLoading,
   historyError,
   replayingId,
@@ -2140,6 +2144,7 @@ export function MediaDeck({
                   ) : (
                     chronologicalHistory.map((entry) => {
                       const isLiveEntry = entry.media.mediaUrl.startsWith("live://");
+                      const isEntryMuted = mutedClipIds.has(entry.media.id);
                       return (
                         <div
                           key={entry.id}
@@ -2154,7 +2159,7 @@ export function MediaDeck({
                             const cssZoom =
                               Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
                             const menuW = 176;
-                            const menuH = 68;
+                            const menuH = entry.media.kind === "video" ? 104 : 72;
                             const viewW = window.innerWidth / cssZoom;
                             const viewH = window.innerHeight / cssZoom;
                             const pointerX = e.clientX / cssZoom;
@@ -2201,10 +2206,19 @@ export function MediaDeck({
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
-                              color: isLiveEntry ? "#ff9b93" : undefined,
+                              color: isLiveEntry
+                                ? "#ff9b93"
+                                : isEntryMuted
+                                  ? "#8b939c"
+                                  : undefined,
                             }}
-                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie)" : ""}`}
+                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie / wyciszenie)" : ""}`}
                           >
+                            {isEntryMuted && (
+                              <span style={{ color: "#ff8f87", marginRight: 4 }}>
+                                MUTE
+                              </span>
+                            )}
                             {entry.media.title ?? entry.media.id}
                           </span>
                           <span style={{ whiteSpace: "nowrap" }}>
@@ -2335,6 +2349,45 @@ export function MediaDeck({
                       <span>◎</span>
                       <span>Podgląd lokalny</span>
                     </button>
+                    {historyContextMenu.entry.media.kind === "video" && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const target = historyContextMenu.entry;
+                          setHistoryContextMenu(null);
+                          onToggleClipMute(target.media.id);
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "5px 8px",
+                          background: "transparent",
+                          border: "1px solid transparent",
+                          borderRadius: 2,
+                          color: mutedClipIds.has(historyContextMenu.entry.media.id)
+                            ? "#ff9b93"
+                            : "#c8d0d8",
+                          fontFamily: "var(--hw-font-mono)",
+                          fontSize: 10.5,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <span>
+                          {mutedClipIds.has(historyContextMenu.entry.media.id)
+                            ? "🔊"
+                            : "🔇"}
+                        </span>
+                        <span>
+                          {mutedClipIds.has(historyContextMenu.entry.media.id)
+                            ? "Odcisz ten film"
+                            : "Wycisz ten film"}
+                        </span>
+                      </button>
+                    )}
                   </div>,
                   document.body,
                 )}

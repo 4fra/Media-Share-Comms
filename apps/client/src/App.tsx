@@ -97,6 +97,7 @@ import {
   loadJoinedRoomIds,
   loadLastRoomId,
   loadLiveBroadcastMode,
+  loadMutedClipIds,
   loadPresenceStatus,
   loadSavedCredentials,
   loadServerUrl,
@@ -104,6 +105,7 @@ import {
   loadTheme,
   loadTtsEnabled,
   loadUiScale,
+  loadVideoVolume,
   MAX_UI_SCALE,
   MIN_UI_SCALE,
   saveAudioSettings,
@@ -114,11 +116,13 @@ import {
   saveJoinedRoomIds,
   saveLastRoomId,
   saveLiveBroadcastMode,
+  saveMutedClipIds,
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
   saveTtsEnabled,
   saveUiScale,
+  saveVideoVolume,
 } from "./services/storage";
 import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
@@ -202,6 +206,10 @@ function MainApp() {
   // --- Audio, SFX, Theme, Presence, Tray & Autostart ---
   const [volume, setVolume] = useState<number>(initialAudio.volume);
   const [muted, setMuted] = useState<boolean>(initialAudio.muted);
+  const [videoVolume, setVideoVolume] = useState<number>(() => loadVideoVolume());
+  const [mutedClipIds, setMutedClipIds] = useState<Set<string>>(
+    () => new Set(loadMutedClipIds()),
+  );
   const [sfxVolume, setSfxVolume] = useState<number>(() => loadSfxVolume());
   const [theme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
@@ -290,6 +298,8 @@ function MainApp() {
   const roomsRef = useRef<RoomSummary[]>(rooms);
   const presenceRef = useRef<ActivePresenceStatus>(presence);
   const audioRef = useRef({ volume, muted });
+  const videoVolumeRef = useRef(videoVolume);
+  const mutedClipIdsRef = useRef(mutedClipIds);
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
@@ -464,6 +474,8 @@ function MainApp() {
   roomsRef.current = rooms;
   presenceRef.current = presence;
   audioRef.current = { volume, muted };
+  videoVolumeRef.current = videoVolume;
+  mutedClipIdsRef.current = mutedClipIds;
 
   const resolveRoomNameById = useCallback((roomId: string): string | undefined => {
     return roomsRef.current.find((r) => r.id === roomId)?.name;
@@ -884,6 +896,8 @@ function MainApp() {
           type: "set_audio",
           volume: audioRef.current.volume,
           muted: audioRef.current.muted,
+          videoVolume: videoVolumeRef.current,
+          mutedClipIds: Array.from(mutedClipIdsRef.current),
         });
       });
     },
@@ -929,6 +943,8 @@ function MainApp() {
           type: "set_audio",
           volume: audioRef.current.volume,
           muted: audioRef.current.muted,
+          videoVolume: videoVolumeRef.current,
+          mutedClipIds: Array.from(mutedClipIdsRef.current),
         });
         await nativeBridge.sendOverlayCommand({
           type: "start",
@@ -1016,6 +1032,8 @@ function MainApp() {
       type: "set_audio",
       volume: clampedVol,
       muted: nextMuted,
+      videoVolume: videoVolumeRef.current,
+      mutedClipIds: Array.from(mutedClipIdsRef.current),
     });
     for (const entry of liveAudioReceiversRef.current.values()) {
       if (entry.radioFilter) {
@@ -1032,6 +1050,43 @@ function MainApp() {
     saveSfxVolume(clamped);
     retroSounds.setSfxVolume(clamped);
     ttsPlayer.setVolume(clamped);
+  }, []);
+
+  const applyVideoVolume = useCallback((nextVideoVolume: number) => {
+    const clamped = Math.max(
+      0,
+      Math.min(1, Number.isFinite(nextVideoVolume) ? nextVideoVolume : 1),
+    );
+    setVideoVolume(clamped);
+    videoVolumeRef.current = clamped;
+    saveVideoVolume(clamped);
+    void nativeBridge.sendOverlayCommand({
+      type: "set_audio",
+      volume: audioRef.current.volume,
+      muted: audioRef.current.muted,
+      videoVolume: clamped,
+      mutedClipIds: Array.from(mutedClipIdsRef.current),
+    });
+  }, []);
+
+  const handleToggleClipMute = useCallback((mediaId: string) => {
+    const next = new Set(mutedClipIdsRef.current);
+    if (next.has(mediaId)) {
+      next.delete(mediaId);
+    } else {
+      next.add(mediaId);
+    }
+    mutedClipIdsRef.current = next;
+    setMutedClipIds(next);
+    saveMutedClipIds(next);
+    retroSounds.playClick();
+    void nativeBridge.sendOverlayCommand({
+      type: "set_audio",
+      volume: audioRef.current.volume,
+      muted: audioRef.current.muted,
+      videoVolume: videoVolumeRef.current,
+      mutedClipIds: Array.from(next),
+    });
   }, []);
 
   const applyUiScale = useCallback((nextScale: number) => {
@@ -1492,6 +1547,13 @@ function MainApp() {
       }
     });
   }, [isTauri, playHologramInOnce]);
+
+  // Right-click on a playing video overlay toggles per-clip mute in main state.
+  useEffect(() => {
+    return nativeBridge.onClipMuteToggle((mediaId) => {
+      handleToggleClipMute(mediaId);
+    });
+  }, [handleToggleClipMute]);
 
   // --- Two-way system tray action listener ---
   useEffect(() => {
@@ -2900,6 +2962,8 @@ function MainApp() {
         type: "set_audio",
         volume: audioRef.current.volume,
         muted: audioRef.current.muted,
+        videoVolume: videoVolumeRef.current,
+        mutedClipIds: Array.from(mutedClipIdsRef.current),
       });
       await nativeBridge.sendOverlayCommand({
         type: "start",
@@ -3405,6 +3469,7 @@ function MainApp() {
         nudgeBusy={nudgeBusy}
         volume={volume}
         muted={muted}
+        videoVolume={videoVolume}
         sfxVolume={sfxVolume}
         presence={presence}
         sideActions={
@@ -3432,6 +3497,7 @@ function MainApp() {
           retroSounds.playClick();
           applyAudio(volume, !muted);
         }}
+        onVideoVolumeChange={applyVideoVolume}
         onSfxVolumeChange={applySfxVolume}
         onTogglePresence={() => {
           retroSounds.playClick();
@@ -4172,6 +4238,8 @@ function MainApp() {
           voteSkipSubmitting={voteSkipSubmitting}
           cancellingEntryId={cancellingEntryId}
           history={history}
+          mutedClipIds={mutedClipIds}
+          onToggleClipMute={handleToggleClipMute}
           historyLoading={historyLoading}
           historyError={historyError}
           replayingId={replayingId}
