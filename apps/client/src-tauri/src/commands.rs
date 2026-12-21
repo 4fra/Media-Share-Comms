@@ -139,6 +139,21 @@ pub fn resize_overlay_for_aspect(
 }
 
 #[tauri::command]
+pub fn move_overlay_window_by(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    delta_x: f64,
+    delta_y: f64,
+) -> Result<(), String> {
+    overlay::move_overlay_window_by(&app, &window, delta_x, delta_y)
+}
+
+#[tauri::command]
+pub fn is_layer_shell_active() -> bool {
+    overlay::is_layer_shell_active()
+}
+
+#[tauri::command]
 pub fn send_overlay_command(
     app: AppHandle,
     command: OverlayCommandEvent,

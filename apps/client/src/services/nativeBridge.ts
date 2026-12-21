@@ -126,6 +126,8 @@ export interface NativeBridge {
   getOverlayPosition(): Promise<OverlayPosition | null>;
   saveOverlayPosition(pos: OverlayPosition): Promise<void>;
   resizeOverlayForAspect(width: number, height: number): Promise<void>;
+  isLayerShellActive(): Promise<boolean>;
+  moveOverlayWindowBy(deltaX: number, deltaY: number): Promise<void>;
   sendOverlayCommand(command: OverlayCommandEvent): Promise<void>;
   getOverlayWindowState(): Promise<OverlayWindowInitState | null>;
   onOverlayCommand(
@@ -407,6 +409,31 @@ export const nativeBridge: NativeBridge = {
       width: Math.round(width),
       height: Math.round(height),
     });
+  },
+
+  async isLayerShellActive() {
+    if (!isTauriEnvironment()) {
+      return false;
+    }
+    try {
+      return await invoke<boolean>("is_layer_shell_active");
+    } catch {
+      return false;
+    }
+  },
+
+  async moveOverlayWindowBy(deltaX, deltaY) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+      return;
+    }
+    try {
+      await invoke<void>("move_overlay_window_by", { deltaX, deltaY });
+    } catch {
+      // Ignore transient drag errors if the overlay window is closing.
+    }
   },
 
   async sendOverlayCommand(command) {

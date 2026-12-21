@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { PlaybackPayload } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
@@ -109,6 +110,7 @@ export function OverlayWindow() {
   const [syncLockState, setSyncLockState] = useState<SyncLockState>("none");
   const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
   const [commandListenerReady, setCommandListenerReady] = useState<boolean>(false);
+  const [layerShellDrag, setLayerShellDrag] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const glitchCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -131,6 +133,14 @@ export function OverlayWindow() {
   const preLockTimerRef = useRef<number | null>(null);
   const syncLockStateRef = useRef<SyncLockState>("none");
   const activeRunIdRef = useRef(0);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    lastX: number;
+    lastY: number;
+    pendingX: number;
+    pendingY: number;
+    rafId: number | null;
+  } | null>(null);
 
   function updateSyncLockState(next: SyncLockState) {
     syncLockStateRef.current = next;
@@ -886,6 +896,102 @@ export function OverlayWindow() {
     });
   }, [corsFallbackEntryId, activeClip, phase, autoplayBlocked]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void nativeBridge.isLayerShellActive().then((active) => {
+      if (!cancelled) {
+        setLayerShellDrag(active);
+      }
+    });
+    return () => {
+      cancelled = true;
+      const drag = dragStateRef.current;
+      if (drag?.rafId !== null && drag?.rafId !== undefined) {
+        window.cancelAnimationFrame(drag.rafId);
+      }
+      dragStateRef.current = null;
+    };
+  }, []);
+
+  const flushLayerShellDrag = () => {
+    const drag = dragStateRef.current;
+    if (!drag) {
+      return;
+    }
+    drag.rafId = null;
+    const dx = drag.pendingX;
+    const dy = drag.pendingY;
+    drag.pendingX = 0;
+    drag.pendingY = 0;
+    if (dx !== 0 || dy !== 0) {
+      void nativeBridge.moveOverlayWindowBy(dx, dy);
+    }
+  };
+
+  const handleDragPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!layerShellDrag || event.button !== 0) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, select")
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      pendingX: 0,
+      pendingY: 0,
+      rafId: null,
+    };
+  };
+
+  const handleDragPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    const dx = event.clientX - drag.lastX;
+    const dy = event.clientY - drag.lastY;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
+    drag.pendingX += dx;
+    drag.pendingY += dy;
+    if (drag.rafId === null) {
+      drag.rafId = window.requestAnimationFrame(flushLayerShellDrag);
+    }
+  };
+
+  const handleDragPointerEnd = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    if (drag.rafId !== null) {
+      window.cancelAnimationFrame(drag.rafId);
+      drag.rafId = null;
+    }
+    flushLayerShellDrag();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragStateRef.current = null;
+  };
+
+  // Prevent Tauri's injected document-level drag listener from calling
+  // start_dragging() on Wayland layer-shell surfaces (which cannot be
+  // compositor-moved); the custom pointer drag above moves margins instead.
+  const handleDragMouseDown = (event: ReactMouseEvent<HTMLElement>) => {
+    if (layerShellDrag) {
+      event.stopPropagation();
+    }
+  };
+
   if (!activeClip && nativeBridge.isTauriRuntime()) {
     return null;
   }
@@ -916,7 +1022,15 @@ export function OverlayWindow() {
       >
         <div className="hud-media-inner">
           {/* Top telemetry dragbar — strictly 32px tall; close button only for local history previews */}
-          <header className="hud-media-dragbar" data-tauri-drag-region>
+          <header
+            className="hud-media-dragbar"
+            data-tauri-drag-region
+            onPointerDown={handleDragPointerDown}
+            onPointerMove={handleDragPointerMove}
+            onPointerUp={handleDragPointerEnd}
+            onPointerCancel={handleDragPointerEnd}
+            onMouseDown={handleDragMouseDown}
+          >
             <div className="hud-media-dragbar-left" data-tauri-drag-region>
               {activeClip ? (
                 <>

@@ -10,8 +10,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::overlay::{
@@ -350,14 +349,16 @@ fn place_chat_overlay_bottom_right(chat_window: &WebviewWindow, ui_scale: f64) {
     let height = (i64::from(monitor.height) - i64::from(margin) * 2).max(1) as u32;
     let (x, y) = compute_bottom_right_chat_position(monitor, width, height, margin);
 
-    if let Err(err) = chat_window.set_size(Size::Physical(PhysicalSize::new(width, height))) {
-        eprintln!("[chat_overlay] Ignoring non-fatal set_size failure: {err}");
-    }
-    if let Err(err) = chat_window.set_position(Position::Physical(PhysicalPosition::new(x, y))) {
-        eprintln!(
-            "[chat_overlay] Ignoring non-fatal set_position failure (expected on Wayland): {err}"
-        );
-    }
+    overlay::apply_position_best_effort(
+        chat_window,
+        overlay::OverlayPosition {
+            x,
+            y,
+            width,
+            height,
+            target_area_logical: None,
+        },
+    );
 }
 
 fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
