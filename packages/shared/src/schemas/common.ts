@@ -44,7 +44,7 @@ export type PresenceStatus = z.infer<typeof presenceStatusSchema>;
 export const mediaKindSchema = z.enum(["video", "image", "gif", "audio"]);
 export type MediaKind = z.infer<typeof mediaKindSchema>;
 
-export const mediaSourceSchema = z.enum(["upload", "link"]);
+export const mediaSourceSchema = z.enum(["upload", "link", "recording"]);
 export type MediaSource = z.infer<typeof mediaSourceSchema>;
 
 export const queueEntryStatusSchema = z.enum([

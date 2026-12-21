@@ -316,6 +316,12 @@ export function registerMediaRoutes(
       );
       const rawTitle = fields.title?.trim();
       const title = rawTitle && rawTitle.length > 0 ? rawTitle : undefined;
+      const source =
+        fields.source === "recording"
+          ? "recording"
+          : fields.source === "upload"
+            ? "upload"
+            : undefined;
 
       const filePathToProcess = tempFilePath;
       // Ownership of tempFilePath cleanup transfers to processUploadedFile
@@ -331,6 +337,7 @@ export function registerMediaRoutes(
         originalFileName,
         sizeBytes: uploadedBytes,
         title,
+        source,
         startSec,
         endSec,
         displaySec,

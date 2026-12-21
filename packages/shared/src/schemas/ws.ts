@@ -12,6 +12,7 @@ import {
   mediaKindSchema,
   mediaProcessingStageSchema,
   mediaProcessingStatusSchema,
+  mediaSourceSchema,
   presenceStatusSchema,
   roomPasswordSchema,
   usernameSchema,
@@ -171,6 +172,7 @@ export const playbackPayloadFieldsSchema = z.object({
   clipId: uuidSchema,
   mediaUrl: z.string().min(1),
   mediaType: mediaKindSchema,
+  mediaSource: mediaSourceSchema.optional(),
   title: z.string().min(1).max(255),
   durationMs: z
     .number()

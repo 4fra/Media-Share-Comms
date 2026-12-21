@@ -25,7 +25,11 @@ export const mediaKindEnum = pgEnum("media_kind", [
   "gif",
   "audio",
 ]);
-export const mediaSourceEnum = pgEnum("media_source", ["upload", "link"]);
+export const mediaSourceEnum = pgEnum("media_source", [
+  "upload",
+  "link",
+  "recording",
+]);
 export const queueStatusEnum = pgEnum("queue_status", [
   "queued",
   "playing",

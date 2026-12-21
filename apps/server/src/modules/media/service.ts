@@ -98,6 +98,7 @@ export interface ProcessUploadInput {
   originalFileName: string;
   sizeBytes: number;
   title?: string;
+  source?: "upload" | "recording";
   startSec?: number;
   endSec?: number;
   displaySec?: number;
@@ -425,6 +426,7 @@ export class MediaPipelineService {
           mimeType: detected.mimeType,
           sizeBytes: input.sizeBytes,
           title,
+          source: input.source === "recording" ? "recording" : "upload",
           ...(input.startSec !== undefined && input.endSec !== undefined
             ? { startSec: videoTrim.startSec, endSec: videoTrim.endSec }
             : {}),
@@ -449,6 +451,7 @@ export class MediaPipelineService {
           mimeType: detected.mimeType,
           sizeBytes: input.sizeBytes,
           title,
+          source: "upload",
           displaySec: imageDisplaySec,
         });
         if (!fieldsCheck.success) {
@@ -560,12 +563,17 @@ export class MediaPipelineService {
         now.getTime() + this.retentionHours * 60 * 60 * 1000,
       );
 
+      const resolvedSource =
+        detected.kind === "video" && input.source === "recording"
+          ? "recording"
+          : "upload";
+
       const { mediaItem, queueEntry } =
         await this.repository.createMediaAndEnqueue({
           roomId: input.roomId,
           userId: input.user.id,
           kind: detected.kind,
-          source: "upload",
+          source: resolvedSource,
           sourceUrl: null,
           title,
           filePath: outputFilename,

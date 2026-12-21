@@ -9,6 +9,8 @@ import {
   getMediaParamsSchema,
   imageDisplaySecSchema,
   linkPreviewRequestSchema,
+  mediaSourceSchema,
+  playbackPayloadFieldsSchema,
   roomHistoryQuerySchema,
   uploadMediaFieldsSchema,
   videoTrimRangeSchema,
@@ -252,5 +254,40 @@ describe("Link preview, enqueue, and history schemas", () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("accepts 'recording' in mediaSourceSchema, uploadMediaFieldsSchema, and playbackPayloadFieldsSchema", () => {
+    expect(mediaSourceSchema.safeParse("recording").success).toBe(true);
+    expect(mediaSourceSchema.safeParse("upload").success).toBe(true);
+    expect(mediaSourceSchema.safeParse("link").success).toBe(true);
+    expect(mediaSourceSchema.safeParse("other").success).toBe(false);
+
+    expect(
+      uploadMediaFieldsSchema.safeParse({
+        roomId: ROOM_ID,
+        fileName: "cam.webm",
+        mimeType: "video/webm",
+        sizeBytes: 4096,
+        source: "recording",
+        startSec: 0,
+        endSec: 5,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      playbackPayloadFieldsSchema.safeParse({
+        roomId: ROOM_ID,
+        queueEntryId: MEDIA_ID,
+        clipId: MEDIA_ID,
+        mediaUrl: `/api/media/${MEDIA_ID}`,
+        mediaType: "video",
+        mediaSource: "recording",
+        title: "Webcam clip",
+        durationMs: 5000,
+        sender: { id: MEDIA_ID, username: "tester" },
+        serverTimeMs: 1_700_000_000_000,
+        startAtMs: 1_700_000_000_500,
+      }).success,
+    ).toBe(true);
   });
 });

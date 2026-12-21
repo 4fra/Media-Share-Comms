@@ -65,6 +65,7 @@ export interface SubmitLinkPayload {
 
 export interface SubmitFilePayload {
   file: File;
+  source?: "upload" | "recording";
   title?: string;
   startSec?: number;
   endSec?: number;
@@ -490,6 +491,7 @@ export function MediaDeck({
         URL.revokeObjectURL(result.objectUrl);
         void onSelectFile({
           file: result.file,
+          source: "recording",
           title: resolvedTitle,
           startSec: 0,
           endSec: clampedEnd,
@@ -1183,6 +1185,7 @@ export function MediaDeck({
         );
         await onSelectFile({
           file: clip.file,
+          ...(clip.fromRecording ? { source: "recording" as const } : {}),
           title: cleanTitle,
           startSec,
           endSec,
@@ -1536,17 +1539,25 @@ export function MediaDeck({
                       </span>
                     </div>
                   ) : (
-                    <video
-                      ref={liveCameraRef}
-                      autoPlay
-                      muted
-                      playsInline
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "cover",
-                      }}
-                    />
+                    <>
+                      <video
+                        ref={liveCameraRef}
+                        autoPlay
+                        muted
+                        playsInline
+                        className="hud-optic-preview-video"
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                        }}
+                      />
+                      <div className="hud-optic-preview-overlay" aria-hidden="true">
+                        <span className="hud-optic-preview-tag">
+                          OPTIC·CAM // REC
+                        </span>
+                      </div>
+                    </>
                   )}
 
                   {/* Top-left REC / PAUZA HUD badge */}
@@ -1664,65 +1675,79 @@ export function MediaDeck({
                       }}
                     />
                   ) : stagedClip.kind === "file" && stagedClip.mediaKind === "video" ? (
-                    <video
-                      key={stagedClip.objectUrl}
-                      ref={(el) => {
-                        mediaPreviewRef.current = el;
-                      }}
-                      src={stagedClip.objectUrl}
-                      playsInline
-                      preload="auto"
-                      onLoadedMetadata={(e) => {
-                        const dur = e.currentTarget.duration;
-                        if (Number.isFinite(dur) && dur > 0) {
-                          const roundedDur = roundTenth(dur);
-                          setStagedClip((prev) => {
-                            if (!prev || prev.kind !== "file") {
-                              return prev;
-                            }
-                            return {
-                              ...prev,
-                              durationSec: roundedDur,
-                              startSec: 0,
-                              endSec: roundTenth(Math.min(roundedDur, roomMaxClipSec)),
-                            };
-                          });
+                    <>
+                      <video
+                        key={stagedClip.objectUrl}
+                        ref={(el) => {
+                          mediaPreviewRef.current = el;
+                        }}
+                        src={stagedClip.objectUrl}
+                        playsInline
+                        preload="auto"
+                        className={
+                          stagedClip.fromRecording
+                            ? "hud-optic-preview-video"
+                            : undefined
                         }
-                      }}
-                      onPlay={() => setPreviewPlaying(true)}
-                      onPause={() => setPreviewPlaying(false)}
-                      onEnded={() => {
-                        setPreviewPlaying(false);
-                        setPreviewCurrentSec(stagedClip.startSec);
-                      }}
-                      onTimeUpdate={(e) => {
-                        const t = e.currentTarget.currentTime;
-                        setPreviewCurrentSec(t);
-                        const isRecordedFile =
-                          stagedClip.kind === "file" &&
-                          Boolean(stagedClip.fromRecording);
-                        if (!isRecordedFile && t >= stagedClip.endSec) {
-                          e.currentTarget.pause();
-                          e.currentTarget.currentTime = stagedClip.startSec;
-                        } else if (
-                          isRecordedFile &&
-                          stagedClip.durationSec &&
-                          stagedClip.endSec < stagedClip.durationSec - 0.15 &&
-                          t >= stagedClip.endSec
-                        ) {
-                          e.currentTarget.pause();
-                        }
-                      }}
-                      style={{
-                        maxWidth: "100%",
-                        maxHeight: "100%",
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "contain",
-                        borderRadius: 2,
-                        background: "#050607",
-                      }}
-                    />
+                        onLoadedMetadata={(e) => {
+                          const dur = e.currentTarget.duration;
+                          if (Number.isFinite(dur) && dur > 0) {
+                            const roundedDur = roundTenth(dur);
+                            setStagedClip((prev) => {
+                              if (!prev || prev.kind !== "file") {
+                                return prev;
+                              }
+                              return {
+                                ...prev,
+                                durationSec: roundedDur,
+                                startSec: 0,
+                                endSec: roundTenth(Math.min(roundedDur, roomMaxClipSec)),
+                              };
+                            });
+                          }
+                        }}
+                        onPlay={() => setPreviewPlaying(true)}
+                        onPause={() => setPreviewPlaying(false)}
+                        onEnded={() => {
+                          setPreviewPlaying(false);
+                          setPreviewCurrentSec(stagedClip.startSec);
+                        }}
+                        onTimeUpdate={(e) => {
+                          const t = e.currentTarget.currentTime;
+                          setPreviewCurrentSec(t);
+                          const isRecordedFile =
+                            stagedClip.kind === "file" &&
+                            Boolean(stagedClip.fromRecording);
+                          if (!isRecordedFile && t >= stagedClip.endSec) {
+                            e.currentTarget.pause();
+                            e.currentTarget.currentTime = stagedClip.startSec;
+                          } else if (
+                            isRecordedFile &&
+                            stagedClip.durationSec &&
+                            stagedClip.endSec < stagedClip.durationSec - 0.15 &&
+                            t >= stagedClip.endSec
+                          ) {
+                            e.currentTarget.pause();
+                          }
+                        }}
+                        style={{
+                          maxWidth: "100%",
+                          maxHeight: "100%",
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "contain",
+                          borderRadius: 2,
+                          background: "#050607",
+                        }}
+                      />
+                      {stagedClip.fromRecording && (
+                        <div className="hud-optic-preview-overlay" aria-hidden="true">
+                          <span className="hud-optic-preview-tag">
+                            OPTIC·CAM // ENC
+                          </span>
+                        </div>
+                      )}
+                    </>
                   ) : stagedClip.kind === "file" && stagedClip.mediaKind === "audio" ? (
                     <div
                       style={{

@@ -25,6 +25,11 @@ import {
   sampleWaveformEnergy,
   type SpeechAvatarFrame,
 } from "../utils/avatarLipSync";
+import {
+  createRadioFilterChain,
+  ensureSharedRadioAudioContextRunning,
+  type RadioFilterChain,
+} from "../utils/radioAudioFilter";
 import { TalkingAvatar } from "./AvatarImage";
 import "../styles/hud-overlays.css";
 
@@ -44,6 +49,7 @@ const OVERLAY_MESSAGE_MS_PER_LINEBREAK = 450;
 const OVERLAY_MESSAGE_MAX_COUNTED_LINEBREAKS = 8;
 const VOICE_OVERLAY_MIN_TTL_MS = 4500;
 const VOICE_OVERLAY_EXIT_BUFFER_MS = 2000;
+const FILE_DUCK_VOLUME_MULTIPLIER = 0.25;
 const VOX_BAR_COUNT = 24;
 const TEXT_AVATAR_BASE_PX = 58;
 const TEXT_CONTENT_WIDTH_PX = 365;
@@ -98,7 +104,7 @@ function useProportionalAvatarSize(
   return size;
 }
 
-function isVoiceFileSource(audio: NonNullable<ChatMessage["audio"]>): boolean {
+export function isVoiceFileSource(audio: NonNullable<ChatMessage["audio"]>): boolean {
   if (audio.source === "file") {
     return true;
   }
@@ -106,7 +112,41 @@ function isVoiceFileSource(audio: NonNullable<ChatMessage["audio"]>): boolean {
     return false;
   }
   const t = audio.title?.trim().toLowerCase() ?? "";
-  return t.length > 0 && t !== "głosówka";
+  return t.length > 0 && t !== "głosówka" && t !== "głosówka na żywo";
+}
+
+export interface ActiveOverlayAudioIds {
+  activeVoxId: string | null;
+  activeFileId: string | null;
+}
+
+/**
+ * Picks the currently playing voice message (`RX·VOX`) and audio file (`RX·FILE`)
+ * independently so a long audio file never blocks or silences incoming voice messages.
+ * Within each lane, packets still play sequentially in arrival order.
+ */
+export function selectActiveOverlayAudioIds(
+  messages: readonly ChatMessage[],
+  completedIds: readonly string[],
+): ActiveOverlayAudioIds {
+  let activeVoxId: string | null = null;
+  let activeFileId: string | null = null;
+  for (const msg of messages) {
+    if (!msg.audio || completedIds.includes(msg.id)) {
+      continue;
+    }
+    if (isVoiceFileSource(msg.audio)) {
+      if (activeFileId === null) {
+        activeFileId = msg.id;
+      }
+    } else if (activeVoxId === null) {
+      activeVoxId = msg.id;
+    }
+    if (activeVoxId !== null && activeFileId !== null) {
+      break;
+    }
+  }
+  return { activeVoxId, activeFileId };
 }
 
 /**
@@ -340,6 +380,7 @@ function TypewriterPacketText({
 interface TacticalVoicePacketBodyProps {
   message: ChatMessage;
   shouldPlay: boolean;
+  ducked?: boolean;
   onPlaybackEnded: (messageId: string) => void;
   onSpeechFrame?: (frame: SpeechAvatarFrame) => void;
 }
@@ -347,14 +388,19 @@ interface TacticalVoicePacketBodyProps {
 function TacticalVoicePacketBody({
   message,
   shouldPlay,
+  ducked = false,
   onPlaybackEnded,
   onSpeechFrame,
 }: TacticalVoicePacketBodyProps) {
   const audio = message.audio!;
   const isFileSource = isVoiceFileSource(audio);
+  const duckedRef = useRef(ducked);
+  duckedRef.current = ducked;
   const waveformBars = useRef<number[]>(buildBaselineBars(audio.waveform));
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(audio.durationMs / 1000);
+  const durationSecRef = useRef(audio.durationMs / 1000);
+  const lastReportedSecRef = useRef(0);
   const [playState, setPlayState] = useState<"queued" | "playing" | "ended">(
     shouldPlay ? "playing" : "queued",
   );
@@ -363,6 +409,23 @@ function TacticalVoicePacketBody({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const endedReportedRef = useRef(false);
+  const radioModeRef = useRef<{
+    active: boolean;
+    ctx: AudioContext | null;
+    source: AudioBufferSourceNode | null;
+    chain: RadioFilterChain | null;
+    safetyTimer: number | null;
+    startedAtCtxSec: number;
+    durationSec: number;
+  }>({
+    active: false,
+    ctx: null,
+    source: null,
+    chain: null,
+    safetyTimer: null,
+    startedAtCtxSec: 0,
+    durationSec: 0,
+  });
   const animatorRef = useRef(new AvatarSpeechAnimator());
   const speechEnvelopeRef = useRef<SpeechEnvelopeData | null>(null);
   const onSpeechFrameRef = useRef(onSpeechFrame);
@@ -395,60 +458,190 @@ function TacticalVoicePacketBody({
     setPlayState("ended");
     onPlaybackEnded(message.id);
   }, [message.id, onPlaybackEnded]);
+  const reportEndedRef = useRef(reportEnded);
+  reportEndedRef.current = reportEnded;
 
-  // Apply user's saved volume & mute settings
+  // Apply user's saved volume & mute settings (ducking file audio when a voice message plays)
   useEffect(() => {
     const syncVolume = () => {
+      const settings = loadAudioSettings();
+      const baseVol = Math.max(0, Math.min(1, settings.volume));
+      const effectiveVol =
+        isFileSource && duckedRef.current
+          ? baseVol * FILE_DUCK_VOLUME_MULTIPLIER
+          : baseVol;
+      if (radioModeRef.current.active && radioModeRef.current.chain) {
+        radioModeRef.current.chain.setVolume(baseVol, settings.muted);
+      }
       const el = audioRef.current;
       if (!el) {
         return;
       }
-      const settings = loadAudioSettings();
       el.muted = settings.muted;
-      el.volume = Math.max(0, Math.min(1, settings.volume));
+      el.volume = effectiveVol;
     };
     syncVolume();
     window.addEventListener("storage", syncVolume);
     return () => {
       window.removeEventListener("storage", syncVolume);
     };
-  }, []);
+  }, [isFileSource, ducked]);
 
   // Start playback when it is this packet's turn in the sequential queue.
-  // Deliberately NO crossOrigin / AudioContext MediaElementSource so WebView2
-  // plays audio directly with full volume even without user gesture or CORS headers.
+  // - For `audio.source === "voice"`: decode via fetch + AudioContext and route through
+  //   the Tactical HUD radio filter (with automatic fallback to raw <audio> if WebView2
+  //   blocks AudioContext or decoding fails).
+  // - For `audio.source === "file"`: ALWAYS play raw <audio> cleanly in hi-fi.
   useEffect(() => {
     const el = audioRef.current;
     if (!el || !shouldPlay || endedReportedRef.current) {
       return;
     }
 
-    const attemptPlay = () => {
-      if (endedReportedRef.current || !audioRef.current) {
+    let cancelled = false;
+
+    const startRawElementFallback = () => {
+      if (cancelled || endedReportedRef.current || !audioRef.current) {
         return;
       }
       const settings = loadAudioSettings();
+      const baseVol = Math.max(0, Math.min(1, settings.volume));
       audioRef.current.muted = settings.muted;
-      audioRef.current.volume = Math.max(0, Math.min(1, settings.volume));
+      audioRef.current.volume =
+        isFileSource && duckedRef.current
+          ? baseVol * FILE_DUCK_VOLUME_MULTIPLIER
+          : baseVol;
       setPlayState("playing");
       void audioRef.current.play().catch(() => {
         // Retry once audio is ready if initial play raced with loading
       });
     };
 
+    const stopRadioPlayback = () => {
+      const r = radioModeRef.current;
+      if (r.safetyTimer !== null) {
+        window.clearTimeout(r.safetyTimer);
+        r.safetyTimer = null;
+      }
+      if (r.source) {
+        r.source.onended = null;
+        try {
+          r.source.stop();
+        } catch {
+          // Ignore already stopped source.
+        }
+        try {
+          r.source.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        r.source = null;
+      }
+      r.chain?.dispose();
+      r.chain = null;
+      // Never close the shared singleton AudioContext — keep it alive for queued packets.
+      r.ctx = null;
+      r.active = false;
+    };
+
+    const attemptPlayWithRadioFilter = async () => {
+      const ctx = await ensureSharedRadioAudioContextRunning();
+      if (!ctx || cancelled || endedReportedRef.current) {
+        startRawElementFallback();
+        return;
+      }
+      try {
+        const res = await fetch(resolvedUrl);
+        if (!res.ok || cancelled || endedReportedRef.current) {
+          startRawElementFallback();
+          return;
+        }
+        const arrayBuf = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+        if (cancelled || endedReportedRef.current || ctx.state !== "running") {
+          startRawElementFallback();
+          return;
+        }
+
+        const settings = loadAudioSettings();
+        const chain = createRadioFilterChain(
+          ctx,
+          { volume: settings.volume, muted: settings.muted },
+          { enableCarrierNoise: true, destination: ctx.destination },
+        );
+        const source = ctx.createBufferSource();
+        source.buffer = decoded;
+        source.connect(chain.input);
+
+        const resolvedDur =
+          Number.isFinite(decoded.duration) && decoded.duration > 0
+            ? decoded.duration
+            : durationSecRef.current;
+        durationSecRef.current = resolvedDur;
+        setDurationSec(resolvedDur);
+        lastReportedSecRef.current = 0;
+        setCurrentSec(0);
+
+        const safetyMs = Math.max(
+          500,
+          Math.min(180_000, Math.ceil(resolvedDur * 1000) + 450),
+        );
+        const safetyTimer = window.setTimeout(() => {
+          if (cancelled || endedReportedRef.current) {
+            return;
+          }
+          stopRadioPlayback();
+          reportEndedRef.current();
+        }, safetyMs);
+
+        radioModeRef.current = {
+          active: true,
+          ctx,
+          source,
+          chain,
+          safetyTimer,
+          startedAtCtxSec: ctx.currentTime,
+          durationSec: resolvedDur,
+        };
+        chain.setNoiseActive(true);
+        setPlayState("playing");
+
+        source.onended = () => {
+          if (cancelled) {
+            return;
+          }
+          stopRadioPlayback();
+          reportEndedRef.current();
+        };
+        source.start(0);
+      } catch {
+        stopRadioPlayback();
+        startRawElementFallback();
+      }
+    };
+
+    if (!isFileSource) {
+      void attemptPlayWithRadioFilter();
+      return () => {
+        cancelled = true;
+        stopRadioPlayback();
+      };
+    }
+
     const handleCanPlay = () => {
       if (audioRef.current && audioRef.current.paused && !endedReportedRef.current) {
-        attemptPlay();
+        startRawElementFallback();
       }
     };
 
     el.addEventListener("canplay", handleCanPlay);
-    attemptPlay();
+    startRawElementFallback();
 
     return () => {
+      cancelled = true;
       el.removeEventListener("canplay", handleCanPlay);
     };
-  }, [shouldPlay]);
+  }, [shouldPlay, isFileSource, resolvedUrl]);
 
   // Subtle living shimmer on the actual recorded waveform bars + lip-sync animation while playing
   useEffect(() => {
@@ -468,14 +661,32 @@ function TacticalVoicePacketBody({
         setPulsePhase(now / 260);
       }
       const el = audioRef.current;
-      const totalDur =
-        el && Number.isFinite(el.duration) && el.duration > 0
+      const radio = radioModeRef.current;
+      const isRadioActive = radio.active && radio.ctx !== null;
+      const totalDur = isRadioActive
+        ? radio.durationSec || durationSec
+        : el && Number.isFinite(el.duration) && el.duration > 0
           ? el.duration
           : durationSec;
-      const liveTime = el ? el.currentTime : currentSec;
+      const liveTime = isRadioActive
+        ? Math.max(0, radio.ctx!.currentTime - radio.startedAtCtxSec)
+        : el
+          ? el.currentTime
+          : currentSec;
+      if (isRadioActive) {
+        const clampedSec = Math.min(totalDur, liveTime);
+        if (Math.abs(clampedSec - lastReportedSecRef.current) >= 0.08) {
+          lastReportedSecRef.current = clampedSec;
+          setCurrentSec(clampedSec);
+        }
+      }
       const liveProgress =
         totalDur > 0 ? Math.max(0, Math.min(1, liveTime / totalDur)) : 0;
-      const isAudiblyPlaying = el ? !el.paused && !el.ended : true;
+      const isAudiblyPlaying = isRadioActive
+        ? true
+        : el
+          ? !el.paused && !el.ended
+          : true;
       const pcmEnvelope = speechEnvelopeRef.current;
       const level = pcmEnvelope
         ? sampleSpeechEnvelopeAtTime(pcmEnvelope, liveTime)
@@ -538,12 +749,25 @@ function TacticalVoicePacketBody({
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
+            durationSecRef.current = d;
             setDurationSec(d);
           }
         }}
-        onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
-        onEnded={reportEnded}
-        onError={reportEnded}
+        onTimeUpdate={(e) => {
+          if (!radioModeRef.current.active) {
+            setCurrentSec(e.currentTarget.currentTime);
+          }
+        }}
+        onEnded={() => {
+          if (!radioModeRef.current.active) {
+            reportEnded();
+          }
+        }}
+        onError={() => {
+          if (!radioModeRef.current.active) {
+            reportEnded();
+          }
+        }}
       />
 
       <div className="hud-vox-telemetry">
@@ -630,6 +854,8 @@ function TacticalTextPacketCard({
     rotateDeg: 0,
   };
 
+  const reduced = prefersReducedMotion();
+
   return (
     <div className="hud-packet-inner hud-packet-inner--vox">
       <TalkingAvatar
@@ -638,6 +864,7 @@ function TacticalTextPacketCard({
         alt={message.sender.username}
         frame={frame}
         tone="amber"
+        reducedMotion={reduced}
         className="hud-text-avatar-slot"
         style={{ width: avatarSize, minHeight: avatarSize }}
       />
@@ -1058,11 +1285,11 @@ export function WalkieTalkieOverlayStack({
     return null;
   }
 
-  // First active voice message that hasn't finished yet gets playback priority
-  const activeVoiceId =
-    messages.find(
-      (m) => Boolean(m.audio) && !completedVoiceIds.includes(m.id),
-    )?.id ?? null;
+  // Independent lanes: voice messages (`RX·VOX`) play immediately even while an audio file (`RX·FILE`) is playing.
+  const { activeVoxId, activeFileId } = selectActiveOverlayAudioIds(
+    messages,
+    completedVoiceIds,
+  );
 
   return (
     <aside
@@ -1108,7 +1335,7 @@ export function WalkieTalkieOverlayStack({
                     <TacticalVoxPacketCard
                       message={msg}
                       timeStr={timeStr}
-                      shouldPlay={activeVoiceId === msg.id}
+                      shouldPlay={activeVoxId === msg.id}
                       onPlaybackEnded={handleVoiceEnded}
                     />
                   ) : !isVoice ? (
@@ -1137,7 +1364,8 @@ export function WalkieTalkieOverlayStack({
                         <TacticalVoicePacketBody
                           key={msg.id}
                           message={msg}
-                          shouldPlay={activeVoiceId === msg.id}
+                          shouldPlay={activeFileId === msg.id}
+                          ducked={activeVoxId !== null}
                           onPlaybackEnded={handleVoiceEnded}
                         />
                       </div>

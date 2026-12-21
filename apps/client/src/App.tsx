@@ -42,6 +42,10 @@ import {
 import type { PendingUpdateInfo } from "./components/Modals";
 import { OverlayWindow } from "./components/OverlayWindow";
 import {
+  attachRadioFilterToMediaElement,
+  type AttachedMediaElementRadioFilter,
+} from "./utils/radioAudioFilter";
+import {
   PresenceToastOverlayWindow,
   PresenceToastStack,
 } from "./components/PresenceToastStack";
@@ -286,7 +290,15 @@ function MainApp() {
   const liveVideoReadyIdsRef = useRef<Set<string>>(new Set());
   const liveVideoRoomIdsRef = useRef<Map<string, string>>(new Map());
   const liveAudioReceiversRef = useRef<
-    Map<string, { roomId: string; player: LiveMsePlayer; audioEl: HTMLAudioElement }>
+    Map<
+      string,
+      {
+        roomId: string;
+        player: LiveMsePlayer;
+        audioEl: HTMLAudioElement;
+        radioFilter: AttachedMediaElementRadioFilter | null;
+      }
+    >
   >(new Map());
   const ownLiveVoiceStreamIdsRef = useRef<Set<string>>(new Set());
 
@@ -861,6 +873,7 @@ function MainApp() {
 
   const clearAllLiveReceivers = useCallback(() => {
     for (const [streamId, entry] of liveAudioReceiversRef.current.entries()) {
+      entry.radioFilter?.dispose();
       entry.player.destroy();
       entry.audioEl.remove();
       void nativeBridge.pushChatOverlayLiveVoice({ action: "stop", streamId });
@@ -897,7 +910,11 @@ function MainApp() {
       muted: nextMuted,
     });
     for (const entry of liveAudioReceiversRef.current.values()) {
-      entry.player.setAudio(clampedVol, nextMuted);
+      if (entry.radioFilter) {
+        entry.radioFilter.setVolume(clampedVol, nextMuted);
+      } else {
+        entry.player.setAudio(clampedVol, nextMuted);
+      }
     }
   }, []);
 
@@ -2073,6 +2090,7 @@ function MainApp() {
           } else if (!isOwnStream) {
             const existing = liveAudioReceiversRef.current.get(msg.streamId);
             if (existing) {
+              existing.radioFilter?.dispose();
               existing.player.destroy();
               existing.audioEl.remove();
             }
@@ -2082,11 +2100,35 @@ function MainApp() {
             document.body.appendChild(audioEl);
             const player = new LiveMsePlayer(msg.mimeType);
             player.attach(audioEl, audioRef.current);
-            liveAudioReceiversRef.current.set(msg.streamId, {
+            const receiverEntry: {
+              roomId: string;
+              player: LiveMsePlayer;
+              audioEl: HTMLAudioElement;
+              radioFilter: AttachedMediaElementRadioFilter | null;
+            } = {
               roomId: msg.roomId,
               player,
               audioEl,
-            });
+              radioFilter: null,
+            };
+            liveAudioReceiversRef.current.set(msg.streamId, receiverEntry);
+            void attachRadioFilterToMediaElement(audioEl, audioRef.current).then(
+              (attached) => {
+                if (
+                  liveAudioReceiversRef.current.get(msg.streamId) !==
+                  receiverEntry
+                ) {
+                  attached?.dispose();
+                  return;
+                }
+                receiverEntry.radioFilter = attached;
+                attached?.setVolume(
+                  audioRef.current.volume,
+                  audioRef.current.muted,
+                );
+                attached?.setNoiseActive(true);
+              },
+            );
             if (isTauri) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "start",
@@ -2162,6 +2204,7 @@ function MainApp() {
             liveAudioReceiversRef.current.delete(msg.streamId);
             audioEntry.player.finish();
             window.setTimeout(() => {
+              audioEntry.radioFilter?.dispose();
               audioEntry.player.destroy();
               audioEntry.audioEl.remove();
             }, 600);
@@ -2683,6 +2726,7 @@ function MainApp() {
       roomId: activeRoom?.id ?? "",
       roomName: "PODGLĄD",
       mediaType,
+      mediaSource: entry.media.source,
       mediaUrl: entry.media.mediaUrl,
       title: entry.media.title ?? entry.media.id,
       durationMs,
@@ -3003,6 +3047,7 @@ function MainApp() {
       await apiClient.uploadMedia(serverBaseUrl, token, {
         file: payload.file,
         roomId: activeRoom.id,
+        ...(payload.source ? { source: payload.source } : {}),
         ...(payload.title ? { title: payload.title } : {}),
         ...(isImage
           ? { displaySec: clampImageDisplaySec(payload.displaySec ?? 6) }

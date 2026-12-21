@@ -2,8 +2,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ChatMessage } from "@media-share/shared";
 import {
   computeChatOverlayTtlMs,
+  isVoiceFileSource,
   pushWalkieTalkieOverlayItem,
+  selectActiveOverlayAudioIds,
 } from "../src/components/ChatOverlayWindow";
+import { isHologramVideoClip } from "../src/components/OverlayWindow";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TalkingAvatar } from "../src/components/AvatarImage";
 import {
   extractDroppedFile,
   type DropDataTransferLike,
@@ -212,5 +218,191 @@ describe("RetroSoundEngine.playWalkieTalkieBlip", () => {
     const noAudioEngine = new RetroSoundEngine();
     noAudioEngine.setSfxVolume(0.8);
     expect(() => noAudioEngine.playWalkieTalkieBlip()).not.toThrow();
+  });
+});
+
+describe("Tactical Phosphor hologram gating", () => {
+  it("activates optic overlay only for recorded webcam videos and live video streams", () => {
+    expect(
+      isHologramVideoClip({
+        isLive: false,
+        payload: { mediaType: "video", mediaSource: "recording" },
+      }),
+    ).toBe(true);
+    expect(
+      isHologramVideoClip({
+        isLive: true,
+        payload: { mediaType: "video", mediaSource: undefined },
+      }),
+    ).toBe(true);
+
+    expect(
+      isHologramVideoClip({
+        isLive: false,
+        payload: { mediaType: "video", mediaSource: "upload" },
+      }),
+    ).toBe(false);
+    expect(
+      isHologramVideoClip({
+        isLive: false,
+        payload: { mediaType: "video", mediaSource: "link" },
+      }),
+    ).toBe(false);
+    expect(
+      isHologramVideoClip({
+        isLive: false,
+        payload: { mediaType: "image", mediaSource: "recording" },
+      }),
+    ).toBe(false);
+    expect(
+      isHologramVideoClip({
+        isLive: false,
+        payload: { mediaType: "gif", mediaSource: "upload" },
+      }),
+    ).toBe(false);
+    expect(
+      isHologramVideoClip({
+        isLive: true,
+        payload: { mediaType: "audio", mediaSource: "upload" },
+      }),
+    ).toBe(false);
+    expect(isHologramVideoClip(null)).toBe(false);
+  });
+
+  it("renders VOX·HOLO layers and energy variable on TalkingAvatar by default and respects hologram={false}", () => {
+    const amberHtml = renderToStaticMarkup(
+      createElement(TalkingAvatar, {
+        alt: "tester",
+        frame: { isOpen: true, energy: 0.65, translateY: 0, scale: 1, rotateDeg: 0 },
+        tone: "amber",
+      }),
+    );
+    expect(amberHtml).toContain("hud-vox-holo");
+    expect(amberHtml).toContain('data-hologram="true"');
+    expect(amberHtml).toContain('data-holo-tone="amber"');
+    expect(amberHtml).toContain("--holo-energy:0.650");
+    expect(amberHtml).not.toContain("is-live");
+
+    const liveHtml = renderToStaticMarkup(
+      createElement(TalkingAvatar, {
+        alt: "tester",
+        frame: { isOpen: false, energy: 0.2, translateY: 0, scale: 1, rotateDeg: 0 },
+        tone: "live",
+      }),
+    );
+    expect(liveHtml).toContain("hud-vox-holo");
+    expect(liveHtml).toContain("is-live");
+    expect(liveHtml).toContain('data-holo-tone="live"');
+
+    const plainHtml = renderToStaticMarkup(
+      createElement(TalkingAvatar, {
+        alt: "tester",
+        frame: { isOpen: false, energy: 0, translateY: 0, scale: 1, rotateDeg: 0 },
+        hologram: false,
+      }),
+    );
+    expect(plainHtml).toContain('data-hologram="false"');
+    expect(plainHtml).not.toContain("hud-vox-holo-ghost");
+    expect(plainHtml).not.toContain("hud-vox-holo-meter");
+  });
+});
+
+describe("selectActiveOverlayAudioIds (independent file & voice lanes)", () => {
+  const makeAudioMessage = (
+    id: string,
+    audio: NonNullable<ChatMessage["audio"]>,
+  ): ChatMessage => ({
+    ...makeChatMessage(id, ""),
+    audio,
+  });
+
+  it("classifies file vs voice sources accurately including legacy live voice title", () => {
+    expect(
+      isVoiceFileSource({ mediaUrl: "/media/a.mp3", durationMs: 5000, source: "file" }),
+    ).toBe(true);
+    expect(
+      isVoiceFileSource({ mediaUrl: "/media/v.ogg", durationMs: 5000, source: "voice" }),
+    ).toBe(false);
+    expect(
+      isVoiceFileSource({ mediaUrl: "/media/v.ogg", durationMs: 5000, title: "Głosówka" }),
+    ).toBe(false);
+    expect(
+      isVoiceFileSource({
+        mediaUrl: "/media/v.ogg",
+        durationMs: 5000,
+        title: "Głosówka na żywo",
+      }),
+    ).toBe(false);
+    expect(
+      isVoiceFileSource({ mediaUrl: "/media/song.mp3", durationMs: 5000, title: "track.mp3" }),
+    ).toBe(true);
+  });
+
+  it("lets a voice message play immediately while an audio file is active", () => {
+    const fileMsg = makeAudioMessage("00000000-0000-4000-8000-000000000101", {
+      mediaUrl: "/media/song.mp3",
+      durationMs: 30000,
+      source: "file",
+      title: "song.mp3",
+    });
+    const voiceMsg = makeAudioMessage("00000000-0000-4000-8000-000000000102", {
+      mediaUrl: "/media/voice.ogg",
+      durationMs: 4000,
+      source: "voice",
+      title: "Głosówka",
+    });
+    const textMsg = makeChatMessage("00000000-0000-4000-8000-000000000103", "siema");
+
+    expect(selectActiveOverlayAudioIds([fileMsg, textMsg, voiceMsg], [])).toEqual({
+      activeVoxId: voiceMsg.id,
+      activeFileId: fileMsg.id,
+    });
+  });
+
+  it("still serializes packets within the same lane and skips completed entries", () => {
+    const file1 = makeAudioMessage("00000000-0000-4000-8000-000000000201", {
+      mediaUrl: "/media/1.mp3",
+      durationMs: 20000,
+      source: "file",
+    });
+    const file2 = makeAudioMessage("00000000-0000-4000-8000-000000000202", {
+      mediaUrl: "/media/2.mp3",
+      durationMs: 15000,
+      source: "file",
+    });
+    const voice1 = makeAudioMessage("00000000-0000-4000-8000-000000000203", {
+      mediaUrl: "/media/v1.ogg",
+      durationMs: 3000,
+      source: "voice",
+    });
+    const voice2 = makeAudioMessage("00000000-0000-4000-8000-000000000204", {
+      mediaUrl: "/media/v2.ogg",
+      durationMs: 4000,
+      source: "voice",
+    });
+
+    expect(
+      selectActiveOverlayAudioIds([file1, file2, voice1, voice2], []),
+    ).toEqual({
+      activeVoxId: voice1.id,
+      activeFileId: file1.id,
+    });
+
+    expect(
+      selectActiveOverlayAudioIds([file1, file2, voice1, voice2], [voice1.id]),
+    ).toEqual({
+      activeVoxId: voice2.id,
+      activeFileId: file1.id,
+    });
+
+    expect(
+      selectActiveOverlayAudioIds(
+        [file1, file2, voice1, voice2],
+        [file1.id, voice1.id, voice2.id],
+      ),
+    ).toEqual({
+      activeVoxId: null,
+      activeFileId: file2.id,
+    });
   });
 });

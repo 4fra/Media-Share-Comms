@@ -1,4 +1,5 @@
 import type { TtsAnnouncementKind } from "@media-share/shared";
+import { createRadioFilterChain } from "../utils/radioAudioFilter";
 import { apiClient } from "./apiClient";
 
 const MAX_CACHE_ENTRIES = 128;
@@ -390,11 +391,14 @@ export class TtsAnnouncementPlayer {
         };
         try {
           const source = ctx.createBufferSource();
-          const gain = ctx.createGain();
+          const radioChain = createRadioFilterChain(
+            ctx,
+            { volume: clamp01(this.volume), muted: false },
+            { enableCarrierNoise: true, destination: ctx.destination },
+          );
+          radioChain.setNoiseActive(true);
           source.buffer = decoded;
-          gain.gain.value = clamp01(this.volume);
-          source.connect(gain);
-          gain.connect(ctx.destination);
+          source.connect(radioChain.input);
 
           const fallbackMs = Math.max(
             500,
@@ -409,11 +413,13 @@ export class TtsAnnouncementPlayer {
             } catch {
               // Ignore already-stopped source.
             }
+            radioChain.dispose();
             done();
           };
 
           source.onended = () => {
             globalThis.clearTimeout(timer);
+            radioChain.dispose();
             done();
           };
           source.start(0);

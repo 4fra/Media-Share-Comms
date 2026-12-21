@@ -624,6 +624,57 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     });
   });
 
+  it("persists source='recording' only for video uploads and forces 'upload' for images", async () => {
+    const videoMp = buildMultipartPayload({
+      fields: {
+        roomId: ROOM_ID,
+        source: "recording",
+        startSec: "0",
+        endSec: "5",
+      },
+      file: {
+        fieldName: "file",
+        fileName: "cam.mp4",
+        contentType: "video/mp4",
+        data: VALID_MP4_BYTES,
+      },
+    });
+    const videoRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": videoMp.contentType },
+      payload: videoMp.body,
+    });
+    expect(videoRes.statusCode).toBe(201);
+    const videoBody = uploadMediaResponseSchema.parse(videoRes.json());
+    expect(videoBody.mediaItem.kind).toBe("video");
+    expect(videoBody.mediaItem.source).toBe("recording");
+
+    const imageMp = buildMultipartPayload({
+      fields: {
+        roomId: ROOM_ID,
+        source: "recording",
+        displaySec: "5",
+      },
+      file: {
+        fieldName: "file",
+        fileName: "fake-cam.png",
+        contentType: "image/png",
+        data: VALID_PNG_BYTES,
+      },
+    });
+    const imageRes = await app.inject({
+      method: "POST",
+      url: "/api/media/upload",
+      headers: { "content-type": imageMp.contentType },
+      payload: imageMp.body,
+    });
+    expect(imageRes.statusCode).toBe(201);
+    const imageBody = uploadMediaResponseSchema.parse(imageRes.json());
+    expect(imageBody.mediaItem.kind).toBe("image");
+    expect(imageBody.mediaItem.source).toBe("upload");
+  });
+
   it("uploads and transcodes MP4 video clamping to room maxClipSec with loudnorm and -map_metadata -1", async () => {
     const statusEvents: WsServerMediaStatus[] = [];
     const enqueuedEvents: { roomId: string; queueEntryId: string }[] = [];

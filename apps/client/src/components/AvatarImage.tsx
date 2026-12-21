@@ -5,6 +5,7 @@ import {
   resolveAvatarUrl,
 } from "../assets/avatars/defaultAvatars";
 import type { SpeechAvatarFrame } from "../utils/avatarLipSync";
+import { buildSliceClipPath, useHoloGlitch } from "../utils/holoGlitch";
 
 export interface AvatarImageProps {
   src?: string | null;
@@ -73,6 +74,7 @@ export interface TalkingAvatarProps {
   alt: string;
   frame: SpeechAvatarFrame;
   tone?: "amber" | "live";
+  hologram?: boolean;
   reducedMotion?: boolean;
   serverBaseUrl?: string;
   token?: string;
@@ -90,6 +92,7 @@ export function TalkingAvatar({
   alt,
   frame,
   tone = "amber",
+  hologram = true,
   reducedMotion = false,
   serverBaseUrl,
   token,
@@ -123,6 +126,10 @@ export function TalkingAvatar({
     openFailed === resolvedOpen ? getDefaultAvatarUrl("open") : resolvedOpen;
 
   const isSpeaking = frame.energy > 0.08 || frame.isOpen;
+  const energy = Number.isFinite(frame.energy)
+    ? Math.max(0, Math.min(1, frame.energy))
+    : 0;
+  const activeFrameUrl = frame.isOpen ? effectiveOpen : effectiveClosed;
   const borderColor =
     tone === "live"
       ? isSpeaking
@@ -132,24 +139,58 @@ export function TalkingAvatar({
         ? "rgba(255, 210, 125, 0.68)"
         : "rgba(245, 166, 35, 0.36)";
 
+  const rootClassName = [
+    className,
+    hologram ? "hud-vox-holo" : "",
+    hologram && tone === "live" ? "is-live" : "",
+    hologram && isSpeaking ? "is-speaking" : "",
+    hologram && reducedMotion ? "is-reduced-motion" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const rootStyle = {
+    position: "relative",
+    overflow: "hidden",
+    backgroundColor: "#0d110e",
+    borderRight: `1px solid ${borderColor}`,
+    transition: "border-color 80ms linear",
+    ...(hologram ? ({ "--holo-energy": energy.toFixed(3) } as CSSProperties) : {}),
+    ...style,
+  } satisfies CSSProperties;
+
+  const isLiveHolo = hologram && tone === "live" && !reducedMotion;
+  const glitch = useHoloGlitch(isLiveHolo, {
+    maxShiftPx: 6,
+    minDelayMs: 1200,
+    maxDelayMs: 4400,
+  });
+
+  const stageStyle: CSSProperties = {
+    position: "relative",
+    width: "100%",
+    height: "100%",
+    ...(glitch && glitch.kind !== "slice"
+      ? {
+          transform:
+            glitch.kind === "shear"
+              ? `translate3d(${glitch.shiftPx}px, 0, 0) skewX(${glitch.skewDeg}deg)`
+              : `translate3d(${glitch.shiftPx}px, 0, 0)`,
+          opacity: glitch.opacity,
+        }
+      : undefined),
+  };
+
   return (
     <div
-      className={className}
-      style={{
-        position: "relative",
-        overflow: "hidden",
-        backgroundColor: "#0c100d",
-        borderRight: `1px solid ${borderColor}`,
-        transition: "border-color 80ms linear",
-        ...style,
-      }}
+      className={rootClassName}
+      data-hologram={hologram ? "true" : "false"}
+      data-holo-tone={hologram ? tone : undefined}
+      style={rootStyle}
     >
       <div
-        style={{
-          position: "relative",
-          width: "100%",
-          height: "100%",
-        }}
+        className={hologram ? "hud-vox-holo-stage" : undefined}
+        style={stageStyle}
       >
         <img
           src={effectiveClosed}
@@ -160,6 +201,7 @@ export function TalkingAvatar({
               setClosedFailed(resolvedClosed);
             }
           }}
+          className={hologram ? "hud-vox-holo-img" : undefined}
           style={{
             position: "absolute",
             inset: 0,
@@ -180,6 +222,7 @@ export function TalkingAvatar({
               setOpenFailed(resolvedOpen);
             }
           }}
+          className={hologram ? "hud-vox-holo-img" : undefined}
           style={{
             position: "absolute",
             inset: 0,
@@ -190,7 +233,44 @@ export function TalkingAvatar({
             opacity: frame.isOpen ? 1 : 0,
           }}
         />
+        {hologram && (
+          <img
+            src={activeFrameUrl}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className="hud-vox-holo-ghost"
+          />
+        )}
+        {isLiveHolo && glitch?.kind === "slice" && (
+          <img
+            src={activeFrameUrl}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className="hud-vox-holo-slice"
+            style={{
+              clipPath: buildSliceClipPath(glitch),
+              transform: `translate3d(${glitch.shiftPx}px, 0, 0)`,
+            }}
+          />
+        )}
       </div>
+      {hologram && (
+        <>
+          <div className="hud-vox-holo-grid" aria-hidden="true" />
+          {tone === "live" && (
+            <div className="hud-vox-holo-sweep" aria-hidden="true" />
+          )}
+          <div className="hud-vox-holo-meter" aria-hidden="true">
+            <span className="hud-vox-holo-meter-fill" />
+          </div>
+          <span className="hud-vox-holo-corner hud-vox-holo-corner--tl" aria-hidden="true" />
+          <span className="hud-vox-holo-corner hud-vox-holo-corner--tr" aria-hidden="true" />
+          <span className="hud-vox-holo-corner hud-vox-holo-corner--bl" aria-hidden="true" />
+          <span className="hud-vox-holo-corner hud-vox-holo-corner--br" aria-hidden="true" />
+        </>
+      )}
     </div>
   );
 }

@@ -275,6 +275,35 @@ body.chat-overlay-mode #root {
   border-radius: 0;
 }
 
+.hud-media-element.is-optic {
+  filter: saturate(0.76) contrast(1.18) brightness(0.95) sepia(0.18)
+    hue-rotate(-5deg) drop-shadow(-1px 0 0 rgba(229, 82, 72, 0.18))
+    drop-shadow(1px 0 0 rgba(100, 210, 255, 0.14));
+  transition: filter 180ms ease-out;
+}
+
+.hud-media-element.is-optic-live {
+  image-rendering: pixelated;
+  filter: saturate(0.74) contrast(1.22) brightness(0.96) sepia(0.2)
+    hue-rotate(-5deg) drop-shadow(-1.5px 0 0 rgba(229, 82, 72, 0.24))
+    drop-shadow(1.5px 0 0 rgba(100, 210, 255, 0.18));
+  will-change: transform, opacity;
+}
+
+.hud-optic-glitch-slice {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 1;
+  image-rendering: pixelated;
+  filter: saturate(0.85) contrast(1.28) brightness(1.06) sepia(0.18)
+    drop-shadow(-2px 0 0 rgba(229, 82, 72, 0.45))
+    drop-shadow(2px 0 0 rgba(100, 210, 255, 0.35));
+}
+
 .hud-media-element.is-syncing {
   filter: saturate(0.42) sepia(0.55) hue-rotate(-14deg) brightness(0.76)
   contrast(1.08);
@@ -284,6 +313,249 @@ body.chat-overlay-mode #root {
 .hud-media-element.is-locking {
   filter: none;
   animation: hud-crt-filter-release 160ms ease-out both;
+}
+
+.hud-media-element.is-optic.is-locking {
+  filter: saturate(0.76) contrast(1.18) brightness(0.95) sepia(0.18)
+    hue-rotate(-5deg);
+  animation: none;
+}
+
+/* ==========================================================================
+   Segment B: Tactical Visor / Optic Feed (recorded webcam + live:// video)
+   ========================================================================== */
+
+.hud-optic-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(13, 17, 14, 0.22) 0px,
+      rgba(13, 17, 14, 0.22) 1px,
+      rgba(245, 166, 35, 0.045) 1px,
+      rgba(245, 166, 35, 0.045) 2px,
+      transparent 2px,
+      transparent 3px
+    ),
+    radial-gradient(
+      ellipse at center,
+      transparent 58%,
+      rgba(13, 17, 14, 0.44) 100%
+    );
+  box-shadow: inset 0 0 28px rgba(245, 166, 35, 0.16);
+}
+
+.hud-optic-layer.is-live {
+  box-shadow:
+    inset 0 0 28px rgba(245, 166, 35, 0.14),
+    inset 0 0 18px rgba(229, 82, 72, 0.22);
+}
+
+.hud-optic-layer.is-waiting-sync {
+  opacity: 0.45;
+}
+
+/* Lightweight video-level grain + intermittent tear artifact (replaces inner reticle) */
+.hud-optic-artifacts {
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  opacity: 0.28;
+  mix-blend-mode: screen;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.035) 0px,
+      rgba(255, 255, 255, 0.035) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 210, 125, 0.06) 0px,
+      transparent 2px,
+      rgba(100, 210, 255, 0.045) 3px,
+      transparent 7px
+    );
+  animation: hud-optic-artifact-drift 0.35s steps(3) infinite;
+}
+
+.hud-optic-layer.is-live .hud-optic-artifacts {
+  opacity: 0.42;
+}
+
+.hud-optic-sweep {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(245, 166, 35, 0.26) 20%,
+    rgba(255, 210, 125, 0.68) 50%,
+    rgba(245, 166, 35, 0.26) 80%,
+    transparent
+  );
+  box-shadow: 0 0 10px rgba(245, 166, 35, 0.42);
+  will-change: transform;
+  animation: hud-optic-sweep 5.5s linear infinite;
+}
+
+.hud-optic-ticks {
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  width: 8px;
+  opacity: 0.56;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(245, 166, 35, 0.95) 0px,
+    rgba(245, 166, 35, 0.95) 1px,
+    transparent 1px,
+    transparent 10px
+  );
+}
+
+.hud-optic-ticks--left {
+  left: 8px;
+}
+
+.hud-optic-ticks--right {
+  right: 8px;
+}
+
+.hud-optic-tag {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 210, 125, 0.94);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96);
+  padding: 3px 6px;
+  background: rgba(13, 17, 14, 0.68);
+  border: 1px solid rgba(245, 166, 35, 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  border-radius: 0;
+}
+
+.hud-optic-tag--tl {
+  top: 10px;
+  left: 22px;
+}
+
+.hud-optic-tag--br {
+  bottom: 10px;
+  right: 22px;
+}
+
+.hud-optic-layer.is-live .hud-optic-tag--tl {
+  color: #ff9b93;
+  border-color: rgba(229, 82, 72, 0.52);
+}
+
+.hud-optic-live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #e55248;
+  box-shadow: 0 0 6px rgba(229, 82, 72, 0.85);
+  animation: hud-optic-live-blink 1.1s ease-in-out infinite;
+}
+
+/* Lightweight sender preview optic overlay (MediaDeck) */
+.hud-optic-preview-video {
+  filter: saturate(0.84) contrast(1.06) sepia(0.07);
+}
+
+.hud-optic-preview-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(245, 166, 35, 0.04) 0px,
+      rgba(245, 166, 35, 0.04) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    radial-gradient(
+      ellipse at center,
+      transparent 62%,
+      rgba(13, 17, 14, 0.36) 100%
+    );
+  box-shadow: inset 0 0 18px rgba(245, 166, 35, 0.1);
+}
+
+.hud-optic-preview-tag {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.07em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 210, 125, 0.82);
+  background: rgba(13, 17, 14, 0.65);
+  border: 1px solid rgba(245, 166, 35, 0.34);
+  padding: 2px 5px;
+  border-radius: 0;
+}
+
+@keyframes hud-optic-sweep {
+  0% {
+    transform: translateY(-4px);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.8;
+  }
+  85% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(100vh);
+    opacity: 0;
+  }
+}
+
+@keyframes hud-optic-artifact-drift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  33% {
+    transform: translate3d(1px, -2px, 0);
+  }
+  66% {
+    transform: translate3d(-1px, 1px, 0);
+  }
+  100% {
+    transform: translate3d(0, 2px, 0);
+  }
+}
+
+@keyframes hud-optic-live-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
 }
 
 /* Conditional CRT sync-lock layer inside .hud-media-stage (under HUD stack z-index: 3) */
@@ -637,13 +909,6 @@ body.chat-overlay-mode #root {
   flex-direction: column;
   border-radius: 0;
   background-color: var(--hud-bg-packet);
-  background-image: repeating-linear-gradient(
-          0deg,
-          rgba(245, 166, 35, 0.035) 0px,
-          rgba(245, 166, 35, 0.035) 1px,
-          transparent 1px,
-          transparent 3px
-  );
   clip-path: polygon(
           0 0,
           calc(100% - 8.5px) 0,
@@ -677,6 +942,218 @@ body.chat-overlay-mode #root {
   flex-shrink: 0;
   align-self: stretch;
   margin-left: 3px;
+}
+
+/* ==========================================================================
+   Segment A: VOX·HOLO TalkingAvatar (Tactical Phosphor + energy reactivity)
+   ========================================================================== */
+
+.hud-vox-holo {
+  --holo-energy: 0;
+  box-shadow: inset 0 0 calc(8px + var(--holo-energy) * 14px)
+    rgba(245, 166, 35, calc(0.16 + var(--holo-energy) * 0.28));
+}
+
+.hud-vox-holo.is-live {
+  box-shadow:
+    inset 0 0 calc(8px + var(--holo-energy) * 10px)
+      rgba(245, 166, 35, calc(0.14 + var(--holo-energy) * 0.18)),
+    inset 0 0 calc(4px + var(--holo-energy) * 12px)
+      rgba(229, 82, 72, calc(0.16 + var(--holo-energy) * 0.3));
+}
+
+.hud-vox-holo-stage {
+  filter: sepia(0.16) hue-rotate(-5deg) saturate(0.92) contrast(1.07)
+    brightness(calc(0.98 + var(--holo-energy) * 0.08));
+  transition: filter 70ms linear;
+}
+
+.hud-vox-holo-img {
+  will-change: opacity;
+}
+
+.hud-vox-holo-ghost {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  opacity: calc(var(--holo-energy) * 0.28);
+  transform: translateX(calc(var(--holo-energy) * 2px));
+  filter: sepia(0.55) saturate(1.45) brightness(1.04) contrast(1.08)
+    drop-shadow(-1px 0 0 rgba(245, 166, 35, 0.55));
+  transition:
+    opacity 55ms linear,
+    transform 55ms linear;
+}
+
+.hud-vox-holo.is-live .hud-vox-holo-ghost {
+  filter: sepia(0.4) hue-rotate(-26deg) saturate(1.7) brightness(1.04)
+    drop-shadow(-1px 0 0 rgba(229, 82, 72, 0.65));
+}
+
+.hud-vox-holo-slice {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  filter: saturate(1.12) contrast(1.18) brightness(1.06)
+    drop-shadow(-2px 0 0 rgba(229, 82, 72, 0.52))
+    drop-shadow(2px 0 0 rgba(100, 210, 255, 0.34));
+}
+
+.hud-vox-holo-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(
+    ellipse at center,
+    transparent 66%,
+    rgba(13, 17, 14, 0.24) 100%
+  );
+}
+
+.hud-vox-holo.is-live .hud-vox-holo-grid {
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(13, 17, 14, 0.14) 0px,
+      rgba(13, 17, 14, 0.14) 1px,
+      rgba(229, 82, 72, 0.045) 1px,
+      rgba(229, 82, 72, 0.045) 2px,
+      transparent 2px,
+      transparent 4px
+    ),
+    radial-gradient(
+      ellipse at center,
+      transparent 62%,
+      rgba(13, 17, 14, 0.3) 100%
+    );
+}
+
+.hud-vox-holo-sweep {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(245, 166, 35, 0.28) 20%,
+    rgba(255, 210, 125, 0.7) 50%,
+    rgba(245, 166, 35, 0.28) 80%,
+    transparent
+  );
+  box-shadow: 0 0 8px rgba(245, 166, 35, 0.48);
+  will-change: transform;
+  animation: hud-vox-holo-sweep 3s linear infinite;
+}
+
+.hud-vox-holo-meter {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  right: 2px;
+  width: 3px;
+  pointer-events: none;
+  background: rgba(13, 17, 14, 0.65);
+  border: 1px solid rgba(245, 166, 35, 0.32);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.hud-vox-holo-meter-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: bottom center;
+  transform: scaleY(var(--holo-energy));
+  background: linear-gradient(to top, #f5a623, #ffd27d);
+  box-shadow: 0 0 6px rgba(245, 166, 35, 0.85);
+  transition: transform 55ms linear;
+}
+
+.hud-vox-holo.is-live .hud-vox-holo-meter-fill {
+  background: linear-gradient(to top, #f5a623, #e55248 58%, #ff9b93);
+  box-shadow: 0 0 6px rgba(229, 82, 72, 0.88);
+}
+
+.hud-vox-holo-corner {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+  border-color: rgba(245, 166, 35, 0.92);
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
+}
+
+.hud-vox-holo-corner--tl {
+  top: 3px;
+  left: 3px;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.hud-vox-holo-corner--tr {
+  top: 3px;
+  right: 3px;
+  border-top-width: 1px;
+  border-right-width: 1px;
+}
+
+.hud-vox-holo-corner--bl {
+  bottom: 3px;
+  left: 3px;
+  border-bottom-width: 1px;
+  border-left-width: 1px;
+}
+
+.hud-vox-holo-corner--br {
+  bottom: 3px;
+  right: 3px;
+  border-bottom-width: 1px;
+  border-right-width: 1px;
+}
+
+.hud-vox-holo.is-live .hud-vox-holo-corner--tr,
+.hud-vox-holo.is-live .hud-vox-holo-corner--bl {
+  border-color: rgba(229, 82, 72, 0.85);
+}
+
+.hud-vox-holo.is-reduced-motion .hud-vox-holo-sweep {
+  animation: none;
+  opacity: 0;
+}
+
+.hud-vox-holo.is-reduced-motion .hud-vox-holo-ghost {
+  display: none;
+}
+
+@keyframes hud-vox-holo-sweep {
+  0% {
+    transform: translateY(-4px);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateY(120px);
+    opacity: 0;
+  }
 }
 
 .hud-vox-content-col {
@@ -1149,15 +1626,7 @@ body.chat-overlay-mode #root {
   align-items: flex-end;
   gap: 3px;
   padding: 4px 6px;
-  background:
-    repeating-linear-gradient(
-      0deg,
-      rgba(245, 166, 35, 0.06) 0px,
-      rgba(245, 166, 35, 0.06) 1px,
-      transparent 1px,
-      transparent 5px
-    ),
-    rgba(6, 9, 7, 0.9);
+  background: rgba(6, 9, 7, 0.9);
   border: 1px solid rgba(245, 166, 35, 0.34);
   overflow: hidden;
 }
@@ -1268,13 +1737,34 @@ body.chat-overlay-mode #root {
   .hud-packet-signal-bar,
   .hud-chat-card-enter,
   .hud-packet-shell,
-  .hud-packet-header {
+  .hud-packet-header,
+  .hud-vox-holo-sweep,
+  .hud-optic-sweep,
+  .hud-optic-artifacts,
+  .hud-optic-live-dot,
+  .hud-media-element.is-optic-live {
     animation: none !important;
+  }
+
+  .hud-vox-holo-sweep,
+  .hud-optic-sweep,
+  .hud-optic-artifacts,
+  .hud-optic-glitch-slice,
+  .hud-vox-holo-slice,
+  .hud-vox-holo-ghost {
+    display: none;
   }
 
   .hud-media-element.is-syncing,
   .hud-media-element.is-locking {
     filter: none;
+  }
+
+  .hud-media-element.is-optic,
+  .hud-media-element.is-optic-live {
+    filter: saturate(0.76) contrast(1.18) brightness(0.95) sepia(0.18)
+      hue-rotate(-5deg);
+    transform: none;
   }
 
   .hud-crt-sync-layer {

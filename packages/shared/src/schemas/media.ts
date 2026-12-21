@@ -126,6 +126,7 @@ export const uploadMediaFieldsSchema = z
         `File size cannot exceed ${MAX_FILE_SIZE_BYTES} bytes (50 MB)`,
       ),
     title: z.string().trim().min(1).max(255).optional(),
+    source: z.enum(["upload", "recording"]).optional(),
     startSec: z.number().finite().min(0).optional(),
     endSec: z.number().finite().positive().optional(),
     displaySec: imageDisplaySecSchema.optional(),

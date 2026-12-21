@@ -2167,6 +2167,7 @@ export class WsHub implements WsHubCoordinator {
         clipId: record.media.id,
         mediaUrl: `/api/media/${record.media.id}`,
         mediaType: record.media.kind,
+        mediaSource: record.media.source,
         title: record.media.title,
         durationMs,
         sender: record.sender,

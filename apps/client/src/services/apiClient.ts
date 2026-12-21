@@ -132,6 +132,7 @@ export type EnqueueLinkResult =
 export interface UploadLocalMediaParams {
   file: File;
   roomId: string;
+  source?: "upload" | "recording";
   title?: string;
   startSec?: number;
   endSec?: number;
@@ -499,6 +500,9 @@ export const apiClient = {
     // Append metadata fields before the binary file so streaming multipart
     // servers always receive them ahead of the file payload.
     formData.append("roomId", params.roomId);
+    if (params.source) {
+      formData.append("source", params.source);
+    }
     if (params.title && params.title.trim().length > 0) {
       formData.append("title", params.title.trim());
     }

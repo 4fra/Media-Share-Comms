@@ -29,6 +29,26 @@ export interface UseMediaRecorderOptions {
   onStreamStop?: () => void;
 }
 
+// Disable browser AEC/NS/AGC so app playback never pumps or compresses mic recordings.
+const MIC_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
+// Lower resolution & bitrate for live video broadcasts to cut latency/delay.
+const LIVE_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 426, max: 480 },
+  height: { ideal: 240, max: 270 },
+  frameRate: { ideal: 24, max: 24 },
+};
+
+const RECORDED_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 960 },
+  height: { ideal: 540 },
+  frameRate: { ideal: 30, max: 30 },
+};
+
 // Prefer VP8+Opus over VP9 for WebView2/Chromium MediaRecorder stability
 // (VP9 software encoding frequently produces broken clusters/seeks in WebView2).
 const VIDEO_MIME_CANDIDATES = [
@@ -333,7 +353,7 @@ export function useMediaRecorder({
               mimeType: chosenMime,
               ...(mode === "video"
                 ? {
-                    videoBitsPerSecond: isLive ? 900_000 : 1_500_000,
+                    videoBitsPerSecond: isLive ? 260_000 : 1_500_000,
                     audioBitsPerSecond: isLive ? 64_000 : 96_000,
                   }
                 : { audioBitsPerSecond: 64_000 }),
@@ -614,24 +634,14 @@ export function useMediaRecorder({
         mediaStream = await navigator.mediaDevices.getUserMedia(
           mode === "video"
             ? {
-                video: {
-                  width: { ideal: 960 },
-                  height: { ideal: 540 },
-                  frameRate: { ideal: 30, max: 30 },
-                },
-                audio: {
-                  echoCancellation: true,
-                  noiseSuppression: true,
-                  autoGainControl: true,
-                },
+                video: liveStreamingRef.current
+                  ? LIVE_VIDEO_CONSTRAINTS
+                  : RECORDED_VIDEO_CONSTRAINTS,
+                audio: MIC_AUDIO_CONSTRAINTS,
               }
             : {
                 video: false,
-                audio: {
-                  echoCancellation: true,
-                  noiseSuppression: true,
-                  autoGainControl: true,
-                },
+                audio: MIC_AUDIO_CONSTRAINTS,
               },
         );
       } catch (err) {
@@ -682,16 +692,10 @@ export function useMediaRecorder({
       streamRef.current = null;
       try {
         const freshStream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 960 },
-            height: { ideal: 540 },
-            frameRate: { ideal: 30, max: 30 },
-          },
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          video: liveStreamingRef.current
+            ? LIVE_VIDEO_CONSTRAINTS
+            : RECORDED_VIDEO_CONSTRAINTS,
+          audio: MIC_AUDIO_CONSTRAINTS,
         });
         if (cancelledRef.current) {
           for (const track of freshStream.getTracks()) {

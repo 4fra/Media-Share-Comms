@@ -16,6 +16,11 @@ import {
   computeDriftCorrection,
   computeTargetPositionMs,
 } from "../utils/playbackSync";
+import {
+  attachRadioFilterToMediaElement,
+  type AttachedMediaElementRadioFilter,
+} from "../utils/radioAudioFilter";
+import { buildSliceClipPath, useHoloGlitch } from "../utils/holoGlitch";
 import "../styles/hud-overlays.css";
 
 type OverlayPhase = "idle" | "prepared" | "playing";
@@ -77,6 +82,21 @@ export function isAutoplayNotAllowedError(err: unknown): boolean {
  * Supports concurrent lazily-created overlay windows (`overlay_s0_1`, `overlay_s1_2`, ...).
  * Has NO close (`X`) button; top drag bar supports moving via `data-tauri-drag-region`.
  */
+export function isHologramVideoClip(
+  clip:
+    | {
+        isLive?: boolean;
+        payload: Pick<PlaybackPayload, "mediaType" | "mediaSource">;
+      }
+    | null
+    | undefined,
+): boolean {
+  return (
+    clip?.payload.mediaType === "video" &&
+    (Boolean(clip.isLive) || clip.payload.mediaSource === "recording")
+  );
+}
+
 export function OverlayWindow() {
   const initialAudio = loadAudioSettings();
   const [phase, setPhase] = useState<OverlayPhase>("idle");
@@ -91,7 +111,12 @@ export function OverlayWindow() {
   const [commandListenerReady, setCommandListenerReady] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const glitchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const livePlayerRef = useRef<LiveMsePlayer | null>(null);
+  const radioFilterRef = useRef<AttachedMediaElementRadioFilter | null>(null);
+  const [corsFallbackEntryId, setCorsFallbackEntryId] = useState<string | null>(
+    null,
+  );
   const audioRef = useRef(initialAudio);
   const autoplayBlockedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
@@ -195,11 +220,20 @@ export function OverlayWindow() {
     if (!video) {
       return;
     }
-    video.volume = Math.max(0, Math.min(1, volume));
+    const clampedVol = Math.max(0, Math.min(1, volume));
+    if (radioFilterRef.current) {
+      radioFilterRef.current.setVolume(clampedVol, muted);
+      video.volume = 1;
+      video.muted = false;
+      return;
+    }
+    video.volume = clampedVol;
     video.muted = muted;
   }
 
   function releaseVideoElement() {
+    radioFilterRef.current?.dispose();
+    radioFilterRef.current = null;
     const video = videoRef.current;
     if (!video) {
       return;
@@ -731,6 +765,127 @@ export function OverlayWindow() {
     };
   }, []);
 
+  const isHologramVideo = isHologramVideoClip(activeClip);
+  const isLiveHologram = Boolean(isHologramVideo && activeClip?.isLive);
+  const liveGlitch = useHoloGlitch(isLiveHologram, {
+    maxShiftPx: 10,
+    minDelayMs: 1500,
+    maxDelayMs: 5400,
+  });
+
+  // Snapshot the active 240p live video frame once per split-slice glitch step.
+  useEffect(() => {
+    const canvas = glitchCanvasRef.current;
+    const video = videoRef.current;
+    if (!canvas || !video || !liveGlitch || liveGlitch.kind !== "slice") {
+      return;
+    }
+    if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      return;
+    }
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d) {
+      return;
+    }
+    try {
+      ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+      ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+    } catch {
+      // Ignore transient frame-read failures on stream transitions.
+    }
+  }, [liveGlitch]);
+
+  const useCorsForVideo =
+    isHologramVideo &&
+    !activeClip?.isLive &&
+    corsFallbackEntryId !== activeClip?.payload.queueEntryId;
+
+  // Keep ALL hooks unconditionally before any early `return null;` so React's
+  // hook order stays invariant across idle <-> active transitions in Tauri.
+  useEffect(() => {
+    const isCorsFallback =
+      corsFallbackEntryId === activeClip?.payload.queueEntryId;
+    const shouldFilter =
+      Boolean(isHologramVideo) &&
+      !isCorsFallback &&
+      phase === "playing" &&
+      !activeClip?.forceMuted &&
+      !autoplayBlocked;
+    const video = videoRef.current;
+
+    if (!shouldFilter || !video) {
+      radioFilterRef.current?.dispose();
+      radioFilterRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    void attachRadioFilterToMediaElement(video, audioRef.current).then(
+      (attached) => {
+        if (cancelled) {
+          attached?.dispose();
+          return;
+        }
+        radioFilterRef.current?.dispose();
+        radioFilterRef.current = attached;
+        if (attached) {
+          attached.setVolume(audioRef.current.volume, audioRef.current.muted);
+          attached.setNoiseActive(true);
+        }
+      },
+    );
+
+    return () => {
+      cancelled = true;
+      radioFilterRef.current?.dispose();
+      radioFilterRef.current = null;
+    };
+  }, [
+    isHologramVideo,
+    corsFallbackEntryId,
+    phase,
+    activeClip?.payload.queueEntryId,
+    activeClip?.forceMuted,
+    autoplayBlocked,
+  ]);
+
+  useEffect(() => {
+    if (radioFilterRef.current) {
+      radioFilterRef.current.setVolume(audio.volume, audio.muted);
+    }
+  }, [audio.volume, audio.muted]);
+
+  useEffect(() => {
+    if (
+      !activeClip ||
+      activeClip.isLive ||
+      phase !== "playing" ||
+      corsFallbackEntryId !== activeClip.payload.queueEntryId
+    ) {
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    applyAudioToVideo(
+      audioRef.current.volume,
+      Boolean(activeClip.forceMuted) || audioRef.current.muted || autoplayBlocked,
+    );
+    void video.play().catch((err: unknown) => {
+      if (isAutoplayNotAllowedError(err)) {
+        autoplayBlockedRef.current = true;
+        setAutoplayBlocked(true);
+        video.muted = true;
+        void video.play().catch(() => undefined);
+      }
+    });
+  }, [corsFallbackEntryId, activeClip, phase, autoplayBlocked]);
+
   if (!activeClip && nativeBridge.isTauriRuntime()) {
     return null;
   }
@@ -746,6 +901,9 @@ export function OverlayWindow() {
   const isLocalPreview = Boolean(
     activeClip?.payload.queueEntryId.startsWith("preview:"),
   );
+  const opticVideoClass = isHologramVideo
+    ? ` is-optic${activeClip?.isLive ? " is-optic-live" : ""}`
+    : "";
 
   return (
     <main
@@ -855,32 +1013,70 @@ export function OverlayWindow() {
                 </span>
               </div>
             ) : activeClip.payload.mediaType === "video" ? (
-              <video
-                key={activeClip.payload.queueEntryId}
-                ref={videoRef}
-                className={`hud-media-element${mediaSyncClass}`}
-                src={activeClip.isLive ? undefined : activeClip.resolvedUrl}
-                preload="auto"
-                playsInline
-                muted={
-                  Boolean(activeClip.forceMuted) ||
-                  phase !== "playing" ||
-                  audio.muted ||
-                  autoplayBlocked
-                }
-                onLoadedMetadata={(e) => {
-                  notifyAspectRatio(
-                    e.currentTarget.videoWidth,
-                    e.currentTarget.videoHeight,
-                  );
-                }}
-                onEnded={() => stopAndReset(true)}
-                onError={() => {
-                  if (!activeClip.isLive) {
-                    setPlaybackNotice("Nie udało się załadować wideo");
+              <>
+                <video
+                  key={`${activeClip.payload.queueEntryId}:${useCorsForVideo ? "cors" : "plain"}`}
+                  ref={videoRef}
+                  className={`hud-media-element${mediaSyncClass}${opticVideoClass}`}
+                  style={
+                    isLiveHologram && liveGlitch && liveGlitch.kind !== "slice"
+                      ? {
+                          transform:
+                            liveGlitch.kind === "shear"
+                              ? `translate3d(${liveGlitch.shiftPx}px, 0, 0) skewX(${liveGlitch.skewDeg}deg)`
+                              : `translate3d(${liveGlitch.shiftPx}px, 0, 0)`,
+                          opacity: liveGlitch.opacity,
+                        }
+                      : undefined
                   }
-                }}
-              />
+                  src={activeClip.isLive ? undefined : activeClip.resolvedUrl}
+                  crossOrigin={useCorsForVideo ? "anonymous" : undefined}
+                  preload="auto"
+                  playsInline
+                  muted={
+                    Boolean(activeClip.forceMuted) ||
+                    phase !== "playing" ||
+                    audio.muted ||
+                    autoplayBlocked
+                  }
+                  onLoadedMetadata={(e) => {
+                    notifyAspectRatio(
+                      e.currentTarget.videoWidth,
+                      e.currentTarget.videoHeight,
+                    );
+                  }}
+                  onEnded={() => stopAndReset(true)}
+                  onError={() => {
+                    if (!activeClip.isLive) {
+                      if (useCorsForVideo) {
+                        // CORS/Web Audio rejected the anonymous request — fall back
+                        // to plain <video> so the visual feed always plays reliably.
+                        radioFilterRef.current?.dispose();
+                        radioFilterRef.current = null;
+                        setCorsFallbackEntryId(activeClip.payload.queueEntryId);
+                        return;
+                      }
+                      setPlaybackNotice("Nie udało się załadować wideo");
+                    }
+                  }}
+                />
+                {isLiveHologram && (
+                  <canvas
+                    ref={glitchCanvasRef}
+                    aria-hidden="true"
+                    className="hud-optic-glitch-slice"
+                    style={
+                      liveGlitch?.kind === "slice"
+                        ? {
+                            display: "block",
+                            clipPath: buildSliceClipPath(liveGlitch),
+                            transform: `translate3d(${liveGlitch.shiftPx}px, 0, 0)`,
+                          }
+                        : { display: "none" }
+                    }
+                  />
+                )}
+              </>
             ) : (
               <img
                 key={activeClip.payload.queueEntryId}
@@ -897,6 +1093,36 @@ export function OverlayWindow() {
                   setPlaybackNotice("Nie udało się załadować obrazka");
                 }}
               />
+            )}
+
+            {isHologramVideo && activeClip && (
+              <div
+                className={`hud-optic-layer${activeClip.isLive ? " is-live" : ""}${syncLockState === "syncing" ? " is-waiting-sync" : ""}`}
+                data-optic-mode={activeClip.isLive ? "live" : "recording"}
+                aria-hidden="true"
+              >
+                {activeClip.isLive && <div className="hud-optic-sweep" />}
+                <div className="hud-optic-artifacts" />
+                <div className="hud-optic-ticks hud-optic-ticks--left" />
+                <div className="hud-optic-ticks hud-optic-ticks--right" />
+                <div className="hud-optic-tag hud-optic-tag--tl">
+                  {activeClip.isLive ? (
+                    <>
+                      <span className="hud-optic-live-dot" />
+                      <span>OPTIC·LIVE // TX</span>
+                    </>
+                  ) : (
+                    <span>OPTIC·CAM // ENC</span>
+                  )}
+                </div>
+                <div className="hud-optic-tag hud-optic-tag--br">
+                  <span>
+                    {activeClip.isLive
+                      ? formatCountdownMs(liveElapsedMs)
+                      : "REC·FEED"}
+                  </span>
+                </div>
+              </div>
             )}
 
             {syncLockState !== "none" && activeClip && (
