@@ -60,7 +60,10 @@ import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
 import { SideQuickKeys } from "./components/transceiver/SideQuickKeys";
-import { SubscribeEffectOverlay } from "./components/SubscribeEffectOverlay";
+import {
+  SubscribeEffectOverlay,
+  SubscribeEffectWindow,
+} from "./components/SubscribeEffectOverlay";
 import { useUploadBatch } from "./hooks/useUploadBatch";
 import { extractDroppedFiles } from "./utils/uploadBatch";
 import type {
@@ -164,7 +167,8 @@ function detectWindowMode():
   | "main"
   | "overlay"
   | "chat-overlay"
-  | "toast-overlay" {
+  | "toast-overlay"
+  | "subscribe-overlay" {
   const params = new URLSearchParams(window.location.search);
   const win = params.get("window");
   if (win === "overlay") {
@@ -175,6 +179,9 @@ function detectWindowMode():
   }
   if (win === "toast-overlay") {
     return "toast-overlay";
+  }
+  if (win === "subscribe-overlay") {
+    return "subscribe-overlay";
   }
   return "main";
 }
@@ -187,6 +194,8 @@ function MainApp() {
   // --- Auth & connection state ---
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
   const [subscribeEffectSeq, setSubscribeEffectSeq] = useState(0);
+  const subscribeTriggerSeqRef = useRef(0);
+  const subscribeHideTimerRef = useRef<number | null>(null);
   const [token, setToken] = useState<string | null>(() => loadAuthToken());
   const [user, setUser] = useState<UserPublic | null>(null);
   const [startupAuthState, setStartupAuthState] = useState<StartupAuthState>(() => {
@@ -3043,8 +3052,31 @@ function MainApp() {
   }
 
   function handleTriggerSubscribe(): void {
+    const nextId = (subscribeTriggerSeqRef.current += 1);
     void retroSounds.playSubscribe();
-    setSubscribeEffectSeq((seq) => seq + 1);
+    if (isTauri) {
+      if (subscribeHideTimerRef.current !== null) {
+        window.clearTimeout(subscribeHideTimerRef.current);
+        subscribeHideTimerRef.current = null;
+      }
+      void nativeBridge
+        .pushSubscribeOverlay({ id: nextId })
+        .then(() => {
+          if (subscribeHideTimerRef.current !== null) {
+            window.clearTimeout(subscribeHideTimerRef.current);
+          }
+          subscribeHideTimerRef.current = window.setTimeout(() => {
+            subscribeHideTimerRef.current = null;
+            void nativeBridge.hideSubscribeOverlay();
+          }, 5000);
+        })
+        .catch(() => {
+          // Fallback to the in-window effect if the native window cannot open.
+          setSubscribeEffectSeq(nextId);
+        });
+      return;
+    }
+    setSubscribeEffectSeq(nextId);
   }
 
   async function handleToggleAutostart(enabled: boolean) {
@@ -3475,8 +3507,7 @@ function MainApp() {
         sideActions={
           <SideQuickKeys
             history={history}
-            replayingId={replayingId}
-            onReplayHistoryItem={(entry) => handleReplayHistoryItem(entry)}
+            onOpenPreview={(entry) => handlePreviewHistoryItem(entry)}
             activeRoom={activeRoom}
             wsStatus={wsStatus}
             onSendRoomSignal={handleSendRoomSignal}
@@ -4340,7 +4371,7 @@ function MainApp() {
         />
       )}
 
-      {subscribeEffectSeq > 0 && (
+      {!isTauri && subscribeEffectSeq > 0 && (
         <SubscribeEffectOverlay
           key={subscribeEffectSeq}
           onDone={() => setSubscribeEffectSeq(0)}
@@ -4363,6 +4394,7 @@ export function App() {
       "overlay-mode",
       "chat-overlay-mode",
       "toast-overlay-mode",
+      "subscribe-overlay-mode",
     );
     if (mode === "overlay") {
       document.body.classList.add("overlay-mode");
@@ -4370,6 +4402,8 @@ export function App() {
       document.body.classList.add("chat-overlay-mode");
     } else if (mode === "toast-overlay") {
       document.body.classList.add("toast-overlay-mode");
+    } else if (mode === "subscribe-overlay") {
+      document.body.classList.add("subscribe-overlay-mode");
     }
 
     return () => {
@@ -4378,6 +4412,7 @@ export function App() {
         "overlay-mode",
         "chat-overlay-mode",
         "toast-overlay-mode",
+        "subscribe-overlay-mode",
       );
     };
   }, [mode]);
@@ -4390,6 +4425,9 @@ export function App() {
   }
   if (mode === "toast-overlay") {
     return <PresenceToastOverlayWindow />;
+  }
+  if (mode === "subscribe-overlay") {
+    return <SubscribeEffectWindow />;
   }
   return <MainApp />;
 }

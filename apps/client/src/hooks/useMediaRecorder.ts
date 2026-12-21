@@ -3,6 +3,7 @@ import {
   loadDefaultAudioInputId,
   loadDefaultVideoInputId,
 } from "../services/storage";
+import { LIVE_FRAME_MIME, LiveFrameSender } from "../utils/liveFrameStream";
 
 export type RecorderMode = "video" | "audio";
 export type RecorderStatus =
@@ -27,6 +28,7 @@ export interface UseMediaRecorderOptions {
   maxDurationSec: number;
   onFinished?: (result: RecordedResult) => void;
   liveStreaming?: boolean;
+  liveVideoFrameTransport?: boolean;
   timesliceMs?: number;
   onStreamStart?: (info: { mimeType: string }) => void;
   onStreamChunk?: (chunk: { blob: Blob; seq: number; micLevel: number }) => void;
@@ -183,6 +185,7 @@ export function useMediaRecorder({
   maxDurationSec,
   onFinished,
   liveStreaming = false,
+  liveVideoFrameTransport = false,
   timesliceMs = 250,
   onStreamStart,
   onStreamChunk,
@@ -214,6 +217,8 @@ export function useMediaRecorder({
   const onFinishedRef = useRef(onFinished);
   const maxDurationSecRef = useRef(maxDurationSec);
   const liveStreamingRef = useRef(liveStreaming);
+  const liveVideoFrameTransportRef = useRef(liveVideoFrameTransport);
+  const liveFrameSenderRef = useRef<LiveFrameSender | null>(null);
   const timesliceMsRef = useRef(timesliceMs);
   const onStreamStartRef = useRef(onStreamStart);
   const onStreamChunkRef = useRef(onStreamChunk);
@@ -227,6 +232,7 @@ export function useMediaRecorder({
   onFinishedRef.current = onFinished;
   maxDurationSecRef.current = maxDurationSec;
   liveStreamingRef.current = liveStreaming;
+  liveVideoFrameTransportRef.current = liveVideoFrameTransport;
   timesliceMsRef.current = timesliceMs;
   onStreamStartRef.current = onStreamStart;
   onStreamChunkRef.current = onStreamChunk;
@@ -280,6 +286,29 @@ export function useMediaRecorder({
   }, []);
 
   const stop = useCallback((): Promise<RecordedResult | null> => {
+    const frameSender = liveFrameSenderRef.current;
+    if (frameSender) {
+      if (activeSegmentStartRef.current !== null && statusRef.current === "recording") {
+        accumulatedMsRef.current += Math.max(
+          0,
+          performance.now() - activeSegmentStartRef.current,
+        );
+        activeSegmentStartRef.current = null;
+      }
+      liveFrameSenderRef.current = null;
+      frameSender.stop();
+      stopMeterAndTimers();
+      releaseStream();
+      const wasStreaming = streamStartedRef.current;
+      streamStartedRef.current = false;
+      streamSeqRef.current = 0;
+      if (wasStreaming) {
+        onStreamStopRef.current?.();
+      }
+      setStatusSynced("idle");
+      return Promise.resolve(null);
+    }
+
     const recorder = recorderRef.current;
     if (
       !recorder ||
@@ -312,6 +341,9 @@ export function useMediaRecorder({
 
   const cancel = useCallback(() => {
     cancelledRef.current = true;
+    const frameSender = liveFrameSenderRef.current;
+    liveFrameSenderRef.current = null;
+    frameSender?.stop();
     const recorder = recorderRef.current;
     recorderRef.current = null;
     if (
@@ -345,6 +377,17 @@ export function useMediaRecorder({
     setStatusSynced("idle");
   }, [releaseStream, setStatusSynced, stopMeterAndTimers]);
 
+  const startElapsedTimer = useCallback(() => {
+    timerIdRef.current = window.setInterval(() => {
+      const current = computeCurrentElapsedMs();
+      setElapsedMs(current);
+      const limitMs = Math.max(1, maxDurationSecRef.current) * 1000;
+      if (statusRef.current === "recording" && current >= limitMs) {
+        void stop();
+      }
+    }, 100);
+  }, [computeCurrentElapsedMs, stop]);
+
   const beginMediaRecorderOnStream = useCallback(
     (mediaStream: MediaStream) => {
       chunksRef.current = [];
@@ -355,6 +398,30 @@ export function useMediaRecorder({
 
       const isLive = liveStreamingRef.current;
       const hasAudio = mediaStream.getAudioTracks().length > 0;
+
+      if (isLive && mode === "video" && liveVideoFrameTransportRef.current) {
+        streamSeqRef.current = 0;
+        streamStartedRef.current = false;
+        const sender = new LiveFrameSender(mediaStream, {
+          onPacket: (packet, micLevel) => {
+            if (cancelledRef.current) {
+              return;
+            }
+            const seq = streamSeqRef.current;
+            streamSeqRef.current += 1;
+            onStreamChunkRef.current?.({ blob: packet, seq, micLevel });
+          },
+        });
+        liveFrameSenderRef.current = sender;
+        activeSegmentStartRef.current = performance.now();
+        setStatusSynced("recording");
+        streamStartedRef.current = true;
+        onStreamStartRef.current?.({ mimeType: LIVE_FRAME_MIME });
+        sender.start();
+        startElapsedTimer();
+        return;
+      }
+
       const chosenMime = isLive
         ? pickLiveMimeType(mode, hasAudio)
         : pickSupportedMimeType(mode);
@@ -510,21 +577,13 @@ export function useMediaRecorder({
         onRecordingStartRef.current?.();
       }
 
-      timerIdRef.current = window.setInterval(() => {
-        const current = computeCurrentElapsedMs();
-        setElapsedMs(current);
-        const limitMs = Math.max(1, maxDurationSecRef.current) * 1000;
-        if (statusRef.current === "recording" && current >= limitMs) {
-          void stop();
-        }
-      }, 100);
+      startElapsedTimer();
     },
     [
-      computeCurrentElapsedMs,
       mode,
       releaseStream,
       setStatusSynced,
-      stop,
+      startElapsedTimer,
       stopMeterAndTimers,
     ],
   );
@@ -759,6 +818,20 @@ export function useMediaRecorder({
   ]);
 
   const pause = useCallback(() => {
+    const frameSender = liveFrameSenderRef.current;
+    if (frameSender) {
+      if (activeSegmentStartRef.current !== null) {
+        accumulatedMsRef.current += Math.max(
+          0,
+          performance.now() - activeSegmentStartRef.current,
+        );
+        activeSegmentStartRef.current = null;
+        setElapsedMs(accumulatedMsRef.current);
+      }
+      frameSender.pause();
+      setStatusSynced("paused");
+      return;
+    }
     const recorder = recorderRef.current;
     if (!recorder || recorder.state !== "recording") {
       return;
@@ -780,6 +853,13 @@ export function useMediaRecorder({
   }, [setStatusSynced]);
 
   const resume = useCallback(() => {
+    const frameSender = liveFrameSenderRef.current;
+    if (frameSender) {
+      frameSender.resume();
+      activeSegmentStartRef.current = performance.now();
+      setStatusSynced("recording");
+      return;
+    }
     const recorder = recorderRef.current;
     if (!recorder || recorder.state !== "paused") {
       return;
@@ -796,6 +876,9 @@ export function useMediaRecorder({
   useEffect(() => {
     return () => {
       cancelledRef.current = true;
+      const frameSender = liveFrameSenderRef.current;
+      liveFrameSenderRef.current = null;
+      frameSender?.stop();
       const recorder = recorderRef.current;
       recorderRef.current = null;
       if (

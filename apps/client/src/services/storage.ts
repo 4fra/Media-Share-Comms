@@ -516,4 +516,3 @@ export function saveAntennaState(state: AntennaState): void {
     JSON.stringify(normalizeAntennaState(state)),
   );
 }
-}

@@ -338,7 +338,8 @@ body.overlay-mode {
 }
 
 body.chat-overlay-mode,
-body.toast-overlay-mode {
+body.toast-overlay-mode,
+body.subscribe-overlay-mode {
   background: transparent !important;
   overflow: hidden;
   user-select: none;

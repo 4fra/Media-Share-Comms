@@ -2853,6 +2853,11 @@ export class WsHub implements WsHubCoordinator {
     endedAtMs: number,
     durationMs: number,
   ): Promise<void> {
+    // Frame-transported live video (JPEG frames + PCM packets) is not a
+    // concatenable WebM stream — skip archiving it as a malformed .webm file.
+    if (active.mimeType === "video/x-msc-frames") {
+      return;
+    }
     const clampedDurationMs = Math.max(1_000, Math.round(durationMs));
     const canPersist =
       Boolean(this.mediaStorageDir) &&

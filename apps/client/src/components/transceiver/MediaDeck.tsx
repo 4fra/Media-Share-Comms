@@ -403,6 +403,7 @@ export function MediaDeck({
     mode: "video",
     maxDurationSec: roomMaxClipSec,
     liveStreaming: liveBroadcastMode,
+    liveVideoFrameTransport: true,
     timesliceMs: 250,
     onStreamStart: ({ mimeType }) => {
       const streamId = createStreamId();

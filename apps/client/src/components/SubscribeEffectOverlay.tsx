@@ -1,9 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import subscribeSheetUrl from "../assets/sounds/subscribe-sheet.webp";
+import { nativeBridge } from "../services/nativeBridge";
+import type { SubscribeOverlayTrigger } from "../services/nativeBridge";
+import { retroSounds } from "../services/retroSounds";
 
 export interface SubscribeEffectOverlayProps {
   onDone: () => void;
+  playSound?: boolean;
 }
 
 const FRAME_W = 480;
@@ -12,10 +16,19 @@ const SHEET_COLS = 10;
 const FRAME_COUNT = 98;
 const EFFECT_DURATION_MS = 4950;
 
-export function SubscribeEffectOverlay({ onDone }: SubscribeEffectOverlayProps) {
+export function SubscribeEffectOverlay({
+  onDone,
+  playSound = false,
+}: SubscribeEffectOverlayProps) {
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (playSound) {
+      void retroSounds.playSubscribe();
+    }
+  }, [playSound]);
 
   useEffect(() => {
     let rafId: number | null = null;
@@ -124,4 +137,69 @@ export function SubscribeEffectOverlay({ onDone }: SubscribeEffectOverlayProps) 
     return overlay;
   }
   return createPortal(overlay, document.body);
+}
+
+
+/**
+ * Dedicated transparent always-on-top window (`?window=subscribe-overlay`).
+ * Listens for triggers from the main window and plays the effect + its audio
+ * in this separate screen-space window.
+ */
+export function SubscribeEffectWindow() {
+  const [triggerId, setTriggerId] = useState<number | null>(null);
+  const lastTriggerIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+
+    const handleTrigger = (payload: SubscribeOverlayTrigger) => {
+      if (disposed || lastTriggerIdRef.current === payload.id) {
+        return;
+      }
+      lastTriggerIdRef.current = payload.id;
+      setTriggerId(payload.id);
+    };
+
+    const hydrate = () => {
+      void nativeBridge
+        .getSubscribeOverlayTrigger()
+        .then((trigger) => {
+          if (!disposed && trigger) {
+            handleTrigger(trigger);
+          }
+        })
+        .catch(() => {
+          // Ignore hydration errors when the window is closing.
+        });
+    };
+
+    hydrate();
+    const unsubscribeTrigger = nativeBridge.onSubscribeOverlayTrigger(
+      handleTrigger,
+      hydrate,
+    );
+    const unsubscribeClear = nativeBridge.onSubscribeOverlayClear(() => {
+      lastTriggerIdRef.current = null;
+      setTriggerId(null);
+    });
+
+    return () => {
+      disposed = true;
+      unsubscribeTrigger();
+      unsubscribeClear();
+    };
+  }, []);
+
+  if (triggerId === null) {
+    return null;
+  }
+
+  return (
+    <SubscribeEffectOverlay
+      key={triggerId}
+      onDone={() => {
+        // The main window hides/destroys this overlay window after the effect.
+      }}
+    />
+  );
 }

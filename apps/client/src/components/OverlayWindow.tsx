@@ -15,6 +15,7 @@ import {
   resolveAuthenticatedMediaUrl,
 } from "../utils/mediaLimits";
 import { LiveMsePlayer } from "../utils/liveStreamPlayer";
+import { LIVE_FRAME_MIME, LiveFramePlayer } from "../utils/liveFrameStream";
 import {
   computeDriftCorrection,
   computeTargetPositionMs,
@@ -150,8 +151,9 @@ export function OverlayWindow() {
   const [layerShellDrag, setLayerShellDrag] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const liveFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const glitchCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const livePlayerRef = useRef<LiveMsePlayer | null>(null);
+  const livePlayerRef = useRef<LiveMsePlayer | LiveFramePlayer | null>(null);
   const radioFilterRef = useRef<AttachedMediaElementRadioFilter | null>(null);
   const [corsFallbackEntryId, setCorsFallbackEntryId] = useState<string | null>(
     null,
@@ -584,18 +586,25 @@ export function OverlayWindow() {
             setPlaybackNotice(null);
             updateSyncLockState("none");
 
-            const player = new LiveMsePlayer(liveInfo.mimeType, {
-              onError: (msg) => setPlaybackNotice(msg),
-              onAutoplayBlocked: () => {
-                autoplayBlockedRef.current = true;
-                setAutoplayBlocked(true);
-                const video = videoRef.current;
-                if (video) {
-                  video.muted = true;
-                  void video.play().catch(() => {});
-                }
-              },
-            });
+            const useFrameTransport = liveInfo.mimeType === LIVE_FRAME_MIME;
+            const player = useFrameTransport
+              ? new LiveFramePlayer({
+                  onError: (msg) => setPlaybackNotice(msg),
+                  onDimensions: (width, height) =>
+                    notifyAspectRatio(width, height),
+                })
+              : new LiveMsePlayer(liveInfo.mimeType, {
+                  onError: (msg) => setPlaybackNotice(msg),
+                  onAutoplayBlocked: () => {
+                    autoplayBlockedRef.current = true;
+                    setAutoplayBlocked(true);
+                    const video = videoRef.current;
+                    if (video) {
+                      video.muted = true;
+                      void video.play().catch(() => {});
+                    }
+                  },
+                });
             livePlayerRef.current = player;
 
             const startedAt = Date.now();
@@ -610,19 +619,24 @@ export function OverlayWindow() {
               if (activeRunIdRef.current !== runId || livePlayerRef.current !== player) {
                 return;
               }
+              const effectiveAudio = getEffectiveMediaAudio(
+                audioRef.current,
+                liveClip,
+                autoplayBlockedRef.current,
+              );
+              const initialAudio = liveInfo.forceMuted
+                ? { volume: 0, muted: true }
+                : effectiveAudio;
+              if (player instanceof LiveFramePlayer) {
+                const canvas = liveFrameCanvasRef.current;
+                if (canvas) {
+                  player.attach(canvas, initialAudio);
+                }
+                return;
+              }
               const video = videoRef.current;
               if (video) {
-                const effectiveAudio = getEffectiveMediaAudio(
-                  audioRef.current,
-                  liveClip,
-                  autoplayBlockedRef.current,
-                );
-                player.attach(
-                  video,
-                  liveInfo.forceMuted
-                    ? { volume: 0, muted: true }
-                    : effectiveAudio,
-                );
+                player.attach(video, initialAudio);
               }
             });
             break;
@@ -1247,6 +1261,28 @@ export function OverlayWindow() {
               </div>
             ) : activeClip.payload.mediaType === "video" ? (
               <>
+                {activeClip.isLive &&
+                activeClip.liveMimeType === LIVE_FRAME_MIME ? (
+                  <canvas
+                    key={`${activeClip.payload.queueEntryId}:frames`}
+                    ref={liveFrameCanvasRef}
+                    width={480}
+                    height={270}
+                    aria-label={activeClip.payload.title}
+                    className={`hud-media-element${mediaSyncClass}${opticVideoClass}`}
+                    style={
+                      isLiveHologram && liveGlitch && liveGlitch.kind !== "slice"
+                        ? {
+                            transform:
+                              liveGlitch.kind === "shear"
+                                ? `translate3d(${liveGlitch.shiftPx}px, 0, 0) skewX(${liveGlitch.skewDeg}deg)`
+                                : `translate3d(${liveGlitch.shiftPx}px, 0, 0)`,
+                            opacity: liveGlitch.opacity,
+                          }
+                        : undefined
+                    }
+                  />
+                ) : (
                 <video
                   key={`${activeClip.payload.queueEntryId}:${useCorsForVideo ? "cors" : "plain"}`}
                   ref={videoRef}
@@ -1294,6 +1330,7 @@ export function OverlayWindow() {
                     }
                   }}
                 />
+                )}
                 {isLiveHologram && (
                   <canvas
                     ref={glitchCanvasRef}

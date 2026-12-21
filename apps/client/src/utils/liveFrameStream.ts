@@ -1,0 +1,535 @@
+import { base64ToUint8Array } from "./liveStreamPlayer";
+
+/**
+ * Frame-based live camera transport used in place of WebKitGTK's broken
+ * MediaSource/WebM playback path. Each base64 packet starts with a one-byte
+ * kind marker:
+ *   0x01 + JPEG frame bytes
+ *   0x02 + u32le sample rate + mono Int16LE PCM samples
+ */
+export const LIVE_FRAME_MIME = "video/x-msc-frames";
+
+export type LivePacket =
+  | { kind: "frame"; jpeg: Uint8Array }
+  | { kind: "audio"; sampleRate: number; samples: Float32Array };
+
+export function wrapFramePacket(jpeg: Uint8Array): Uint8Array {
+  const packet = new Uint8Array(1 + jpeg.byteLength);
+  packet[0] = 0x01;
+  packet.set(jpeg, 1);
+  return packet;
+}
+
+export function buildAudioPacket(
+  samples: Float32Array,
+  sampleRate: number,
+): Uint8Array {
+  const packet = new Uint8Array(5 + samples.length * 2);
+  packet[0] = 0x02;
+  const view = new DataView(packet.buffer);
+  view.setUint32(1, Math.max(8000, Math.round(sampleRate)), true);
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[i] ?? 0));
+    const int16 =
+      sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff);
+    view.setInt16(5 + i * 2, int16, true);
+  }
+  return packet;
+}
+
+export function parseLivePacket(bytes: Uint8Array): LivePacket | null {
+  if (bytes.byteLength < 2) {
+    return null;
+  }
+  if (bytes[0] === 0x01) {
+    return { kind: "frame", jpeg: bytes.subarray(1) };
+  }
+  if (bytes[0] === 0x02 && bytes.byteLength >= 6) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const sampleRate = view.getUint32(1, true);
+    if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
+      return null;
+    }
+    const sampleCount = Math.floor((bytes.byteLength - 5) / 2);
+    if (sampleCount <= 0) {
+      return null;
+    }
+    const samples = new Float32Array(sampleCount);
+    for (let i = 0; i < sampleCount; i += 1) {
+      samples[i] = view.getInt16(5 + i * 2, true) / 0x8000;
+    }
+    return { kind: "audio", sampleRate, samples };
+  }
+  return null;
+}
+
+const FRAME_WIDTH = 426;
+const FRAME_HEIGHT = 240;
+const FRAME_INTERVAL_MS = 100;
+const JPEG_QUALITY = 0.62;
+
+export interface LiveFrameSenderOptions {
+  onPacket: (packet: Blob, micLevel: number) => void;
+}
+
+export class LiveFrameSender {
+  private readonly stream: MediaStream;
+  private readonly options: LiveFrameSenderOptions;
+  private video: HTMLVideoElement | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private frameTimer: number | null = null;
+  private frameBusy = false;
+  private audioCtx: AudioContext | null = null;
+  private processor: ScriptProcessorNode | null = null;
+  private processorSource: MediaStreamAudioSourceNode | null = null;
+  private sinkGain: GainNode | null = null;
+  private running = false;
+  private paused = false;
+  private micLevel = 0;
+
+  constructor(stream: MediaStream, options: LiveFrameSenderOptions) {
+    this.stream = stream;
+    this.options = options;
+  }
+
+  start(): void {
+    if (this.running) {
+      return;
+    }
+    this.running = true;
+
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.srcObject = this.stream;
+    this.video = video;
+    void video.play().catch(() => {
+      // The preview video element already has permission; ignore autoplay quirks.
+    });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = FRAME_WIDTH;
+    canvas.height = FRAME_HEIGHT;
+    this.canvas = canvas;
+
+    this.frameTimer = window.setInterval(() => {
+      this.captureFrame();
+    }, FRAME_INTERVAL_MS);
+
+    this.startAudio();
+  }
+
+  pause(): void {
+    if (!this.running || this.paused) {
+      return;
+    }
+    this.paused = true;
+  }
+
+  resume(): void {
+    if (!this.running) {
+      return;
+    }
+    this.paused = false;
+  }
+
+  stop(): void {
+    if (!this.running) {
+      return;
+    }
+    this.running = false;
+    this.paused = false;
+    if (this.frameTimer !== null) {
+      window.clearInterval(this.frameTimer);
+      this.frameTimer = null;
+    }
+    this.frameBusy = false;
+    if (this.video) {
+      try {
+        this.video.pause();
+        this.video.srcObject = null;
+      } catch {
+        // Ignore teardown errors.
+      }
+      this.video = null;
+    }
+    this.canvas = null;
+    this.stopAudio();
+  }
+
+  private emitPacket(blob: Blob): void {
+    if (!this.running) {
+      return;
+    }
+    this.options.onPacket(blob, this.micLevel);
+  }
+
+  private captureFrame(): void {
+    if (!this.running || this.paused || this.frameBusy) {
+      return;
+    }
+    const video = this.video;
+    const canvas = this.canvas;
+    if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    try {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    } catch {
+      return;
+    }
+    this.frameBusy = true;
+    canvas.toBlob(
+      (jpeg) => {
+        this.frameBusy = false;
+        if (!jpeg || this.paused || !this.running) {
+          return;
+        }
+        const packet = new Blob([new Uint8Array([0x01]), jpeg], {
+          type: "application/octet-stream",
+        });
+        this.emitPacket(packet);
+      },
+      "image/jpeg",
+      JPEG_QUALITY,
+    );
+  }
+
+  private startAudio(): void {
+    if (this.stream.getAudioTracks().length === 0) {
+      return;
+    }
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) {
+        return;
+      }
+      const ctx = new AudioCtx();
+      this.audioCtx = ctx;
+      void ctx.resume().catch(() => {});
+      const source = ctx.createMediaStreamSource(this.stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const sink = ctx.createGain();
+      sink.gain.value = 0;
+      processor.onaudioprocess = (event) => {
+        if (!this.running || this.paused) {
+          return;
+        }
+        const input = event.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i += 1) {
+          const sample = input[i] ?? 0;
+          sumSq += sample * sample;
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+        this.micLevel = Math.min(1, Math.pow(rms * 3.6, 0.78));
+        const pcmBytes = buildAudioPacket(input, event.inputBuffer.sampleRate);
+        this.emitPacket(
+          new Blob([pcmBytes.buffer as ArrayBuffer], {
+            type: "application/octet-stream",
+          }),
+        );
+      };
+      source.connect(processor);
+      processor.connect(sink);
+      sink.connect(ctx.destination);
+      this.processorSource = source;
+      this.processor = processor;
+      this.sinkGain = sink;
+    } catch {
+      // Audio capture is optional — video frames still stream.
+    }
+  }
+
+  private stopAudio(): void {
+    if (this.processor) {
+      try {
+        this.processor.onaudioprocess = null;
+        this.processor.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      this.processor = null;
+    }
+    if (this.processorSource) {
+      try {
+        this.processorSource.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      this.processorSource = null;
+    }
+    if (this.sinkGain) {
+      try {
+        this.sinkGain.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      this.sinkGain = null;
+    }
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+  }
+}
+
+export interface LiveFramePlayerOptions {
+  onError?: (message: string) => void;
+  onDimensions?: (width: number, height: number) => void;
+}
+
+export class LiveFramePlayer {
+  private readonly options: LiveFramePlayerOptions;
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private destroyed = false;
+  private finished = false;
+  private imageLoading = false;
+  private pendingFrame: Uint8Array | null = null;
+  private currentFrameUrl: string | null = null;
+  private reportedDimensions = false;
+
+  private audioCtx: AudioContext | null = null;
+  private audioGain: GainNode | null = null;
+  private nextAudioTime = 0;
+  private readonly activeAudioSources = new Set<AudioBufferSourceNode>();
+  private audioState: { volume: number; muted: boolean } = {
+    volume: 1,
+    muted: false,
+  };
+
+  constructor(options: LiveFramePlayerOptions = {}) {
+    this.options = options;
+  }
+
+  attach(
+    canvas: HTMLCanvasElement,
+    initialAudio: { volume: number; muted: boolean },
+  ): boolean {
+    if (this.destroyed) {
+      return false;
+    }
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.setAudio(initialAudio.volume, initialAudio.muted);
+    return true;
+  }
+
+  appendBase64Chunk(_seq: number, data: string): void {
+    if (this.destroyed || this.finished) {
+      return;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = base64ToUint8Array(data);
+    } catch {
+      return;
+    }
+    if (bytes.byteLength < 2) {
+      return;
+    }
+    const packet = parseLivePacket(bytes);
+    if (!packet) {
+      return;
+    }
+    if (packet.kind === "frame") {
+      this.handleFrameBytes(packet.jpeg);
+    } else {
+      this.handleAudioSamples(packet.samples, packet.sampleRate);
+    }
+  }
+
+  setAudio(volume: number, muted: boolean): void {
+    this.audioState = {
+      volume: Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1)),
+      muted,
+    };
+    if (this.audioGain) {
+      this.audioGain.gain.value = muted ? 0 : this.audioState.volume;
+    }
+  }
+
+  finish(): void {
+    this.finished = true;
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.finished = true;
+    this.pendingFrame = null;
+    if (this.currentFrameUrl) {
+      URL.revokeObjectURL(this.currentFrameUrl);
+      this.currentFrameUrl = null;
+    }
+    for (const source of this.activeAudioSources) {
+      try {
+        source.stop();
+      } catch {
+        // Ignore already stopped sources.
+      }
+    }
+    this.activeAudioSources.clear();
+    if (this.audioGain) {
+      try {
+        this.audioGain.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      this.audioGain = null;
+    }
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+    this.canvas = null;
+    this.ctx = null;
+  }
+
+  private handleFrameBytes(jpegBytes: Uint8Array): void {
+    if (!this.ctx || jpegBytes.byteLength === 0) {
+      return;
+    }
+    if (this.imageLoading) {
+      // Latest-frame-wins: drop older pending frames while one decodes.
+      this.pendingFrame = jpegBytes.slice();
+      return;
+    }
+    this.loadFrame(jpegBytes);
+  }
+
+  private loadFrame(jpegBytes: Uint8Array): void {
+    const ctx = this.ctx;
+    if (!ctx || this.destroyed) {
+      return;
+    }
+    this.imageLoading = true;
+    const blob = new Blob([jpegBytes.slice()], { type: "image/jpeg" });
+    const url = URL.createObjectURL(blob);
+    this.currentFrameUrl = url;
+    const img = new Image();
+    img.onload = () => {
+      if (this.destroyed) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      const canvas = this.canvas;
+      const drawCtx = this.ctx;
+      const drawWidth = canvas?.width ?? img.naturalWidth;
+      const drawHeight = canvas?.height ?? img.naturalHeight;
+      try {
+        if (drawCtx) {
+          drawCtx.drawImage(img, 0, 0, drawWidth, drawHeight);
+        }
+      } catch {
+        // Ignore transient draw errors.
+      }
+      if (!this.reportedDimensions && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        this.reportedDimensions = true;
+        this.options.onDimensions?.(img.naturalWidth, img.naturalHeight);
+      }
+      if (this.currentFrameUrl === url) {
+        this.currentFrameUrl = null;
+      }
+      URL.revokeObjectURL(url);
+      this.imageLoading = false;
+      const pending = this.pendingFrame;
+      this.pendingFrame = null;
+      if (pending && !this.destroyed) {
+        this.loadFrame(pending);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      if (this.currentFrameUrl === url) {
+        this.currentFrameUrl = null;
+      }
+      this.imageLoading = false;
+      const pending = this.pendingFrame;
+      this.pendingFrame = null;
+      if (pending && !this.destroyed) {
+        this.loadFrame(pending);
+      }
+    };
+    img.src = url;
+  }
+
+  private ensureAudioGraph(): AudioContext | null {
+    if (this.audioCtx) {
+      return this.audioCtx;
+    }
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) {
+        return null;
+      }
+      const ctx = new AudioCtx();
+      const gain = ctx.createGain();
+      gain.gain.value = this.audioState.muted ? 0 : this.audioState.volume;
+      gain.connect(ctx.destination);
+      this.audioCtx = ctx;
+      this.audioGain = gain;
+      return ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  private handleAudioSamples(samples: Float32Array, sampleRate: number): void {
+    if (this.audioState.muted || this.audioState.volume <= 0.001) {
+      return;
+    }
+    if (samples.length <= 0) {
+      return;
+    }
+    const ctx = this.ensureAudioGraph();
+    if (!ctx) {
+      return;
+    }
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    try {
+      const buffer = ctx.createBuffer(1, samples.length, sampleRate);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i += 1) {
+        channel[i] = samples[i] ?? 0;
+      }
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      if (this.audioGain) {
+        source.connect(this.audioGain);
+      } else {
+        source.connect(ctx.destination);
+      }
+      const now = ctx.currentTime;
+      let startAt = Math.max(now + 0.04, this.nextAudioTime);
+      if (startAt > now + 0.5) {
+        // Recover from drift/stall instead of accumulating latency.
+        startAt = now + 0.04;
+      }
+      this.nextAudioTime = startAt + buffer.duration;
+      source.start(startAt);
+      this.activeAudioSources.add(source);
+      source.onended = () => {
+        this.activeAudioSources.delete(source);
+      };
+    } catch {
+      // Ignore transient audio queue failures.
+    }
+  }
+}

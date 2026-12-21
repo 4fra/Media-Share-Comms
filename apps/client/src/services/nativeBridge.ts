@@ -23,6 +23,10 @@ export interface OverlayPosition {
   height: number;
 }
 
+export interface SubscribeOverlayTrigger {
+  id: number;
+}
+
 export interface OverlayWindowInitState {
   windowLabel: string;
   isPrimary: boolean;
@@ -155,6 +159,16 @@ export interface NativeBridge {
   notifyClipMuteToggle(mediaId: string): Promise<void>;
   onClipMuteToggle(handler: (mediaId: string) => void): Unsubscribe;
 
+  // Dedicated transparent always-on-top subscribe effect window
+  pushSubscribeOverlay(payload: SubscribeOverlayTrigger): Promise<void>;
+  hideSubscribeOverlay(): Promise<void>;
+  getSubscribeOverlayTrigger(): Promise<SubscribeOverlayTrigger | null>;
+  onSubscribeOverlayTrigger(
+    handler: (payload: SubscribeOverlayTrigger) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
+  onSubscribeOverlayClear(handler: () => void): Unsubscribe;
+
   // Dedicated transparent click-through Walkie-Talkie chat overlay
   pushChatOverlayMessage(message: ChatMessage): Promise<void>;
   hideChatOverlay(): Promise<void>;
@@ -227,6 +241,10 @@ const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const CHAT_OVERLAY_LIVE_VOICE_EVENT = "chat_overlay:live_voice";
 const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
 const TOAST_OVERLAY_CLEAR_EVENT = "toast_overlay:clear";
+const SUBSCRIBE_OVERLAY_WINDOW_LABEL = "subscribe_overlay";
+const SUBSCRIBE_OVERLAY_TRIGGER_EVENT = "subscribe_overlay:trigger";
+const SUBSCRIBE_OVERLAY_CLEAR_EVENT = "subscribe_overlay:clear";
+const SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:subscribe-overlay";
 const THEME_CHANGE_EVENT = "ui:theme";
 const TRAY_ACTION_EVENT = "tray:action";
 const UPDATER_PROGRESS_EVENT = "updater:progress";
@@ -661,6 +679,111 @@ export const nativeBridge: NativeBridge = {
     const listener = (event: MessageEvent<{ mediaId?: unknown }>) => {
       if (typeof event.data?.mediaId === "string" && event.data.mediaId.length > 0) {
         handler(event.data.mediaId);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  async pushSubscribeOverlay(payload) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("push_subscribe_overlay", { payload });
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "trigger", payload });
+      channel.close();
+    }
+  },
+
+  async hideSubscribeOverlay() {
+    if (isTauriEnvironment()) {
+      try {
+        await invoke<void>("hide_subscribe_overlay");
+      } catch {
+        // Ignore if subscribe overlay is already closing or unavailable.
+      }
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ type: "clear" });
+      channel.close();
+    }
+  },
+
+  async getSubscribeOverlayTrigger() {
+    if (!isTauriEnvironment()) {
+      return null;
+    }
+    try {
+      const trigger = await invoke<SubscribeOverlayTrigger | null>(
+        "get_subscribe_overlay_trigger",
+      );
+      return trigger && typeof trigger.id === "number" ? trigger : null;
+    } catch {
+      return null;
+    }
+  },
+
+  onSubscribeOverlayTrigger(handler, onReady) {
+    if (isTauriEnvironment()) {
+      const targetLabel =
+        getCurrentTauriWindowLabel() ?? SUBSCRIBE_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<SubscribeOverlayTrigger>(
+        SUBSCRIBE_OVERLAY_TRIGGER_EVENT,
+        targetLabel,
+        (payload) => {
+          if (payload && typeof payload.id === "number") {
+            handler(payload);
+          }
+        },
+        onReady,
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      onReady?.();
+      return () => {};
+    }
+    const channel = new BroadcastChannel(SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as
+        | { type?: unknown; payload?: SubscribeOverlayTrigger }
+        | null;
+      if (data?.type === "trigger" && data.payload && typeof data.payload.id === "number") {
+        handler(data.payload);
+      }
+    };
+    channel.addEventListener("message", listener);
+    onReady?.();
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  onSubscribeOverlayClear(handler) {
+    if (isTauriEnvironment()) {
+      const targetLabel =
+        getCurrentTauriWindowLabel() ?? SUBSCRIBE_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<unknown>(
+        SUBSCRIBE_OVERLAY_CLEAR_EVENT,
+        targetLabel,
+        () => handler(),
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown } | null;
+      if (data?.type === "clear") {
+        handler();
       }
     };
     channel.addEventListener("message", listener);

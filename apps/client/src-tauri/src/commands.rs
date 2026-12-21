@@ -13,6 +13,7 @@ use tauri::Emitter;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::chat_overlay;
+use crate::subscribe_overlay;
 use crate::toast_overlay;
 use crate::overlay::{self, OverlayCommandEvent, OverlayPosition, OverlayWindowInitState};
 use crate::tray::{self, PresenceStatus};
@@ -254,6 +255,34 @@ pub fn get_toast_overlay_items(
     window: tauri::WebviewWindow,
 ) -> Vec<serde_json::Value> {
     toast_overlay::get_toast_overlay_items(&app, &window)
+}
+
+#[tauri::command]
+pub async fn push_subscribe_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        subscribe_overlay::push_subscribe_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Subscribe overlay task join error: {err}"))?
+}
+
+#[tauri::command]
+pub fn hide_subscribe_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    subscribe_overlay::hide_subscribe_overlay(&app, Some(window.label()))
+}
+
+#[tauri::command]
+pub fn get_subscribe_overlay_trigger(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Option<serde_json::Value> {
+    subscribe_overlay::get_subscribe_overlay_trigger(&app, &window)
 }
 
 #[tauri::command]
