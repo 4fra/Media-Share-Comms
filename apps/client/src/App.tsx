@@ -88,6 +88,9 @@ import {
   clearLastRoomId,
   loadAudioSettings,
   loadAuthToken,
+  loadDefaultAudioInputId,
+  loadDefaultAudioOutputId,
+  loadDefaultVideoInputId,
   loadJoinedRoomIds,
   loadLastRoomId,
   loadLiveBroadcastMode,
@@ -102,6 +105,9 @@ import {
   MIN_UI_SCALE,
   saveAudioSettings,
   saveAuthToken,
+  saveDefaultAudioInputId,
+  saveDefaultAudioOutputId,
+  saveDefaultVideoInputId,
   saveJoinedRoomIds,
   saveLastRoomId,
   saveLiveBroadcastMode,
@@ -200,6 +206,16 @@ function MainApp() {
     loadLiveBroadcastMode(),
   );
   const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => loadTtsEnabled());
+  const [defaultAudioInputId, setDefaultAudioInputId] = useState<string>(() =>
+    loadDefaultAudioInputId(),
+  );
+  const [defaultVideoInputId, setDefaultVideoInputId] = useState<string>(() =>
+    loadDefaultVideoInputId(),
+  );
+  const [defaultAudioOutputId, setDefaultAudioOutputId] = useState<string>(() =>
+    loadDefaultAudioOutputId(),
+  );
+  const [mediaDevicesList, setMediaDevicesList] = useState<MediaDeviceInfo[]>([]);
   const [uiScale, setUiScale] = useState<number>(() => loadUiScale());
   const [contextMenuSupported, setContextMenuSupported] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState<boolean>(false);
@@ -1035,6 +1051,29 @@ function MainApp() {
     saveTtsEnabled(enabled);
     ttsPlayer.setEnabled(enabled);
   }, []);
+
+  useEffect(() => {
+    if (!settingsOpen || typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) {
+      return;
+    }
+    let active = true;
+    const refreshDevices = () => {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((list) => {
+          if (active) {
+            setMediaDevicesList(list);
+          }
+        })
+        .catch(() => {});
+    };
+    refreshDevices();
+    navigator.mediaDevices.addEventListener?.("devicechange", refreshDevices);
+    return () => {
+      active = false;
+      navigator.mediaDevices.removeEventListener?.("devicechange", refreshDevices);
+    };
+  }, [settingsOpen]);
 
   const handleLiveStart = useCallback(
     (payload: {
@@ -3593,6 +3632,86 @@ function MainApp() {
                           </TactileKey>
                         </div>
                       )}
+                    </div>
+                  </div>
+
+                  {/* Urządzenia (Mikrofon / Kamera / Głośnik) */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Urządzenia
+                    </span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "6px 8px",
+                        display: "grid",
+                        gridTemplateColumns: "auto 1fr",
+                        gap: "4px 8px",
+                        alignItems: "center",
+                      }}
+                    >
+                      <span style={{ fontSize: 10, color: "#d6dce2" }}>Mikrofon</span>
+                      <select
+                        className="hw-select"
+                        aria-label="Domyślny mikrofon"
+                        value={defaultAudioInputId}
+                        onChange={(e) => {
+                          setDefaultAudioInputId(e.target.value);
+                          saveDefaultAudioInputId(e.target.value);
+                        }}
+                        style={{ padding: "2px 6px", fontSize: 10, height: 22 }}
+                      >
+                        <option value="">Domyślny</option>
+                        {mediaDevicesList
+                          .filter((d) => d.kind === "audioinput")
+                          .map((d, i) => (
+                            <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
+                              {d.label || `Mikrofon ${i + 1}`}
+                            </option>
+                          ))}
+                      </select>
+
+                      <span style={{ fontSize: 10, color: "#d6dce2" }}>Kamera</span>
+                      <select
+                        className="hw-select"
+                        aria-label="Domyślna kamera"
+                        value={defaultVideoInputId}
+                        onChange={(e) => {
+                          setDefaultVideoInputId(e.target.value);
+                          saveDefaultVideoInputId(e.target.value);
+                        }}
+                        style={{ padding: "2px 6px", fontSize: 10, height: 22 }}
+                      >
+                        <option value="">Domyślna</option>
+                        {mediaDevicesList
+                          .filter((d) => d.kind === "videoinput")
+                          .map((d, i) => (
+                            <option key={d.deviceId || `cam-${i}`} value={d.deviceId}>
+                              {d.label || `Kamera ${i + 1}`}
+                            </option>
+                          ))}
+                      </select>
+
+                      <span style={{ fontSize: 10, color: "#d6dce2" }}>Głośnik</span>
+                      <select
+                        className="hw-select"
+                        aria-label="Domyślny głośnik"
+                        value={defaultAudioOutputId}
+                        onChange={(e) => {
+                          setDefaultAudioOutputId(e.target.value);
+                          saveDefaultAudioOutputId(e.target.value);
+                        }}
+                        style={{ padding: "2px 6px", fontSize: 10, height: 22 }}
+                      >
+                        <option value="">Domyślny</option>
+                        {mediaDevicesList
+                          .filter((d) => d.kind === "audiooutput")
+                          .map((d, i) => (
+                            <option key={d.deviceId || `spk-${i}`} value={d.deviceId}>
+                              {d.label || `Głośnik ${i + 1}`}
+                            </option>
+                          ))}
+                      </select>
                     </div>
                   </div>
 

@@ -14,6 +14,9 @@ const STORAGE_KEYS = {
   uiScale: "msc:uiScale",
   liveBroadcastMode: "msc:liveBroadcastMode",
   ttsEnabled: "msc:ttsEnabled",
+  defaultAudioInputId: "msc:defaultAudioInputId",
+  defaultVideoInputId: "msc:defaultVideoInputId",
+  defaultAudioOutputId: "msc:defaultAudioOutputId",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -390,4 +393,40 @@ export function loadTtsEnabled(): boolean {
 
 export function saveTtsEnabled(enabled: boolean): void {
   safeSetItem(STORAGE_KEYS.ttsEnabled, enabled ? "true" : "false");
+}
+
+export function loadDefaultAudioInputId(): string {
+  return safeGetItem(STORAGE_KEYS.defaultAudioInputId) ?? "";
+}
+
+export function saveDefaultAudioInputId(deviceId: string): void {
+  if (!deviceId) {
+    safeRemoveItem(STORAGE_KEYS.defaultAudioInputId);
+    return;
+  }
+  safeSetItem(STORAGE_KEYS.defaultAudioInputId, deviceId);
+}
+
+export function loadDefaultVideoInputId(): string {
+  return safeGetItem(STORAGE_KEYS.defaultVideoInputId) ?? "";
+}
+
+export function saveDefaultVideoInputId(deviceId: string): void {
+  if (!deviceId) {
+    safeRemoveItem(STORAGE_KEYS.defaultVideoInputId);
+    return;
+  }
+  safeSetItem(STORAGE_KEYS.defaultVideoInputId, deviceId);
+}
+
+export function loadDefaultAudioOutputId(): string {
+  return safeGetItem(STORAGE_KEYS.defaultAudioOutputId) ?? "";
+}
+
+export function saveDefaultAudioOutputId(deviceId: string): void {
+  if (!deviceId) {
+    safeRemoveItem(STORAGE_KEYS.defaultAudioOutputId);
+    return;
+  }
+  safeSetItem(STORAGE_KEYS.defaultAudioOutputId, deviceId);
 }

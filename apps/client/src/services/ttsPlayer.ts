@@ -1,6 +1,7 @@
 import type { TtsAnnouncementKind } from "@media-share/shared";
 import { createRadioFilterChain } from "../utils/radioAudioFilter";
 import { apiClient } from "./apiClient";
+import { loadDefaultAudioOutputId } from "./storage";
 
 const MAX_CACHE_ENTRIES = 32;
 const MAX_CACHE_BYTES = 4 * 1024 * 1024;
@@ -385,6 +386,11 @@ export class TtsAnnouncementPlayer {
       if (this.ctx.state === "suspended") {
         void this.ctx.resume().catch(() => {});
       }
+      const sinkId = loadDefaultAudioOutputId();
+      const ctxWithSink = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+      if (sinkId && typeof ctxWithSink.setSinkId === "function") {
+        void ctxWithSink.setSinkId(sinkId).catch(() => {});
+      }
       return this.ctx;
     } catch {
       return null;
@@ -483,6 +489,11 @@ export class TtsAnnouncementPlayer {
       };
       try {
         const audio = new Audio(blobUrl);
+        const sinkId = loadDefaultAudioOutputId();
+        const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+        if (sinkId && typeof audioWithSink.setSinkId === "function") {
+          void audioWithSink.setSinkId(sinkId).catch(() => {});
+        }
         audio.volume = clamp01(this.volume);
         const timer = globalThis.setTimeout(done, 15_000);
         const finish = () => {

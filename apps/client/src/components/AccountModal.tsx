@@ -4,6 +4,7 @@ import { usernameSchema } from "@media-share/shared";
 import type { AvatarPhase, UserPublic } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { retroSounds } from "../services/retroSounds";
+import { loadDefaultVideoInputId } from "../services/storage";
 import {
   AvatarSpeechAnimator,
   sampleWaveformEnergy,
@@ -216,9 +217,11 @@ export function AccountModal({
       return;
     }
 
+    const videoDeviceId = loadDefaultVideoInputId();
     void navigator.mediaDevices
       .getUserMedia({
         video: {
+          ...(videoDeviceId ? { deviceId: { ideal: videoDeviceId } } : {}),
           facingMode: "user",
           width: { ideal: 512 },
           height: { ideal: 512 },

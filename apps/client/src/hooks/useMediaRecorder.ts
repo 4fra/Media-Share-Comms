@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  loadDefaultAudioInputId,
+  loadDefaultVideoInputId,
+} from "../services/storage";
 
 export type RecorderMode = "video" | "audio";
 export type RecorderStatus =
@@ -631,17 +635,27 @@ export function useMediaRecorder({
 
       let mediaStream: MediaStream;
       try {
+        const audioDeviceId = loadDefaultAudioInputId();
+        const videoDeviceId = loadDefaultVideoInputId();
+        const audioConstraints: MediaTrackConstraints = audioDeviceId
+          ? { ...MIC_AUDIO_CONSTRAINTS, deviceId: { ideal: audioDeviceId } }
+          : MIC_AUDIO_CONSTRAINTS;
+        const baseVideoConstraints = liveStreamingRef.current
+          ? LIVE_VIDEO_CONSTRAINTS
+          : RECORDED_VIDEO_CONSTRAINTS;
+        const videoConstraints: MediaTrackConstraints = videoDeviceId
+          ? { ...baseVideoConstraints, deviceId: { ideal: videoDeviceId } }
+          : baseVideoConstraints;
+
         mediaStream = await navigator.mediaDevices.getUserMedia(
           mode === "video"
             ? {
-                video: liveStreamingRef.current
-                  ? LIVE_VIDEO_CONSTRAINTS
-                  : RECORDED_VIDEO_CONSTRAINTS,
-                audio: MIC_AUDIO_CONSTRAINTS,
+                video: videoConstraints,
+                audio: audioConstraints,
               }
             : {
                 video: false,
-                audio: MIC_AUDIO_CONSTRAINTS,
+                audio: audioConstraints,
               },
         );
       } catch (err) {
@@ -691,11 +705,18 @@ export function useMediaRecorder({
       }
       streamRef.current = null;
       try {
+        const audioDeviceId = loadDefaultAudioInputId();
+        const videoDeviceId = loadDefaultVideoInputId();
+        const baseVideoConstraints = liveStreamingRef.current
+          ? LIVE_VIDEO_CONSTRAINTS
+          : RECORDED_VIDEO_CONSTRAINTS;
         const freshStream = await navigator.mediaDevices.getUserMedia({
-          video: liveStreamingRef.current
-            ? LIVE_VIDEO_CONSTRAINTS
-            : RECORDED_VIDEO_CONSTRAINTS,
-          audio: MIC_AUDIO_CONSTRAINTS,
+          video: videoDeviceId
+            ? { ...baseVideoConstraints, deviceId: { ideal: videoDeviceId } }
+            : baseVideoConstraints,
+          audio: audioDeviceId
+            ? { ...MIC_AUDIO_CONSTRAINTS, deviceId: { ideal: audioDeviceId } }
+            : MIC_AUDIO_CONSTRAINTS,
         });
         if (cancelledRef.current) {
           for (const track of freshStream.getTracks()) {

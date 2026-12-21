@@ -8,6 +8,7 @@ import messageInUrl from "../assets/sounds/message-in.mp3";
 import messageOutUrl from "../assets/sounds/message-out.mp3";
 import radioUrl from "../assets/sounds/radio.mp3";
 import volumeClickUrl from "../assets/sounds/volume-click.mp3";
+import { loadDefaultAudioOutputId } from "./storage";
 
 // TODO: gdy dodasz plik ptt.mp3 do apps/client/src/assets/sounds/, odkomentuj poniższą linię i usuń fallback:
 // import pttUrl from "../assets/sounds/ptt.mp3";
@@ -97,6 +98,11 @@ export class RetroSoundEngine {
         void this.ctx.resume().catch(() => {
           // AudioContext resume requires prior user gesture; ignore silently.
         });
+      }
+      const sinkId = loadDefaultAudioOutputId();
+      const ctxWithSink = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+      if (sinkId && typeof ctxWithSink.setSinkId === "function") {
+        void ctxWithSink.setSinkId(sinkId).catch(() => {});
       }
       return this.ctx;
     } catch {
@@ -222,6 +228,11 @@ export class RetroSoundEngine {
       };
       try {
         const audio = new Audio(RETRO_SOUND_ASSETS[id]);
+        const sinkId = loadDefaultAudioOutputId();
+        const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+        if (sinkId && typeof audioWithSink.setSinkId === "function") {
+          void audioWithSink.setSinkId(sinkId).catch(() => {});
+        }
         audio.volume =
           volumeOverride !== undefined
             ? clamp01(volumeOverride)
