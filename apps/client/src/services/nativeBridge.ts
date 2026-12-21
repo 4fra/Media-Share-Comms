@@ -37,6 +37,7 @@ export interface OverlayWindowInitState {
   muted: boolean | null;
   videoVolume: number | null;
   mutedClipIds: string[] | null;
+  tone: number | null;
 }
 
 export interface UpdateCheckResult {
@@ -86,6 +87,7 @@ export type OverlayCommandEvent =
       muted: boolean;
       videoVolume?: number;
       mutedClipIds?: string[];
+      tone?: number;
     }
   | { type: "live_chunk"; streamId: string; seq: number; data: string }
   | { type: "live_stop"; streamId: string };

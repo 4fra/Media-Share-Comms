@@ -136,6 +136,8 @@
   font-variant-numeric: tabular-nums;
   font-size: var(--hw-text-lcd);
   color: var(--hw-amber);
+  filter: brightness(var(--lcd-brightness, 1));
+  transition: filter 120ms linear;
 }
 
 .hw-lcd-glass::after {
@@ -925,7 +927,7 @@ body:not(.overlay-mode) #root {
   bottom: -2px;
   display: flex;
   align-items: flex-end;
-  gap: 14px;
+  gap: 9px;
 }
 
 .hw-wt-rotary-knob {

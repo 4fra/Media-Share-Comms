@@ -16,18 +16,22 @@
 export interface RadioAudioSettings {
   volume: number;
   muted: boolean;
+  /** Radio tone/filter intensity 0..1 (0.5 = legacy preset). */
+  tone?: number;
 }
 
 export interface RadioFilterChain {
   input: GainNode;
   output: GainNode;
   setVolume: (volume: number, muted?: boolean) => void;
+  setTone: (tone: number) => void;
   setNoiseActive: (active: boolean) => void;
   dispose: () => void;
 }
 
 export interface AttachedMediaElementRadioFilter {
   setVolume: (volume: number, muted?: boolean) => void;
+  setTone: (tone: number) => void;
   setNoiseActive: (active: boolean) => void;
   dispose: () => void;
 }
@@ -43,6 +47,12 @@ export const RADIO_FILTER_PARAMS = {
   carrierNoiseGain: 0.0018,
   outputMakeupGain: 1.05,
 } as const;
+
+import {
+  toneToHighpassHz,
+  toneToLowpassHz,
+  toneToPresenceGainDb,
+} from "./knobs";
 
 let sharedAudioContext: AudioContext | null = null;
 
@@ -131,21 +141,23 @@ export function createRadioFilterChain(
   const input = ctx.createGain();
   input.gain.value = 1;
 
+  const initialTone = clamp01(settings.tone ?? 0.5);
+
   // Mild comms band + gentle presence bump in a single phase-coherent serial path.
   const highPass = ctx.createBiquadFilter();
   highPass.type = "highpass";
-  highPass.frequency.value = RADIO_FILTER_PARAMS.highPassHz;
+  highPass.frequency.value = toneToHighpassHz(initialTone);
   highPass.Q.value = RADIO_FILTER_PARAMS.highPassQ;
 
   const lowPass = ctx.createBiquadFilter();
   lowPass.type = "lowpass";
-  lowPass.frequency.value = RADIO_FILTER_PARAMS.lowPassHz;
+  lowPass.frequency.value = toneToLowpassHz(initialTone);
   lowPass.Q.value = RADIO_FILTER_PARAMS.lowPassQ;
 
   const presence = ctx.createBiquadFilter();
   presence.type = "peaking";
   presence.frequency.value = RADIO_FILTER_PARAMS.presenceHz;
-  presence.gain.value = RADIO_FILTER_PARAMS.presenceGainDb;
+  presence.gain.value = toneToPresenceGainDb(initialTone);
   presence.Q.value = RADIO_FILTER_PARAMS.presenceQ;
 
   const output = ctx.createGain();
@@ -235,6 +247,23 @@ export function createRadioFilterChain(
     }
   };
 
+  const setTone = (tone: number) => {
+    if (disposed) {
+      return;
+    }
+    const nextTone = clamp01(tone);
+    const applyParam = (param: AudioParam, value: number) => {
+      try {
+        param.setTargetAtTime(value, ctx.currentTime, 0.02);
+      } catch {
+        param.value = value;
+      }
+    };
+    applyParam(lowPass.frequency, toneToLowpassHz(nextTone));
+    applyParam(highPass.frequency, toneToHighpassHz(nextTone));
+    applyParam(presence.gain, toneToPresenceGainDb(nextTone));
+  };
+
   const dispose = () => {
     if (disposed) {
       return;
@@ -256,6 +285,7 @@ export function createRadioFilterChain(
     input,
     output,
     setVolume,
+    setTone,
     setNoiseActive,
     dispose,
   };
@@ -331,6 +361,7 @@ export async function attachRadioFilterToMediaElement(
 
   return {
     setVolume: (volume, muted) => chain?.setVolume(volume, muted),
+    setTone: (tone) => chain?.setTone(tone),
     setNoiseActive: (active) => chain?.setNoiseActive(active),
     dispose: () => {
       chain?.dispose();

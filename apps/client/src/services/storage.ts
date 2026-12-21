@@ -25,6 +25,10 @@ const STORAGE_KEYS = {
   antennaState: "msc:antennaState",
   videoVolume: "msc:videoVolume",
   mutedClipIds: "msc:mutedClipIds",
+  micGain: "msc:micGain",
+  audioTone: "msc:audioTone",
+  lcdLevel: "msc:lcdLevel",
+  ttsVolume: "msc:ttsVolume",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -514,5 +518,61 @@ export function saveAntennaState(state: AntennaState): void {
   safeSetItem(
     STORAGE_KEYS.antennaState,
     JSON.stringify(normalizeAntennaState(state)),
+  );
+}
+
+function loadNormalizedUnit(key: string, fallback: number): number {
+  const raw = safeGetItem(key);
+  if (raw === null) {
+    return fallback;
+  }
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) {
+    return fallback;
+  }
+  return Math.max(0, Math.min(1, parsed));
+}
+
+export function loadMicGain(): number {
+  return loadNormalizedUnit(STORAGE_KEYS.micGain, 0.5);
+}
+
+export function saveMicGain(value: number): void {
+  safeSetItem(
+    STORAGE_KEYS.micGain,
+    String(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.5))),
+  );
+}
+
+export function loadAudioTone(): number {
+  return loadNormalizedUnit(STORAGE_KEYS.audioTone, 0.5);
+}
+
+export function saveAudioTone(value: number): void {
+  safeSetItem(
+    STORAGE_KEYS.audioTone,
+    String(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.5))),
+  );
+}
+
+export function loadLcdLevel(): number {
+  return loadNormalizedUnit(STORAGE_KEYS.lcdLevel, 1);
+}
+
+export function saveLcdLevel(value: number): void {
+  safeSetItem(
+    STORAGE_KEYS.lcdLevel,
+    String(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 1))),
+  );
+}
+
+export function loadTtsVolume(): number {
+  return loadNormalizedUnit(STORAGE_KEYS.ttsVolume, 0.75);
+}
+
+export function saveTtsVolume(value: number): void {
+  safeSetItem(
+    STORAGE_KEYS.ttsVolume,
+    String(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.75))),
   );
 }

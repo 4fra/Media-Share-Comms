@@ -70,6 +70,7 @@ import {
 } from "./components/SubscribeEffectOverlay";
 import { useUploadBatch } from "./hooks/useUploadBatch";
 import { extractDroppedFiles } from "./utils/uploadBatch";
+import { lcdLevelToBrightness } from "./utils/knobs";
 import {
   evaluateSubscribeLimit,
   SUBSCRIBE_MAX_CONCURRENT,
@@ -102,13 +103,16 @@ import {
   clearAuthToken,
   clearLastRoomId,
   loadAudioSettings,
+  loadAudioTone,
   loadAuthToken,
   loadDefaultAudioInputId,
   loadDefaultAudioOutputId,
   loadDefaultVideoInputId,
   loadJoinedRoomIds,
   loadLastRoomId,
+  loadLcdLevel,
   loadLiveBroadcastMode,
+  loadMicGain,
   loadMutedClipIds,
   loadPresenceStatus,
   loadSavedCredentials,
@@ -116,23 +120,28 @@ import {
   loadSfxVolume,
   loadTheme,
   loadTtsEnabled,
+  loadTtsVolume,
   loadUiScale,
   loadVideoVolume,
   MAX_UI_SCALE,
   MIN_UI_SCALE,
   saveAudioSettings,
+  saveAudioTone,
   saveAuthToken,
   saveDefaultAudioInputId,
   saveDefaultAudioOutputId,
   saveDefaultVideoInputId,
   saveJoinedRoomIds,
   saveLastRoomId,
+  saveLcdLevel,
   saveLiveBroadcastMode,
+  saveMicGain,
   saveMutedClipIds,
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
   saveTtsEnabled,
+  saveTtsVolume,
   saveUiScale,
   saveVideoVolume,
 } from "./services/storage";
@@ -229,6 +238,10 @@ function MainApp() {
     () => new Set(loadMutedClipIds()),
   );
   const [sfxVolume, setSfxVolume] = useState<number>(() => loadSfxVolume());
+  const [micGain, setMicGain] = useState<number>(() => loadMicGain());
+  const [audioTone, setAudioTone] = useState<number>(() => loadAudioTone());
+  const [lcdLevel, setLcdLevel] = useState<number>(() => loadLcdLevel());
+  const [ttsVolume, setTtsVolume] = useState<number>(() => loadTtsVolume());
   const [theme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
@@ -318,6 +331,7 @@ function MainApp() {
   const audioRef = useRef({ volume, muted });
   const videoVolumeRef = useRef(videoVolume);
   const mutedClipIdsRef = useRef(mutedClipIds);
+  const audioToneRef = useRef(audioTone);
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
@@ -494,6 +508,7 @@ function MainApp() {
   audioRef.current = { volume, muted };
   videoVolumeRef.current = videoVolume;
   mutedClipIdsRef.current = mutedClipIds;
+  audioToneRef.current = audioTone;
 
   const resolveRoomNameById = useCallback((roomId: string): string | undefined => {
     return roomsRef.current.find((r) => r.id === roomId)?.name;
@@ -971,6 +986,7 @@ function MainApp() {
           muted: audioRef.current.muted,
           videoVolume: videoVolumeRef.current,
           mutedClipIds: Array.from(mutedClipIdsRef.current),
+      tone: audioToneRef.current,
         });
       });
     },
@@ -1018,6 +1034,7 @@ function MainApp() {
           muted: audioRef.current.muted,
           videoVolume: videoVolumeRef.current,
           mutedClipIds: Array.from(mutedClipIdsRef.current),
+      tone: audioToneRef.current,
         });
         await nativeBridge.sendOverlayCommand({
           type: "start",
@@ -1107,10 +1124,12 @@ function MainApp() {
       muted: nextMuted,
       videoVolume: videoVolumeRef.current,
       mutedClipIds: Array.from(mutedClipIdsRef.current),
+      tone: audioToneRef.current,
     });
     for (const entry of liveAudioReceiversRef.current.values()) {
       if (entry.radioFilter) {
         entry.radioFilter.setVolume(clampedVol, nextMuted);
+        entry.radioFilter.setTone(audioToneRef.current);
       } else {
         entry.player.setAudio(clampedVol, nextMuted);
       }
@@ -1122,7 +1141,49 @@ function MainApp() {
     setSfxVolume(clamped);
     saveSfxVolume(clamped);
     retroSounds.setSfxVolume(clamped);
+  }, []);
+
+  const applyTtsVolume = useCallback((nextTtsVolume: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(nextTtsVolume) ? nextTtsVolume : 0.75));
+    setTtsVolume(clamped);
+    saveTtsVolume(clamped);
     ttsPlayer.setVolume(clamped);
+  }, []);
+
+  const applyMicGain = useCallback((nextMicGain: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(nextMicGain) ? nextMicGain : 0.5));
+    setMicGain(clamped);
+    saveMicGain(clamped);
+  }, []);
+
+  const applyAudioTone = useCallback((nextAudioTone: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(nextAudioTone) ? nextAudioTone : 0.5));
+    setAudioTone(clamped);
+    audioToneRef.current = clamped;
+    saveAudioTone(clamped);
+    void nativeBridge.sendOverlayCommand({
+      type: "set_audio",
+      volume: audioRef.current.volume,
+      muted: audioRef.current.muted,
+      videoVolume: videoVolumeRef.current,
+      mutedClipIds: Array.from(mutedClipIdsRef.current),
+      tone: clamped,
+    });
+    for (const entry of liveAudioReceiversRef.current.values()) {
+      entry.radioFilter?.setTone(clamped);
+    }
+  }, []);
+
+  const applyLcdLevel = useCallback((nextLcdLevel: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(nextLcdLevel) ? nextLcdLevel : 1));
+    setLcdLevel(clamped);
+    saveLcdLevel(clamped);
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.style.setProperty(
+        "--lcd-brightness",
+        lcdLevelToBrightness(clamped).toFixed(3),
+      );
+    }
   }, []);
 
   const applyVideoVolume = useCallback((nextVideoVolume: number) => {
@@ -1139,6 +1200,7 @@ function MainApp() {
       muted: audioRef.current.muted,
       videoVolume: clamped,
       mutedClipIds: Array.from(mutedClipIdsRef.current),
+      tone: audioToneRef.current,
     });
   }, []);
 
@@ -1159,6 +1221,7 @@ function MainApp() {
       muted: audioRef.current.muted,
       videoVolume: videoVolumeRef.current,
       mutedClipIds: Array.from(next),
+      tone: audioToneRef.current,
     });
   }, []);
 
@@ -1399,8 +1462,20 @@ function MainApp() {
   // --- Initial SFX, theme, UI scale, tray & autostart sync on mount ---
   useEffect(() => {
     retroSounds.setSfxVolume(sfxVolume);
-    ttsPlayer.setVolume(sfxVolume);
   }, [sfxVolume]);
+
+  useEffect(() => {
+    ttsPlayer.setVolume(ttsVolume);
+  }, [ttsVolume]);
+
+  useEffect(() => {
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.style.setProperty(
+        "--lcd-brightness",
+        lcdLevelToBrightness(lcdLevel).toFixed(3),
+      );
+    }
+  }, [lcdLevel]);
 
   useEffect(() => {
     ttsPlayer.setEnabled(ttsEnabled);
@@ -2409,7 +2484,11 @@ function MainApp() {
               radioFilter: null,
             };
             liveAudioReceiversRef.current.set(msg.streamId, receiverEntry);
-            void attachRadioFilterToMediaElement(audioEl, audioRef.current).then(
+            void attachRadioFilterToMediaElement(audioEl, {
+              volume: audioRef.current.volume,
+              muted: audioRef.current.muted,
+              tone: audioToneRef.current,
+            }).then(
               (attached) => {
                 if (
                   liveAudioReceiversRef.current.get(msg.streamId) !==
@@ -2423,6 +2502,7 @@ function MainApp() {
                   audioRef.current.volume,
                   audioRef.current.muted,
                 );
+                attached?.setTone(audioToneRef.current);
                 attached?.setNoiseActive(true);
               },
             );
@@ -3051,6 +3131,7 @@ function MainApp() {
         muted: audioRef.current.muted,
         videoVolume: videoVolumeRef.current,
         mutedClipIds: Array.from(mutedClipIdsRef.current),
+      tone: audioToneRef.current,
       });
       await nativeBridge.sendOverlayCommand({
         type: "start",
@@ -3635,6 +3716,10 @@ function MainApp() {
         muted={muted}
         videoVolume={videoVolume}
         sfxVolume={sfxVolume}
+        micGain={micGain}
+        audioTone={audioTone}
+        lcdLevel={lcdLevel}
+        ttsVolume={ttsVolume}
         presence={presence}
         sideActions={
           <SideQuickKeys
@@ -3662,6 +3747,10 @@ function MainApp() {
         }}
         onVideoVolumeChange={applyVideoVolume}
         onSfxVolumeChange={applySfxVolume}
+        onMicGainChange={applyMicGain}
+        onAudioToneChange={applyAudioTone}
+        onLcdLevelChange={applyLcdLevel}
+        onTtsVolumeChange={applyTtsVolume}
         onTogglePresence={() => {
           retroSounds.playClick();
           applyPresence(presence === "online" ? "afk" : "online");

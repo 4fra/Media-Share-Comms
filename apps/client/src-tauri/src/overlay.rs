@@ -125,6 +125,8 @@ pub enum OverlayCommandEvent {
         video_volume: Option<f64>,
         #[serde(default, rename = "mutedClipIds", skip_serializing_if = "Option::is_none")]
         muted_clip_ids: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<f64>,
     },
     LiveChunk {
         #[serde(rename = "streamId")]
@@ -152,6 +154,7 @@ pub struct OverlayWindowInitState {
     pub muted: Option<bool>,
     pub video_volume: Option<f64>,
     pub muted_clip_ids: Option<Vec<String>>,
+    pub tone: Option<f64>,
 }
 
 enum PersistMessage {
@@ -191,6 +194,7 @@ struct LastAudioState {
     muted: bool,
     video_volume: Option<f64>,
     muted_clip_ids: Option<Vec<String>>,
+    tone: Option<f64>,
 }
 
 impl OverlayState {
@@ -1970,6 +1974,7 @@ pub fn get_overlay_window_state(
             muted: None,
             video_volume: None,
             muted_clip_ids: None,
+            tone: None,
         };
     };
 
@@ -2006,6 +2011,7 @@ pub fn get_overlay_window_state(
         muted: last_audio.as_ref().map(|a| a.muted),
         video_volume: last_audio.as_ref().and_then(|a| a.video_volume),
         muted_clip_ids: last_audio.as_ref().and_then(|a| a.muted_clip_ids.clone()),
+        tone: last_audio.as_ref().and_then(|a| a.tone),
     }
 }
 
@@ -2162,6 +2168,7 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
                 muted: last.muted,
                 video_volume: last.video_volume,
                 muted_clip_ids: last.muted_clip_ids,
+                tone: last.tone,
             },
         );
     }
@@ -2232,6 +2239,7 @@ pub fn send_overlay_command(
             muted,
             video_volume,
             muted_clip_ids,
+            tone,
         } => {
             if let Ok(mut guard) = state.last_audio.lock() {
                 *guard = Some(LastAudioState {
@@ -2239,6 +2247,7 @@ pub fn send_overlay_command(
                     muted: *muted,
                     video_volume: *video_volume,
                     muted_clip_ids: muted_clip_ids.clone(),
+                    tone: *tone,
                 });
             }
             for label in state.active_window_labels() {

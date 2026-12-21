@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   loadDefaultAudioInputId,
   loadDefaultVideoInputId,
+  loadMicGain,
 } from "../services/storage";
+import { micGainToLinear } from "../utils/knobs";
 import { LIVE_FRAME_MIME, LiveFrameSender } from "../utils/liveFrameStream";
 
 export type RecorderMode = "video" | "audio";
@@ -228,6 +230,7 @@ export function useMediaRecorder({
   const micLevelRef = useRef(0);
   const streamSeqRef = useRef(0);
   const streamStartedRef = useRef(false);
+  const micGainCleanupRef = useRef<(() => void) | null>(null);
 
   onFinishedRef.current = onFinished;
   maxDurationSecRef.current = maxDurationSec;
@@ -267,7 +270,20 @@ export function useMediaRecorder({
     setMicLevel(0);
   }, [stopTimer]);
 
+  const runMicGainCleanup = useCallback(() => {
+    const cleanup = micGainCleanupRef.current;
+    micGainCleanupRef.current = null;
+    if (cleanup) {
+      try {
+        cleanup();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+  }, []);
+
   const releaseStream = useCallback(() => {
+    runMicGainCleanup();
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) {
         track.stop();
@@ -275,7 +291,75 @@ export function useMediaRecorder({
       streamRef.current = null;
     }
     setStream(null);
-  }, []);
+  }, [runMicGainCleanup]);
+
+  const applyMicGain = useCallback(async (mediaStream: MediaStream): Promise<MediaStream> => {
+    runMicGainCleanup();
+    const linearGain = micGainToLinear(loadMicGain());
+    if (
+      Math.abs(linearGain - 1) < 0.005 ||
+      mediaStream.getAudioTracks().length === 0
+    ) {
+      return mediaStream;
+    }
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) {
+        return mediaStream;
+      }
+      const ctx = new AudioCtx();
+      void ctx.resume().catch(() => {});
+      const source = ctx.createMediaStreamSource(mediaStream);
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = linearGain;
+      const dest = ctx.createMediaStreamDestination();
+      source.connect(gainNode);
+      gainNode.connect(dest);
+      const destTrack = dest.stream.getAudioTracks()[0];
+      if (!destTrack) {
+        try {
+          source.disconnect();
+          gainNode.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        void ctx.close().catch(() => {});
+        return mediaStream;
+      }
+      const originalAudioTracks = mediaStream.getAudioTracks();
+      const processed = new MediaStream([
+        ...mediaStream.getVideoTracks(),
+        destTrack,
+      ]);
+      micGainCleanupRef.current = () => {
+        for (const track of originalAudioTracks) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore track stop errors.
+          }
+        }
+        try {
+          source.disconnect();
+          gainNode.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        try {
+          destTrack.stop();
+        } catch {
+          // Ignore track stop errors.
+        }
+        void ctx.close().catch(() => {});
+      };
+      return processed;
+    } catch {
+      return mediaStream;
+    }
+  }, [runMicGainCleanup]);
 
   const computeCurrentElapsedMs = useCallback((): number => {
     const segStart = activeSegmentStartRef.current;
@@ -743,18 +827,30 @@ export function useMediaRecorder({
         return;
       }
 
-      streamRef.current = mediaStream;
-      setStream(mediaStream);
-      setHasAudioTrack(mediaStream.getAudioTracks().length > 0);
-      attachMicMeter(mediaStream);
+      const processedStream = await applyMicGain(mediaStream);
+      if (cancelledRef.current) {
+        for (const track of processedStream.getTracks()) {
+          track.stop();
+        }
+        for (const track of mediaStream.getTracks()) {
+          track.stop();
+        }
+        runMicGainCleanup();
+        return;
+      }
+
+      streamRef.current = processedStream;
+      setStream(processedStream);
+      setHasAudioTrack(processedStream.getAudioTracks().length > 0);
+      attachMicMeter(processedStream);
 
       if (options?.autoStart) {
-        beginMediaRecorderOnStream(mediaStream);
+        beginMediaRecorderOnStream(processedStream);
       } else {
         setStatusSynced("ready");
       }
     },
-    [attachMicMeter, beginMediaRecorderOnStream, mode, setStatusSynced],
+    [applyMicGain, attachMicMeter, beginMediaRecorderOnStream, mode, runMicGainCleanup, setStatusSynced],
   );
 
   /**
@@ -769,6 +865,7 @@ export function useMediaRecorder({
     }
 
     if (mode === "video") {
+      runMicGainCleanup();
       for (const track of existingStream.getTracks()) {
         track.stop();
       }
@@ -793,11 +890,22 @@ export function useMediaRecorder({
           }
           return;
         }
-        streamRef.current = freshStream;
-        setStream(freshStream);
-        setHasAudioTrack(freshStream.getAudioTracks().length > 0);
-        attachMicMeter(freshStream);
-        beginMediaRecorderOnStream(freshStream);
+        const processedFresh = await applyMicGain(freshStream);
+        if (cancelledRef.current) {
+          for (const track of processedFresh.getTracks()) {
+            track.stop();
+          }
+          for (const track of freshStream.getTracks()) {
+            track.stop();
+          }
+          runMicGainCleanup();
+          return;
+        }
+        streamRef.current = processedFresh;
+        setStream(processedFresh);
+        setHasAudioTrack(processedFresh.getAudioTracks().length > 0);
+        attachMicMeter(processedFresh);
+        beginMediaRecorderOnStream(processedFresh);
       } catch (err) {
         stopMeterAndTimers();
         releaseStream();
@@ -809,10 +917,12 @@ export function useMediaRecorder({
 
     beginMediaRecorderOnStream(existingStream);
   }, [
+    applyMicGain,
     attachMicMeter,
     beginMediaRecorderOnStream,
     mode,
     releaseStream,
+    runMicGainCleanup,
     setStatusSynced,
     stopMeterAndTimers,
   ]);

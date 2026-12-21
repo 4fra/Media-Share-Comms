@@ -1,7 +1,7 @@
 import type { TtsAnnouncementKind } from "@media-share/shared";
 import { createRadioFilterChain } from "../utils/radioAudioFilter";
 import { apiClient } from "./apiClient";
-import { loadDefaultAudioOutputId } from "./storage";
+import { loadAudioTone, loadDefaultAudioOutputId } from "./storage";
 
 const MAX_CACHE_ENTRIES = 32;
 const MAX_CACHE_BYTES = 4 * 1024 * 1024;
@@ -425,7 +425,7 @@ export class TtsAnnouncementPlayer {
           const source = ctx.createBufferSource();
           const radioChain = createRadioFilterChain(
             ctx,
-            { volume: clamp01(this.volume), muted: false },
+            { volume: clamp01(this.volume), muted: false, tone: loadAudioTone() },
             { enableCarrierNoise: true, destination: ctx.destination },
           );
           radioChain.setNoiseActive(true);

@@ -5,6 +5,7 @@ import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
+  loadAudioTone,
   loadAuthToken,
   loadMutedClipIds,
   loadServerUrl,
@@ -44,6 +45,7 @@ interface OverlayAudioState {
   muted: boolean;
   videoVolume: number;
   mutedClipIds: string[];
+  tone: number;
 }
 
 function clampUnit(value: number | undefined, fallback: number): number {
@@ -142,6 +144,7 @@ export function OverlayWindow() {
     ...loadAudioSettings(),
     videoVolume: loadVideoVolume(),
     mutedClipIds: loadMutedClipIds(),
+    tone: loadAudioTone(),
   }));
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
@@ -531,6 +534,7 @@ export function OverlayWindow() {
               command.mutedClipIds !== undefined
                 ? command.mutedClipIds
                 : prevAudio.mutedClipIds,
+            tone: clampUnit(command.tone, prevAudio.tone),
           };
           audioRef.current = nextAudio;
           setAudio(nextAudio);
@@ -797,6 +801,7 @@ export function OverlayWindow() {
               muted: initState.muted,
               videoVolume: initState.videoVolume ?? undefined,
               mutedClipIds: initState.mutedClipIds ?? undefined,
+              tone: initState.tone ?? undefined,
             },
             true,
           );
@@ -920,6 +925,7 @@ export function OverlayWindow() {
     void attachRadioFilterToMediaElement(video, {
       volume: filterAudio.volume,
       muted: filterAudio.muted,
+      tone: audioRef.current.tone,
     }).then((attached) => {
       if (cancelled) {
         attached?.dispose();
@@ -934,6 +940,7 @@ export function OverlayWindow() {
           autoplayBlockedRef.current,
         );
         attached.setVolume(latest.volume, latest.muted);
+        attached.setTone(audioRef.current.tone);
         attached.setNoiseActive(true);
       }
     });
@@ -954,6 +961,7 @@ export function OverlayWindow() {
     audio.muted,
     audio.videoVolume,
     audio.mutedClipIds,
+    audio.tone,
   ]);
 
   useEffect(() => {
@@ -967,12 +975,14 @@ export function OverlayWindow() {
         effectiveAudio.volume,
         effectiveAudio.muted,
       );
+      radioFilterRef.current.setTone(audio.tone);
     }
   }, [
     audio.volume,
     audio.muted,
     audio.videoVolume,
     audio.mutedClipIds,
+    audio.tone,
     activeClip?.payload.clipId,
     activeClip?.forceMuted,
   ]);

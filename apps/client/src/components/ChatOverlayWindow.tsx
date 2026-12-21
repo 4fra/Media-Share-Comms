@@ -12,6 +12,7 @@ import { RETRO_SOUND_ASSETS } from "../services/retroSounds";
 import type { LiveVoiceOverlayEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
+  loadAudioTone,
   loadAuthToken,
   loadServerUrl,
 } from "../services/storage";
@@ -601,7 +602,7 @@ function TacticalVoicePacketBody({
         const settings = loadAudioSettings();
         const chain = createRadioFilterChain(
           ctx,
-          { volume: settings.volume, muted: settings.muted },
+          { volume: settings.volume, muted: settings.muted, tone: loadAudioTone() },
           { enableCarrierNoise: true, destination: ctx.destination },
         );
         const source = ctx.createBufferSource();
