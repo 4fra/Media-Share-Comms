@@ -8,7 +8,6 @@ import {
 export type UploadBatchKind = "media" | "voice";
 export type UploadBatchStatus =
   | "pending"
-  | "waiting-slot"
   | "uploading"
   | "done"
   | "error";

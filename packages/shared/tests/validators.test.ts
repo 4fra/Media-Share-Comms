@@ -4,7 +4,6 @@ import {
   DEFAULT_ROOM_NAME,
   MAX_FILE_SIZE_BYTES,
   MAX_IMAGE_DISPLAY_SEC,
-  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
   MEDIA_MAX_STORAGE_BYTES,
   MEDIA_RETENTION_HOURS,
@@ -20,7 +19,6 @@ describe("shared system constants", () => {
     expect(MAX_VIDEO_DURATION_SEC).toBe(60);
     expect(MIN_IMAGE_DISPLAY_SEC).toBe(3);
     expect(MAX_IMAGE_DISPLAY_SEC).toBe(15);
-    expect(MAX_QUEUE_PER_USER).toBe(3);
     expect(MEDIA_RETENTION_HOURS).toBe(24);
     expect(MEDIA_MAX_STORAGE_BYTES).toBe(2 * 1024 * 1024 * 1024);
     expect(DEFAULT_ROOM_NAME).toBe("Główny");

@@ -24,7 +24,6 @@ export const MIN_IMAGE_DISPLAY_SEC = 3;
 export const MAX_IMAGE_DISPLAY_SEC = 15;
 export const DEFAULT_IMAGE_DISPLAY_SEC = 5;
 
-export const MAX_QUEUE_PER_USER = 3;
 
 export const MEDIA_RETENTION_HOURS = 24;
 export const MEDIA_MAX_STORAGE_GB = 2;

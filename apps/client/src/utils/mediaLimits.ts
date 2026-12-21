@@ -6,7 +6,6 @@ import {
   MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_IMAGE_DISPLAY_SEC,
-  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
   MIN_IMAGE_DISPLAY_SEC,
   MIN_VIDEO_DURATION_SEC,
@@ -151,35 +150,6 @@ export function clampImageDisplaySec(rawDisplaySec: number): number {
     MIN_IMAGE_DISPLAY_SEC,
     Math.min(MAX_IMAGE_DISPLAY_SEC, rounded),
   );
-}
-
-/**
- * Counts how many active queue slots (`queued` or `playing`) belong to `userId`.
- */
-export function countUserActiveSlots(
-  queue: readonly QueueEntry[],
-  userId: string,
-): number {
-  let count = 0;
-  for (const entry of queue) {
-    if (
-      entry.media.sender.id === userId &&
-      (entry.status === "queued" || entry.status === "playing")
-    ) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-/**
- * Returns true if the user still has free queue slots below `MAX_QUEUE_PER_USER`.
- */
-export function canUserEnqueueMore(
-  queue: readonly QueueEntry[],
-  userId: string,
-): boolean {
-  return countUserActiveSlots(queue, userId) < MAX_QUEUE_PER_USER;
 }
 
 /**

@@ -4,7 +4,6 @@ import {
   DEFAULT_IMAGE_DISPLAY_SEC,
   MAX_FILE_SIZE_MB,
   MAX_IMAGE_DISPLAY_SEC,
-  MAX_QUEUE_PER_USER,
   MIN_IMAGE_DISPLAY_SEC,
   allowedMediaUrlSchema,
   detectMediaProvider,
@@ -98,7 +97,6 @@ interface MediaComposerProps {
   serverBaseUrl: string;
   token: string;
   activeRoom: RoomSummary | null;
-  userQueueSlots: number;
   activeJobs: readonly ActiveMediaJob[];
   onTrackJob: (job: ActiveMediaJob) => void;
   onDismissJob: (jobId: string) => void;
@@ -144,7 +142,6 @@ export function MediaComposer({
                                 serverBaseUrl,
                                 token,
                                 activeRoom,
-                                userQueueSlots,
                                 activeJobs,
                                 onTrackJob,
                                 onDismissJob,
@@ -152,7 +149,6 @@ export function MediaComposer({
                               }: MediaComposerProps) {
   const [tab, setTab] = useState<ComposerTab>("file");
   const roomMaxClipSec = activeRoom?.maxClipSec ?? 60;
-  const slotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
 
   // --- Local file tab state ---
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -852,18 +848,10 @@ export function MediaComposer({
                   <button
                     type="submit"
                     className="aero-btn aero-btn-green"
-                    disabled={uploading || !activeRoom || slotsFull}
-                    title={
-                      slotsFull
-                        ? `Osiągnięto limit ${MAX_QUEUE_PER_USER} klipów w kolejce`
-                        : "Wyślij i dodaj do kolejki pokoju"
-                    }
+                    disabled={uploading || !activeRoom}
+                    title="Wyślij i dodaj do kolejki pokoju"
                   >
-                    {uploading
-                      ? "Wysyłanie i przetwarzanie..."
-                      : slotsFull
-                        ? `Limit kolejki (${MAX_QUEUE_PER_USER}/${MAX_QUEUE_PER_USER})`
-                        : "Wyślij do pokoju"}
+                    {uploading ? "Wysyłanie i przetwarzanie..." : "Wyślij do pokoju"}
                   </button>
                 </div>
               </div>
@@ -979,14 +967,10 @@ export function MediaComposer({
                   <button
                     type="button"
                     className="aero-btn aero-btn-green"
-                    disabled={linkSubmitting || !activeRoom || slotsFull}
+                    disabled={linkSubmitting || !activeRoom}
                     onClick={() => void handleEnqueueLink()}
                   >
-                    {linkSubmitting
-                      ? "Dodawanie..."
-                      : slotsFull
-                        ? `Limit kolejki (${MAX_QUEUE_PER_USER}/${MAX_QUEUE_PER_USER})`
-                        : "Dodaj do kolejki"}
+                    {linkSubmitting ? "Dodawanie..." : "Dodaj do kolejki"}
                   </button>
                 </div>
               </div>

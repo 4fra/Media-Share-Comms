@@ -5,7 +5,6 @@ import path from "node:path";
 import multipart from "@fastify/multipart";
 import {
   MAX_FILE_SIZE_BYTES,
-  MAX_QUEUE_PER_USER,
   MEDIA_MAX_STORAGE_BYTES,
   MEDIA_RETENTION_HOURS,
   enqueueJobResponseSchema,
@@ -24,7 +23,6 @@ import {
   ALLOWED_YTDLP_EXTRACTORS,
   ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC,
   HTTPS_YTDLP_FORMAT_SELECTOR,
-  MediaHttpError,
   ProcessExecutionError,
   YTDLP_IMPERSONATE_TARGET,
   buildYtDlpDownloadArgs,
@@ -110,33 +108,9 @@ class InMemoryMediaRepository implements MediaRepository {
     return this.members.has(`${roomId}:${userId}`);
   }
 
-  async countActiveQueueEntriesForUser(
-    roomId: string,
-    userId: string,
-  ): Promise<number> {
-    return this.queueEntries.filter(
-      (entry) =>
-        entry.roomId === roomId &&
-        entry.submittedByUserId === userId &&
-        (entry.status === "queued" || entry.status === "playing"),
-    ).length;
-  }
-
   async createMediaAndEnqueue(
     input: CreateMediaAndEnqueueInput,
   ): Promise<{ mediaItem: MediaItemRow; queueEntry: QueueEntryRow }> {
-    const activeCount = await this.countActiveQueueEntriesForUser(
-      input.roomId,
-      input.userId,
-    );
-    if (activeCount >= MAX_QUEUE_PER_USER) {
-      throw new MediaHttpError(
-        429,
-        "QUEUE_LIMIT_REACHED",
-        `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
-      );
-    }
-
     const createdAt = this.nowFn();
     const mediaItem: MediaItemRow = {
       id: randomUUID(),
@@ -181,18 +155,6 @@ class InMemoryMediaRepository implements MediaRepository {
     mediaItemId: string;
     submittedByUserId: string;
   }): Promise<{ queueEntry: QueueEntryRow }> {
-    const activeCount = await this.countActiveQueueEntriesForUser(
-      input.roomId,
-      input.submittedByUserId,
-    );
-    if (activeCount >= MAX_QUEUE_PER_USER) {
-      throw new MediaHttpError(
-        429,
-        "QUEUE_LIMIT_REACHED",
-        `You can have at most ${MAX_QUEUE_PER_USER} active clips in the room queue`,
-      );
-    }
-
     const maxPos = this.queueEntries
       .filter((e) => e.roomId === input.roomId)
       .reduce((acc, e) => Math.max(acc, e.position), 0);
@@ -812,8 +774,8 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     ]);
   });
 
-  it("enforces MAX_QUEUE_PER_USER (3) active queue limit with HTTP 429", async () => {
-    for (let i = 0; i < MAX_QUEUE_PER_USER; i += 1) {
+  it("allows more than three active clips per user (legacy queue cap removed)", async () => {
+    for (let i = 0; i < 5; i += 1) {
       const mp = buildMultipartPayload({
         fields: { roomId: ROOM_ID, title: `Meme ${i + 1}` },
         file: {
@@ -831,23 +793,6 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
       });
       expect(res.statusCode).toBe(201);
     }
-
-    const fourthMp = buildMultipartPayload({
-      fields: { roomId: ROOM_ID, title: "Meme 4 (spam)" },
-      file: {
-        fieldName: "file",
-        fileName: "meme-4.png",
-        contentType: "image/png",
-        data: VALID_PNG_BYTES,
-      },
-    });
-    const fourthRes = await app.inject({
-      method: "POST",
-      url: "/api/media/upload",
-      headers: { "content-type": fourthMp.contentType },
-      payload: fourthMp.body,
-    });
-    expect(fourthRes.statusCode).toBe(429);
   });
 
   it("enqueues external links asynchronously (202), emits downloading -> transcoding -> enqueued, and passes exact execFile args", async () => {

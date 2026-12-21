@@ -1,7 +1,17 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { retroSounds } from "../../services/retroSounds";
+import { loadAntennaState, saveAntennaState } from "../../services/storage";
+import {
+  ANTENNA_DEFAULT_MAST_HEIGHT,
+  ANTENNA_MAX_MAST_HEIGHT,
+  antennaMountPosition,
+  clampAntennaMastHeight,
+  clampAntennaPosition,
+  isNearAntennaMount,
+  type AntennaState,
+} from "../../utils/antenna";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { LedPip } from "./LedPip";
 import { TactileKey } from "./TactileKey";
@@ -290,6 +300,195 @@ export function WalkieTalkieShell({
     lastNonZeroSfxRef.current = sfxVolume;
   }
 
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const [antenna, setAntenna] = useState<AntennaState>(() => loadAntennaState());
+  const antennaRef = useRef(antenna);
+  antennaRef.current = antenna;
+  const antennaDragRef = useRef<{
+    mode: "extend" | "move";
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startMastHeight: number;
+    startPosX: number;
+    startPosY: number;
+  } | null>(null);
+
+  const updateAntenna = (updater: (prev: AntennaState) => AntennaState) => {
+    const next = updater(antennaRef.current);
+    antennaRef.current = next;
+    setAntenna(next);
+    return next;
+  };
+
+  const toggleAntennaDetached = () => {
+    const current = antennaRef.current;
+    const mount = antennaMountPosition(current.mastHeight);
+    const next: AntennaState = current.detached
+      ? { ...current, detached: false, x: mount.x, y: mount.y }
+      : { ...current, detached: true, x: mount.x, y: mount.y };
+    updateAntenna(() => next);
+    saveAntennaState(next);
+    retroSounds.playDetentClick();
+    onKnobOsd?.(
+      next.detached
+        ? "Antena odkręcona — przeciągnij ją"
+        : "Antena przykręcona",
+    );
+  };
+
+  const handleAntennaPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const current = antennaRef.current;
+    antennaDragRef.current = {
+      mode: current.detached ? "move" : "extend",
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startMastHeight: current.mastHeight,
+      startPosX: current.x,
+      startPosY: current.y,
+    };
+  };
+
+  const handleAntennaPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = antennaDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    const current = antennaRef.current;
+    if (drag.mode === "extend") {
+      const nextHeight = clampAntennaMastHeight(
+        drag.startMastHeight + (drag.startY - event.clientY),
+      );
+      if (nextHeight !== current.mastHeight) {
+        updateAntenna((prev) => ({ ...prev, mastHeight: nextHeight }));
+      }
+      return;
+    }
+    const rect = shellRef.current?.getBoundingClientRect();
+    const viewportWidth =
+      rect?.width ?? (typeof window !== "undefined" ? window.innerWidth : 500);
+    const viewportHeight =
+      rect?.height ?? (typeof window !== "undefined" ? window.innerHeight : 1000);
+    const rawX = drag.startPosX + (event.clientX - drag.startX);
+    const rawY = drag.startPosY + (event.clientY - drag.startY);
+    const position = clampAntennaPosition(
+      rawX,
+      rawY,
+      viewportWidth,
+      viewportHeight,
+      current.mastHeight,
+    );
+    if (position.x !== current.x || position.y !== current.y) {
+      updateAntenna((prev) => ({ ...prev, x: position.x, y: position.y }));
+    }
+  };
+
+  const handleAntennaPointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = antennaDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    antennaDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const current = antennaRef.current;
+    let next = current;
+    if (drag.mode === "move" && current.detached) {
+      if (isNearAntennaMount(current.x, current.y, current.mastHeight)) {
+        const mount = antennaMountPosition(current.mastHeight);
+        next = { ...current, detached: false, x: mount.x, y: mount.y };
+        retroSounds.playDetentClick();
+        onKnobOsd?.("Antena przykręcona");
+      }
+    } else if (drag.mode === "extend" && current.mastHeight !== drag.startMastHeight) {
+      retroSounds.playDetentClick();
+      onKnobOsd?.(
+        `Antena: ${Math.round((current.mastHeight / ANTENNA_MAX_MAST_HEIGHT) * 100)}%`,
+      );
+    }
+    if (next !== current) {
+      updateAntenna(() => next);
+    }
+    saveAntennaState(next);
+  };
+
+  const handleAntennaDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const current = antennaRef.current;
+    if (current.detached) {
+      toggleAntennaDetached();
+      return;
+    }
+    const nextHeight =
+      current.mastHeight >= ANTENNA_MAX_MAST_HEIGHT - 2
+        ? ANTENNA_DEFAULT_MAST_HEIGHT
+        : ANTENNA_MAX_MAST_HEIGHT;
+    const next = { ...current, mastHeight: nextHeight };
+    updateAntenna(() => next);
+    saveAntennaState(next);
+    retroSounds.playDetentClick();
+    onKnobOsd?.(
+      nextHeight >= ANTENNA_MAX_MAST_HEIGHT - 2
+        ? "Antena maksymalnie wysunięta"
+        : "Antena schowana",
+    );
+  };
+
+  const handleAntennaKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      toggleAntennaDetached();
+      return;
+    }
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const current = antennaRef.current;
+      const delta = event.key === "ArrowUp" ? 8 : -8;
+      const next = {
+        ...current,
+        mastHeight: clampAntennaMastHeight(current.mastHeight + delta),
+      };
+      updateAntenna(() => next);
+      saveAntennaState(next);
+    }
+  };
+
+  useEffect(() => {
+    const clampDetachedAntenna = () => {
+      const current = antennaRef.current;
+      if (!current.detached) {
+        return;
+      }
+      const rect = shellRef.current?.getBoundingClientRect();
+      const width = rect?.width ?? window.innerWidth;
+      const height = rect?.height ?? window.innerHeight;
+      const position = clampAntennaPosition(
+        current.x,
+        current.y,
+        width,
+        height,
+        current.mastHeight,
+      );
+      if (position.x !== current.x || position.y !== current.y) {
+        const next = { ...current, ...position };
+        antennaRef.current = next;
+        setAntenna(next);
+        saveAntennaState(next);
+      }
+    };
+    window.addEventListener("resize", clampDetachedAntenna);
+    return () => window.removeEventListener("resize", clampDetachedAntenna);
+  }, []);
+
   const antennaLedState = isPlaying
     ? "amber"
     : wsStatus === "connected"
@@ -309,26 +508,56 @@ export function WalkieTalkieShell({
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
 
+  const renderAntenna = (floating: boolean) => (
+    <div
+      className={`hw-wt-antenna${
+        floating ? " hw-wt-antenna--floating" : ""
+      }`}
+      style={floating ? { left: antenna.x, top: antenna.y } : undefined}
+      role="button"
+      tabIndex={0}
+      aria-label="Antena — przeciągnij w górę lub w dół, aby wysunąć albo schować; PPM, aby odkręcić lub przykręcić"
+      title={`${connectionTelemetry} · Przeciągnij: wysuń/schowaj · 2× klik: maks./domyślna · PPM: ${
+        antenna.detached ? "przykręć" : "odkręć"
+      } antenę`}
+      onPointerDown={handleAntennaPointerDown}
+      onPointerMove={handleAntennaPointerMove}
+      onPointerUp={handleAntennaPointerEnd}
+      onPointerCancel={handleAntennaPointerEnd}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleAntennaDetached();
+      }}
+      onDoubleClick={handleAntennaDoubleClick}
+      onKeyDown={handleAntennaKeyDown}
+    >
+      <div className="hw-wt-antenna-tip">
+        <LedPip
+          state={antennaLedState}
+          pulse={isPlaying || wsStatus === "connecting"}
+          label="Status anteny"
+        />
+      </div>
+      <div
+        className="hw-wt-antenna-mast"
+        style={{ height: antenna.mastHeight }}
+        aria-hidden="true"
+      />
+      <div className="hw-wt-antenna-strain" aria-hidden="true" />
+      <div className="hw-wt-antenna-collar" aria-hidden="true" />
+    </div>
+  );
+
   return (
-    <div className="hw-wt-shell">
+    <div className="hw-wt-shell" ref={shellRef}>
       {/* Top 180px transparent zone: slim whip antenna + two working rotary knobs (VOL & SFX) */}
       <div className="hw-wt-top-zone">
-        <div
-          className="hw-wt-antenna"
-          data-tauri-drag-region
-          title={connectionTelemetry}
-        >
-          <div className="hw-wt-antenna-tip" data-tauri-drag-region>
-            <LedPip
-              state={antennaLedState}
-              pulse={isPlaying || wsStatus === "connecting"}
-              label="Status anteny"
-            />
-          </div>
-          <div className="hw-wt-antenna-mast" data-tauri-drag-region />
-          <div className="hw-wt-antenna-strain" data-tauri-drag-region />
-          <div className="hw-wt-antenna-collar" data-tauri-drag-region />
-        </div>
+        {antenna.detached ? (
+          <div className="hw-wt-antenna-socket" aria-hidden="true" />
+        ) : (
+          renderAntenna(false)
+        )}
 
         <div className="hw-wt-knobs-group">
           <RotaryKnob
@@ -681,6 +910,8 @@ export function WalkieTalkieShell({
           onPointerDown={(e) => handleStartResize(e, "SouthEast")}
         />
       </div>
+
+      {antenna.detached && renderAntenna(true)}
     </div>
   );
 }

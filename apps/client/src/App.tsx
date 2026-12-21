@@ -376,8 +376,6 @@ function MainApp() {
   } = useUploadBatch({
     serverBaseUrl,
     token,
-    user,
-    roomStates,
   });
 
   const useNativeFileDrop =

@@ -1,20 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  MAX_FILE_SIZE_MB,
-  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
-  MAX_VOICE_FILE_SIZE_MB,
   MIN_VIDEO_DURATION_SEC,
   MIN_VOICE_DURATION_SEC,
 } from "@media-share/shared";
-import type { QueueEntry, RoomSummary, UserPublic } from "@media-share/shared";
+import type { RoomSummary } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { nativeBridge } from "../services/nativeBridge";
-import {
-  clampImageDisplaySec,
-  countUserActiveSlots,
-} from "../utils/mediaLimits";
+import { clampImageDisplaySec } from "../utils/mediaLimits";
 import {
   classifyUploadKind,
   fileNameFromPath,
@@ -25,16 +19,9 @@ import {
   type UploadBatchKind,
 } from "../utils/uploadBatch";
 
-export interface UploadBatchRoomSnapshot {
-  room?: RoomSummary | null;
-  queue: QueueEntry[];
-}
-
 interface UseUploadBatchArgs {
   serverBaseUrl: string;
   token: string | null;
-  user: UserPublic | null;
-  roomStates: Record<string, UploadBatchRoomSnapshot>;
 }
 
 interface RoomLimits {
@@ -60,25 +47,15 @@ function resolveRoomLimits(room: RoomSummary): RoomLimits {
   return { maxClipSec, maxVoiceSec };
 }
 
-const MEDIA_SLOT_COOLDOWN_MS = 450;
-const WAITING_RETRY_MS = 600;
 const DONE_AUTO_REMOVE_MS = 4000;
 
-export function useUploadBatch({
-  serverBaseUrl,
-  token,
-  user,
-  roomStates,
-}: UseUploadBatchArgs) {
+export function useUploadBatch({ serverBaseUrl, token }: UseUploadBatchArgs) {
   const [items, setItems] = useState<UploadBatchItem[]>([]);
   const [roomLimitsByRoom, setRoomLimitsByRoom] = useState<
     Record<string, RoomLimits>
   >({});
-  const [retryTick, setRetryTick] = useState(0);
   const nextIdRef = useRef(0);
   const inFlightRef = useRef<Set<string>>(new Set());
-  const lastMediaFinishedAtRef = useRef(0);
-  const mediaBackoffUntilRef = useRef(0);
   const doneTimersRef = useRef<Map<string, number>>(new Map());
 
   const enqueueFiles = useCallback((files: File[], room: RoomSummary) => {
@@ -168,56 +145,14 @@ export function useUploadBatch({
   }, []);
 
   useEffect(() => {
-    if (!token || !user) {
+    if (!token) {
       return;
     }
     if (inFlightRef.current.size > 0 || items.some((item) => item.status === "uploading")) {
       return;
     }
-
-    const now = Date.now();
-    let candidate: UploadBatchItem | null = null;
-    let hasBlockedMedia = false;
-
-    for (const item of items) {
-      if (item.status !== "pending" && item.status !== "waiting-slot") {
-        continue;
-      }
-      if (item.kind === "media") {
-        if (
-          now - lastMediaFinishedAtRef.current < MEDIA_SLOT_COOLDOWN_MS ||
-          now < mediaBackoffUntilRef.current
-        ) {
-          hasBlockedMedia = true;
-          continue;
-        }
-        const queue = roomStates[item.roomId]?.queue ?? [];
-        const activeSlots = countUserActiveSlots(queue, user.id);
-        if (activeSlots >= MAX_QUEUE_PER_USER) {
-          hasBlockedMedia = true;
-          if (item.status !== "waiting-slot") {
-            setItems((prev) =>
-              prev.map((current) =>
-                current.id === item.id
-                  ? { ...current, status: "waiting-slot", error: undefined }
-                  : current,
-              ),
-            );
-          }
-          continue;
-        }
-      }
-      candidate = item;
-      break;
-    }
-
+    const candidate = items.find((item) => item.status === "pending");
     if (!candidate) {
-      if (hasBlockedMedia) {
-        const timer = window.setTimeout(() => {
-          setRetryTick((value) => value + 1);
-        }, WAITING_RETRY_MS);
-        return () => window.clearTimeout(timer);
-      }
       return;
     }
 
@@ -246,7 +181,10 @@ export function useUploadBatch({
           materializedFile.name,
           materializedFile.type,
         );
-        const sizeError = validateUploadFileSize(effectiveKind, materializedFile.size);
+        const sizeError = validateUploadFileSize(
+          effectiveKind,
+          materializedFile.size,
+        );
         if (sizeError) {
           throw new Error(sizeError);
         }
@@ -277,7 +215,6 @@ export function useUploadBatch({
               ? { displaySec: clampImageDisplaySec(6) }
               : { startSec: 0, endSec: limits.maxClipSec }),
           });
-          lastMediaFinishedAtRef.current = Date.now();
         }
         setItems((prev) =>
           prev.map((item) =>
@@ -299,54 +236,35 @@ export function useUploadBatch({
         }, DONE_AUTO_REMOVE_MS);
         doneTimersRef.current.set(candidateId, doneTimer);
       } catch (err) {
-        if (err instanceof ApiClientError && err.code === "QUEUE_LIMIT_REACHED") {
-          mediaBackoffUntilRef.current = Date.now() + WAITING_RETRY_MS;
-          setItems((prev) =>
-            prev.map((item) =>
-              item.id === candidateId
-                ? { ...item, status: "waiting-slot", error: undefined }
-                : item,
-            ),
-          );
-        } else {
-          const action = effectiveKind === "voice" ? "głosówki" : "pliku";
-          const fallback = `Nie udało się wysłać ${action}.`;
-          const message =
-            err instanceof ApiClientError
+        const action = effectiveKind === "voice" ? "głosówki" : "pliku";
+        const fallback = `Nie udało się wysłać ${action}.`;
+        const message =
+          err instanceof ApiClientError
+            ? err.message
+            : err instanceof Error && err.message.trim().length > 0
               ? err.message
-              : err instanceof Error && err.message.trim().length > 0
-                ? err.message
-                : fallback;
-          setItems((prev) =>
-            prev.map((item) =>
-              item.id === candidateId
-                ? {
-                    ...item,
-                    file: item.file ?? file,
-                    kind: effectiveKind,
-                    status: "error",
-                    error: message.trim().length > 0 ? message : fallback,
-                  }
-                : item,
-            ),
-          );
-        }
+              : fallback;
+        setItems((prev) =>
+          prev.map((item) =>
+            item.id === candidateId
+              ? {
+                  ...item,
+                  file: item.file ?? file,
+                  kind: effectiveKind,
+                  status: "error",
+                  error: message.trim().length > 0 ? message : fallback,
+                }
+              : item,
+          ),
+        );
       } finally {
         inFlightRef.current.delete(candidateId);
-        setRetryTick((value) => value + 1);
+        setItems((prev) => [...prev]);
       }
     };
 
     void runUpload();
-  }, [
-    items,
-    retryTick,
-    roomLimitsByRoom,
-    roomStates,
-    serverBaseUrl,
-    token,
-    user,
-  ]);
+  }, [items, roomLimitsByRoom, serverBaseUrl, token]);
 
   return {
     items,
@@ -357,8 +275,3 @@ export function useUploadBatch({
     clearAll,
   };
 }
-
-export const UPLOAD_BATCH_LIMITS = {
-  maxFileSizeMb: MAX_FILE_SIZE_MB,
-  maxVoiceFileSizeMb: MAX_VOICE_FILE_SIZE_MB,
-} as const;

@@ -150,7 +150,6 @@ export class MediaPipelineService {
   private readonly cookiesFile?: string;
   private readonly logger?: FastifyBaseLogger;
   private readonly now: () => Date;
-  private readonly inFlightByRoomUser = new Map<string, number>();
   private readonly backgroundJobs = new Set<Promise<void>>();
 
   constructor(deps: MediaPipelineServiceDeps) {
@@ -227,30 +226,6 @@ export class MediaPipelineService {
     }
 
     return room;
-  }
-
-  private async reserveQueueSlot(
-    roomId: string,
-    userId: string,
-  ): Promise<() => void> {
-    const key = `${roomId}:${userId}`;
-    const inFlight = this.inFlightByRoomUser.get(key) ?? 0;
-
-    this.inFlightByRoomUser.set(key, inFlight + 1);
-    let released = false;
-
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      const current = this.inFlightByRoomUser.get(key) ?? 0;
-      if (current <= 1) {
-        this.inFlightByRoomUser.delete(key);
-      } else {
-        this.inFlightByRoomUser.set(key, current - 1);
-      }
-    };
   }
 
   async previewLink(rawUrl: string): Promise<LinkPreviewResponse> {
@@ -359,7 +334,6 @@ export class MediaPipelineService {
   async processUploadedFile(
     input: ProcessUploadInput,
   ): Promise<UploadMediaResponse> {
-    let releaseSlot: (() => void) | null = null;
     let outputFullPath: string | null = null;
     let statusContext: {
       jobId: string;
@@ -462,7 +436,6 @@ export class MediaPipelineService {
         }
       }
 
-      releaseSlot = await this.reserveQueueSlot(input.roomId, input.user.id);
       await ensureStorageDirectories(this.storageDir);
 
       const jobId = randomUUID();
@@ -583,9 +556,6 @@ export class MediaPipelineService {
           expiresAt,
         });
 
-      releaseSlot();
-      releaseSlot = null;
-
       this.emitMediaStatus({
         jobId,
         roomId: input.roomId,
@@ -622,7 +592,6 @@ export class MediaPipelineService {
       }
       throw err;
     } finally {
-      releaseSlot?.();
       await safeUnlink(input.tempFilePath).catch(() => undefined);
     }
   }
@@ -794,44 +763,33 @@ export class MediaPipelineService {
       );
     }
 
-    const releaseSlot = await this.reserveQueueSlot(
-      input.roomId,
-      input.user.id,
-    );
+    const { queueEntry } = await this.repository.enqueueExistingMedia({
+      roomId: input.roomId,
+      mediaItemId: record.media.id,
+      submittedByUserId: input.user.id,
+    });
 
-    try {
-      const { queueEntry } = await this.repository.enqueueExistingMedia({
-        roomId: input.roomId,
-        mediaItemId: record.media.id,
-        submittedByUserId: input.user.id,
-      });
+    const jobId = randomUUID();
+    this.emitMediaStatus({
+      jobId,
+      roomId: input.roomId,
+      submittedByUserId: input.user.id,
+      status: "ready",
+      stage: "enqueued",
+      title: record.media.title,
+      mediaItemId: record.media.id,
+      queueEntryId: queueEntry.id,
+    });
 
-      releaseSlot();
+    this.events.emit("media:enqueued", {
+      roomId: input.roomId,
+      queueEntryId: queueEntry.id,
+    });
 
-      const jobId = randomUUID();
-      this.emitMediaStatus({
-        jobId,
-        roomId: input.roomId,
-        submittedByUserId: input.user.id,
-        status: "ready",
-        stage: "enqueued",
-        title: record.media.title,
-        mediaItemId: record.media.id,
-        queueEntryId: queueEntry.id,
-      });
-
-      this.events.emit("media:enqueued", {
-        roomId: input.roomId,
-        queueEntryId: queueEntry.id,
-      });
-
-      return enqueueMediaResponseSchema.parse({
-        mediaItem: toMediaItemSummary(record.media, record.sender),
-        queueEntry: toQueueEntryDto(queueEntry, record.media, record.sender),
-      });
-    } finally {
-      releaseSlot();
-    }
+    return enqueueMediaResponseSchema.parse({
+      mediaItem: toMediaItemSummary(record.media, record.sender),
+      queueEntry: toQueueEntryDto(queueEntry, record.media, record.sender),
+    });
   }
 
   async enqueueLink(input: EnqueueLinkInput): Promise<EnqueueJobResponse> {
@@ -846,11 +804,6 @@ export class MediaPipelineService {
       endSec: input.endSec,
       roomMaxClipSec: room.maxClipSec,
     });
-
-    const releaseSlot = await this.reserveQueueSlot(
-      input.roomId,
-      input.user.id,
-    );
 
     const jobId = randomUUID();
     const title = sanitizeTitle(input.title, safeUrl.hostname);
@@ -875,7 +828,6 @@ export class MediaPipelineService {
       durationSec: clamped.durationSec,
       title,
       user: input.user,
-      releaseSlot,
     }).finally(() => {
       this.backgroundJobs.delete(jobPromise);
     });
@@ -904,7 +856,6 @@ export class MediaPipelineService {
     durationSec: number;
     title: string;
     user: MediaSender;
-    releaseSlot: () => void;
   }): Promise<void> {
     let jobTmpDir: string | null = null;
     let outputFullPath: string | null = null;
@@ -1066,8 +1017,6 @@ export class MediaPipelineService {
           expiresAt,
         });
 
-      params.releaseSlot();
-
       this.emitMediaStatus({
         jobId: params.jobId,
         roomId: params.roomId,
@@ -1115,7 +1064,6 @@ export class MediaPipelineService {
         errorMessage: sanitizePublicErrorMessage(err),
       });
     } finally {
-      params.releaseSlot();
       if (jobTmpDir) {
         await rm(jobTmpDir, { recursive: true, force: true }).catch(
           () => undefined,

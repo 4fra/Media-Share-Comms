@@ -93,7 +93,7 @@ Przejdź poniższe punkty na docelowym komputerze z dwoma kontami (albo samemu z
 - [ ] **Brak możliwości zamknięcia overlay:** okno `overlay` nie ma przycisku `X` i ignoruje próbę zamknięcia (`Alt+F4`).
 
 ### Funkcje QoL, Walkie-Talkie czat, moderacja i diagnostyka
-- [ ] **Przeciąganie plików (Drag & Drop) i `Ctrl+V`:** upuść jeden lub kilka plików (wideo/obraz/audio) w dowolnym miejscu głównego okna (także na zakładce linku) albo wklej obrazek/link ze schowka `Ctrl+V`. Wiele plików trafia do paczki wysyłania (wideo/obrazki do kolejki, audio jako głosówki); nadmiar ponad 3 aktywne sloty czeka automatycznie. Na Linuxie (KDE Wayland/X11) sprawdź też przeciąganie z Dolphina.
+- [ ] **Przeciąganie plików (Drag & Drop) i `Ctrl+V`:** upuść jeden lub kilka plików (wideo/obraz/audio) w dowolnym miejscu głównego okna (także na zakładce linku) albo wklej obrazek/link ze schowka `Ctrl+V`. Wiele plików trafia do paczki wysyłania (wideo/obrazki do kolejki, audio jako głosówki). Na Linuxie (KDE Wayland/X11) sprawdź też przeciąganie z Dolphina.
 - [ ] **Walkie-Talkie czat i overlay na pulpicie:** wyślij wiadomość na czacie pokoju — na ekranie odbiorców (poza trybem AFK) w prawym dolnym rogu powinien pojawić się przezroczysty, klikalny na wylot komunikat Walkie-Talkie z dźwiękiem krótkofalówki i zniknąć po 7 sekundach.
 - [ ] **Cięcie i status `media:status`:** po wysłaniu linku widać etapy (`downloading` -> `transcoding` -> `sanitizing` -> `enqueued`) i w trakcie odtwarzania klipu działa synchronizacja czasu.
 - [ ] **Kultura kolejki:** własny oczekujący klip w kolejce ma przycisk **Anuluj** (`DELETE`), a podczas odtwarzania aktywny jest przycisk **Vote-skip (`X/Y`)**.

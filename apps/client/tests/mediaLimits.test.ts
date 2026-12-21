@@ -3,18 +3,14 @@ import {
   DEFAULT_IMAGE_DISPLAY_SEC,
   MAX_FILE_SIZE_BYTES,
   MAX_IMAGE_DISPLAY_SEC,
-  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
   MIN_IMAGE_DISPLAY_SEC,
   MIN_VIDEO_DURATION_SEC,
 } from "@media-share/shared";
-import type { QueueEntry, QueueEntryStatus } from "@media-share/shared";
 import { buildWebSocketUrl, normalizeServerBaseUrl } from "../src/services/storage";
 import {
-  canUserEnqueueMore,
   clampImageDisplaySec,
   clampTrimRange,
-  countUserActiveSlots,
   formatDurationSec,
   formatSecondsInputValue,
   parseDecimalSeconds,
@@ -23,41 +19,6 @@ import {
   shouldSuppressOverlay,
   validateLocalMediaFile,
 } from "../src/utils/mediaLimits";
-
-function makeQueueEntry(
-  id: string,
-  senderId: string,
-  status: QueueEntryStatus,
-): QueueEntry {
-  const nowIso = "2026-12-16T22:00:00.000Z";
-  return {
-    id,
-    roomId: "11111111-1111-4111-8111-111111111111",
-    mediaItemId: "22222222-2222-4222-8222-222222222222",
-    position: 0,
-    status,
-    media: {
-      id: "22222222-2222-4222-8222-222222222222",
-      roomId: "11111111-1111-4111-8111-111111111111",
-      kind: "video",
-      source: "upload",
-      title: "Test clip",
-      mimeType: "video/webm",
-      sizeBytes: 1024,
-      durationMs: 10_000,
-      mediaUrl: "/api/media/22222222-2222-4222-8222-222222222222",
-      sender: {
-        id: senderId,
-        username: "tester",
-      },
-      createdAt: nowIso,
-      expiresAt: "2026-12-17T22:00:00.000Z",
-    },
-    createdAt: nowIso,
-    startedAt: status === "playing" ? nowIso : null,
-    endedAt: null,
-  };
-}
 
 describe("trim range & image display clamping", () => {
   it("clamps trim duration to min(MAX_VIDEO_DURATION_SEC, roomMaxClipSec)", () => {
@@ -133,28 +94,7 @@ describe("trim range & image display clamping", () => {
   });
 });
 
-describe("queue slot counting & AFK overlay suppression", () => {
-  it("counts only active (queued + playing) entries for the target user against MAX_QUEUE_PER_USER", () => {
-    const userA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const userB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-
-    const queue: QueueEntry[] = [
-      makeQueueEntry("1", userA, "playing"),
-      makeQueueEntry("2", userA, "queued"),
-      makeQueueEntry("3", userA, "played"),
-      makeQueueEntry("4", userA, "skipped"),
-      makeQueueEntry("5", userB, "queued"),
-    ];
-
-    expect(countUserActiveSlots(queue, userA)).toBe(2);
-    expect(canUserEnqueueMore(queue, userA)).toBe(true);
-    expect(countUserActiveSlots(queue, userB)).toBe(1);
-
-    const fullQueue = [...queue, makeQueueEntry("6", userA, "queued")];
-    expect(countUserActiveSlots(fullQueue, userA)).toBe(MAX_QUEUE_PER_USER);
-    expect(canUserEnqueueMore(fullQueue, userA)).toBe(false);
-  });
-
+describe("overlay suppression", () => {
   it("suppresses overlay popups whenever user presence is AFK or room mismatches", () => {
     expect(shouldSuppressOverlay("afk")).toBe(true);
     expect(shouldSuppressOverlay("online")).toBe(false);

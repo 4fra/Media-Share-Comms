@@ -284,7 +284,7 @@ fn map_upload_http_error(status: u16, body: &str) -> String {
         403 => server_msg.unwrap_or_else(|| "Brak dostępu do wybranego pokoju (lub ban w pokoju).".to_string()),
         413 => "Plik przekracza maksymalny rozmiar 50 MB.".to_string(),
         415 => "Serwer odrzucił format pliku (dozwolone: MP4, WebM, MOV, MKV, JPG, PNG, WebP, GIF).".to_string(),
-        429 => server_msg.unwrap_or_else(|| "Osiągnięto limit kolejki (maks. 3 aktywne klipy na osobę).".to_string()),
+        429 => server_msg.unwrap_or_else(|| "Zbyt wiele żądań — spróbuj ponownie za chwilę.".to_string()),
         _ => server_msg.unwrap_or_else(|| format!("Błąd serwera podczas wysyłania (HTTP {status}).")),
     }
 }
@@ -757,14 +757,14 @@ mod tests {
 
         let (addr_429, handle_429) = spawn_single_http_server(
             "HTTP/1.1 429 Too Many Requests",
-            r#"{"error":{"code":"QUEUE_LIMIT_REACHED","message":"Kolejka pełna (3/3)"}}"#,
+            r#"{"error":{"code":"RATE_LIMITED","message":"Zwolnij tempo"}}"#,
         );
         let session_429 = QuickSendSession {
             server_url: format!("http://{addr_429}"),
             ..session
         };
         let err_429 = upload_file_with_session(&session_429, &file_path).expect_err("429");
-        assert_eq!(err_429, "Kolejka pełna (3/3)");
+        assert_eq!(err_429, "Zwolnij tempo");
         let _ = handle_429.join();
 
         let _ = fs::remove_dir_all(&dir);

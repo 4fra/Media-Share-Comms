@@ -10,7 +10,6 @@ import {
 import { createPortal } from "react-dom";
 import {
   CHAT_MESSAGE_MAX_LENGTH,
-  MAX_QUEUE_PER_USER,
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
@@ -39,7 +38,6 @@ import {
 import { extractPastedMedia } from "../../utils/clipboardMedia";
 import {
   clampImageDisplaySec,
-  countUserActiveSlots,
   selectLastPlayedEntry,
 } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
@@ -360,6 +358,8 @@ export function MediaDeck({
   const [voicePreviewCurrentSec, setVoicePreviewCurrentSec] = useState(0);
   const [hasUnreadChat, setHasUnreadChat] = useState(false);
   const [copiedErrorToast, setCopiedErrorToast] = useState(false);
+  const [ackCooling, setAckCooling] = useState(false);
+  const [callCooling, setCallCooling] = useState(false);
   const [videoRecTitle, setVideoRecTitle] = useState("");
   const videoRecTitleRef = useRef("");
   videoRecTitleRef.current = videoRecTitle;
@@ -381,6 +381,8 @@ export function MediaDeck({
       : "00000000-0000-4000-8000-" + String(Date.now()).padStart(12, "0").slice(-12);
   const previewReqSeqRef = useRef(0);
   const copiedToastTimerRef = useRef<number | null>(null);
+  const ackTimerRef = useRef<number | null>(null);
+  const callTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
@@ -404,20 +406,16 @@ export function MediaDeck({
     () => selectLastPlayedEntry(history),
     [history],
   );
-  const userQueueSlots = countUserActiveSlots(queue, currentUser.id);
-  const replaySlotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
   const replayBusy = replayingId !== null;
   const replayDisabled =
-    !activeRoom || !lastPlayedEntry || replayBusy || replaySlotsFull;
+    !activeRoom || !lastPlayedEntry || replayBusy;
   const replayTitle = !activeRoom
     ? "Dołącz do kanału, aby odtwarzać ponownie"
     : !lastPlayedEntry
       ? "Brak ostatniego zagranego klipu w historii"
-      : replaySlotsFull
-        ? `Limit ${MAX_QUEUE_PER_USER} aktywnych klipów w kolejce`
-        : replayBusy
-          ? "Dodawanie do kolejki..."
-          : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
+      : replayBusy
+        ? "Dodawanie do kolejki..."
+        : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
 
   const videoRecorder = useMediaRecorder({
     mode: "video",
@@ -1399,8 +1397,45 @@ export function MediaDeck({
       if (copiedToastTimerRef.current !== null) {
         window.clearTimeout(copiedToastTimerRef.current);
       }
+      if (ackTimerRef.current !== null) {
+        window.clearTimeout(ackTimerRef.current);
+      }
+      if (callTimerRef.current !== null) {
+        window.clearTimeout(callTimerRef.current);
+      }
     };
   }, []);
+
+  const sendQuickSignal = (signal: "ACK" | "CALL") => {
+    if (!activeRoom || wsStatus !== "connected") {
+      return;
+    }
+    if (signal === "ACK" && ackCooling) {
+      return;
+    }
+    if (signal === "CALL" && callCooling) {
+      return;
+    }
+    if (!onSendChatMessage(signal)) {
+      return;
+    }
+    retroSounds.playClick();
+    if (signal === "ACK") {
+      retroSounds.playMessageOut();
+      setAckCooling(true);
+      ackTimerRef.current = window.setTimeout(() => {
+        ackTimerRef.current = null;
+        setAckCooling(false);
+      }, 1500);
+    } else {
+      retroSounds.playRoomSwitch();
+      setCallCooling(true);
+      callTimerRef.current = window.setTimeout(() => {
+        callTimerRef.current = null;
+        setCallCooling(false);
+      }, 3000);
+    }
+  };
 
   const hasActiveMediaBlock = nowPlaying !== null || queue.length > 0;
 
@@ -3897,17 +3932,74 @@ export function MediaDeck({
           aria-label="Odtwórz ponownie ostatni zagrany klip"
           title={replayTitle}
           style={{
-            width: 104,
-            minHeight: 34,
-            height: 34,
-            padding: "0 8px",
-            fontSize: 9.5,
-            letterSpacing: "0.08em",
+            width: 84,
+            minHeight: 32,
+            height: 32,
+            padding: "0 5px",
+            fontSize: 9,
+            letterSpacing: "0.06em",
             whiteSpace: "nowrap",
             flexShrink: 0,
           }}
         >
           {replayBusy ? "↻ ..." : "↻ OSTATNI"}
+        </TactileKey>
+
+        <TactileKey
+          type="button"
+          disabled={!activeRoom || wsStatus !== "connected" || ackCooling}
+          onClick={() => sendQuickSignal("ACK")}
+          aria-label="Potwierdź odbiór (ACK)"
+          title={
+            !activeRoom
+              ? "Dołącz do kanału, aby nadać ACK"
+              : wsStatus !== "connected"
+                ? "Brak połączenia z kanałem"
+                : ackCooling
+                  ? "ACK wysłane — odczekaj chwilę"
+                  : "Potwierdź odbiór — wyślij ACK do kanału"
+          }
+          style={{
+            width: 54,
+            minHeight: 32,
+            height: 32,
+            padding: "0 4px",
+            fontSize: 9.5,
+            letterSpacing: "0.06em",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
+          {ackCooling ? "ACK ✓" : "ACK"}
+        </TactileKey>
+
+        <TactileKey
+          type="button"
+          className="hw-key--amber"
+          disabled={!activeRoom || wsStatus !== "connected" || callCooling}
+          onClick={() => sendQuickSignal("CALL")}
+          aria-label="Wywołaj kanał (CALL)"
+          title={
+            !activeRoom
+              ? "Dołącz do kanału, aby nadać CALL"
+              : wsStatus !== "connected"
+                ? "Brak połączenia z kanałem"
+                : callCooling
+                  ? "CALL nadany — odczekaj chwilę"
+                  : "Wywołaj kanał — wyślij CALL do kanału"
+          }
+          style={{
+            width: 54,
+            minHeight: 32,
+            height: 32,
+            padding: "0 4px",
+            fontSize: 9.5,
+            letterSpacing: "0.06em",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
+          {callCooling ? "CALL ✓" : "CALL"}
         </TactileKey>
       </div>
     </div>

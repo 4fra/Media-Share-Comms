@@ -1,4 +1,9 @@
 import type { ActivePresenceStatus } from "@media-share/shared";
+import {
+  defaultAntennaState,
+  normalizeAntennaState,
+  type AntennaState,
+} from "../utils/antenna";
 
 const STORAGE_KEYS = {
   serverUrl: "msc:serverUrl",
@@ -17,6 +22,7 @@ const STORAGE_KEYS = {
   defaultAudioInputId: "msc:defaultAudioInputId",
   defaultVideoInputId: "msc:defaultVideoInputId",
   defaultAudioOutputId: "msc:defaultAudioOutputId",
+  antennaState: "msc:antennaState",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -429,4 +435,24 @@ export function saveDefaultAudioOutputId(deviceId: string): void {
     return;
   }
   safeSetItem(STORAGE_KEYS.defaultAudioOutputId, deviceId);
+}
+
+export function loadAntennaState(): AntennaState {
+  const raw = safeGetItem(STORAGE_KEYS.antennaState);
+  if (!raw) {
+    return defaultAntennaState();
+  }
+  try {
+    return normalizeAntennaState(JSON.parse(raw));
+  } catch {
+    return defaultAntennaState();
+  }
+}
+
+export function saveAntennaState(state: AntennaState): void {
+  safeSetItem(
+    STORAGE_KEYS.antennaState,
+    JSON.stringify(normalizeAntennaState(state)),
+  );
+}
 }

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { MAX_QUEUE_PER_USER } from "@media-share/shared";
 import type {
   PlaybackPayload,
   QueueEntry,
@@ -31,7 +30,6 @@ interface QueueAndHistoryPanelProps {
   history: readonly QueueEntry[];
   historyLoading: boolean;
   historyError: string | null;
-  userQueueSlots: number;
   replayingId: string | null;
   wsStatus: WsConnectionStatus;
   clockRttMs: number;
@@ -74,7 +72,6 @@ export function QueueAndHistoryPanel({
   history,
   historyLoading,
   historyError,
-  userQueueSlots,
   replayingId,
   wsStatus,
   clockRttMs,
@@ -97,7 +94,6 @@ export function QueueAndHistoryPanel({
 
   const effectiveTab: BottomTab = tab === "admin" && !canModerate ? "queue" : tab;
   const queuedEntries = queue.filter((item) => item.status === "queued");
-  const slotsFull = userQueueSlots >= MAX_QUEUE_PER_USER;
 
   const activeVoteMatchesClip =
     nowPlaying !== null &&
@@ -158,24 +154,6 @@ export function QueueAndHistoryPanel({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div
-            className="slot-meter"
-            title={`Aktywne klipy w kolejce: ${userQueueSlots} z ${MAX_QUEUE_PER_USER}`}
-          >
-            <span>
-              Twoje sloty: {userQueueSlots}/{MAX_QUEUE_PER_USER}
-            </span>
-            {Array.from({ length: MAX_QUEUE_PER_USER }, (_, idx) => {
-              const filled = idx < userQueueSlots;
-              return (
-                <span
-                  key={idx}
-                  className={`slot-dot ${filled ? (slotsFull ? "full" : "used") : ""}`}
-                />
-              );
-            })}
-          </div>
-
           {effectiveTab === "queue" && canModerate && (
             <>
               <button
@@ -386,12 +364,8 @@ export function QueueAndHistoryPanel({
                       <button
                         type="button"
                         className="aero-btn aero-btn-xs aero-btn-primary"
-                        disabled={busy || slotsFull}
-                        title={
-                          slotsFull
-                            ? `Osiągnięto limit ${MAX_QUEUE_PER_USER} slotów w kolejce`
-                            : "Dodaj ponownie do kolejki"
-                        }
+                        disabled={busy}
+                        title="Dodaj ponownie do kolejki"
                         onClick={() => {
                           retroSounds.playClick();
                           onReplayHistoryItem(entry);

@@ -7,11 +7,9 @@ import {
 } from "@media-share/shared";
 import {
   and,
-  count,
   desc,
   eq,
   gt,
-  inArray,
   isNull,
   lt,
   max,
@@ -71,10 +69,6 @@ export interface MediaRepository {
   getRoomById: (roomId: string) => Promise<RoomAccessRecord | null>;
   isUserBannedFromRoom: (roomId: string, userId: string) => Promise<boolean>;
   isUserMemberOfRoom: (roomId: string, userId: string) => Promise<boolean>;
-  countActiveQueueEntriesForUser: (
-    roomId: string,
-    userId: string,
-  ) => Promise<number>;
   createMediaAndEnqueue: (
     input: CreateMediaAndEnqueueInput,
   ) => Promise<{ mediaItem: MediaItemRow; queueEntry: QueueEntryRow }>;
@@ -190,23 +184,6 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
         )
         .limit(1);
       return row !== undefined;
-    },
-
-    async countActiveQueueEntriesForUser(
-      roomId: string,
-      userId: string,
-    ): Promise<number> {
-      const [row] = await db
-        .select({ activeCount: count() })
-        .from(queueEntries)
-        .where(
-          and(
-            eq(queueEntries.roomId, roomId),
-            eq(queueEntries.submittedByUserId, userId),
-            inArray(queueEntries.status, ["queued", "playing"]),
-          ),
-        );
-      return Number(row?.activeCount ?? 0);
     },
 
     async createMediaOnly(

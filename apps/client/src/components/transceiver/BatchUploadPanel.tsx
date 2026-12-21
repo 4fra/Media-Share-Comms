@@ -1,4 +1,3 @@
-import { MAX_QUEUE_PER_USER } from "@media-share/shared";
 import { isImageUploadFile, type UploadBatchItem } from "../../utils/uploadBatch";
 
 export interface BatchUploadPanelProps {
@@ -11,8 +10,6 @@ function statusLabel(item: UploadBatchItem): string {
   switch (item.status) {
     case "pending":
       return "Oczekuje...";
-    case "waiting-slot":
-      return `Czeka na wolny slot (${MAX_QUEUE_PER_USER}/${MAX_QUEUE_PER_USER})`;
     case "uploading":
       return "Wysyłanie...";
     case "done":
@@ -28,8 +25,6 @@ function statusColor(item: UploadBatchItem): string {
       return "#9de8b8";
     case "error":
       return "#ff9c95";
-    case "waiting-slot":
-      return "#ffd27d";
     default:
       return "var(--hw-amber-dim)";
   }
@@ -81,7 +76,6 @@ export function BatchUploadPanel({
         <span>
           Paczka wysyłania · {doneCount}/{items.length}
         </span>
-        <span className="hw-lcd-dim">MAX {MAX_QUEUE_PER_USER} slotów</span>
       </div>
       <div
         className="hw-lcd-scroll"
