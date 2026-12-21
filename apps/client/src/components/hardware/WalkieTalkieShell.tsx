@@ -3,7 +3,6 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { retroSounds } from "../../services/retroSounds";
 import type { WsConnectionStatus } from "../../services/wsClient";
-import { CLIENT_VERSION } from "../../utils/mediaLimits";
 import { LedPip } from "./LedPip";
 import { TactileKey } from "./TactileKey";
 

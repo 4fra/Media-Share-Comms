@@ -114,7 +114,7 @@ fn place_toast_overlay_top_right(toast_window: &WebviewWindow, ui_scale: f64) {
 }
 
 fn create_toast_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
-    let mut builder = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         label,
         WebviewUrl::App("index.html?window=toast-overlay".into()),
@@ -136,9 +136,7 @@ fn create_toast_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWi
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    {
-        builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
-    }
+    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
 
     let window = builder
         .build()

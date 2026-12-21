@@ -5,7 +5,9 @@
 //! cache, and GPU buffers without disconnecting WebSockets or interrupting audio.
 //! Also emits `window:visibility` so the frontend pauses CSS animations.
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 
 use crate::overlay::MAIN_WINDOW_LABEL;
 

@@ -38,6 +38,7 @@ pub fn is_chat_overlay_window_label(label: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub struct ChatOverlayHitRect {
     pub x: f64,
     pub y: f64,
@@ -57,6 +58,7 @@ pub struct ChatOverlayState {
     pending_messages: Mutex<Vec<serde_json::Value>>,
     pending_live_voices: Mutex<Vec<serde_json::Value>>,
     hit_rects: Mutex<Vec<ChatOverlayHitRect>>,
+    #[cfg(target_os = "windows")]
     hit_test_running: AtomicBool,
     cursor_interactive: AtomicBool,
 }
@@ -365,7 +367,7 @@ fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWin
     } else {
         1.0
     };
-    let mut builder = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         label,
         WebviewUrl::App("index.html?window=chat-overlay".into()),
@@ -387,9 +389,7 @@ fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWin
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    {
-        builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
-    }
+    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
 
     let window = builder
         .build()

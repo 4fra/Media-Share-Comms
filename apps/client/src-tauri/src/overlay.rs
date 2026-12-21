@@ -1407,7 +1407,7 @@ fn create_overlay_window(
         (MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT)
     };
 
-    let mut builder = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         label,
         WebviewUrl::App("index.html?window=overlay".into()),
@@ -1427,9 +1427,7 @@ fn create_overlay_window(
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    {
-        builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
-    }
+    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
 
     let window = builder
         .build()
