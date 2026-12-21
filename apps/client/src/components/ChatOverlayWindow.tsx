@@ -178,6 +178,40 @@ export function computeChatOverlayTtlMs(message: ChatMessage): number {
   );
 }
 
+export type OverlaySignalTone = "ack" | "call";
+
+export interface OverlaySignalMeta {
+  tone: OverlaySignalTone;
+  direction: "in" | "out";
+  variant?: 1 | 2 | 3;
+  ttlMs: number;
+}
+
+export type ChatOverlaySignalMessage = ChatMessage & {
+  overlaySignal: OverlaySignalMeta;
+};
+
+export function getOverlaySignalMeta(
+  message: ChatMessage,
+): OverlaySignalMeta | undefined {
+  const candidate = (message as Partial<ChatOverlaySignalMessage>).overlaySignal;
+  if (
+    candidate &&
+    (candidate.tone === "ack" || candidate.tone === "call") &&
+    (candidate.direction === "in" || candidate.direction === "out") &&
+    typeof candidate.ttlMs === "number" &&
+    candidate.ttlMs > 0
+  ) {
+    return candidate;
+  }
+  return undefined;
+}
+
+export function getChatOverlayMessageTtlMs(message: ChatMessage): number {
+  const signal = getOverlaySignalMeta(message);
+  return signal ? signal.ttlMs : computeChatOverlayTtlMs(message);
+}
+
 function formatVoiceSec(msOrSec: number, isMs = false): string {
   const totalSec = Math.max(0, Math.round(isMs ? msOrSec / 1000 : msOrSec));
   const min = Math.floor(totalSec / 60);
@@ -896,6 +930,125 @@ function TacticalTextPacketCard({
   );
 }
 
+function TacticalSignalPacketCard({
+  message,
+  timeStr,
+}: {
+  message: ChatOverlaySignalMessage;
+  timeStr: string;
+}) {
+  const meta = message.overlaySignal;
+  const isCall = meta.tone === "call";
+  const variant = meta.variant ?? 1;
+  const contentColRef = useRef<HTMLDivElement | null>(null);
+  const avatarSize = useProportionalAvatarSize(
+    contentColRef,
+    TEXT_AVATAR_BASE_PX,
+    TEXT_CONTENT_WIDTH_PX,
+  );
+  const reduced = prefersReducedMotion();
+  const [mouthOpen, setMouthOpen] = useState(false);
+
+  const frame: SpeechAvatarFrame = isCall
+    ? {
+        isOpen: mouthOpen || !reduced,
+        energy: reduced ? 0 : mouthOpen ? 0.85 : 0.45,
+        translateY: 0,
+        scale: reduced ? 1 : 1.015,
+        rotateDeg: 0,
+      }
+    : {
+        isOpen: mouthOpen,
+        energy: mouthOpen ? 0.45 : 0,
+        translateY: 0,
+        scale: 1,
+        rotateDeg: 0,
+      };
+
+  const barCount = isCall ? 22 : 15;
+  const bars = Array.from({ length: barCount }, (_, index) => {
+    const wave = isCall
+      ? Math.abs(Math.sin((index + 1) * 0.72))
+      : Math.abs(Math.sin((index + 1) * 0.55 + 0.4));
+    return isCall
+      ? 26 + Math.round(wave * 72)
+      : 16 + Math.round(wave * 44);
+  });
+
+  const tag = `${meta.direction === "out" ? "TX" : "RX"}·${
+    isCall ? `CALL ${variant}` : "ACK"
+  }`;
+
+  return (
+    <div className="hud-packet-inner hud-packet-inner--vox">
+      <TalkingAvatar
+        closedUrl={message.sender.avatarClosedUrl}
+        openUrl={message.sender.avatarOpenUrl}
+        alt={message.sender.username}
+        frame={frame}
+        tone="amber"
+        reducedMotion={reduced}
+        className="hud-text-avatar-slot hud-signal-avatar"
+        style={{ width: avatarSize, minHeight: avatarSize }}
+      />
+      <div
+        ref={contentColRef}
+        className="hud-vox-content-col hud-text-content-col"
+      >
+        <div className="hud-packet-header-wrap">
+          <header className="hud-packet-header">
+            <span className="hud-rx-tag hud-signal-tag">{tag}</span>
+            {timeStr && <span className="hud-packet-time">// {timeStr}</span>}
+            <span className="hud-packet-sender">{message.sender.username}</span>
+          </header>
+        </div>
+        <div className="hud-packet-body-wrap">
+          <div className="hud-signal-body">
+            <div className="hud-signal-telemetry">
+              <span className="hud-signal-status">
+                <span className="hud-signal-dot" aria-hidden="true" />
+                {isCall ? "WYWOŁANIE KANAŁU" : "POTWIERDZENIE ODBIORU"}
+              </span>
+              <span className="hud-signal-variant">
+                {isCall ? `CALL ${variant}` : "ACK"}
+              </span>
+            </div>
+            <div
+              className={`hud-signal-visualizer${isCall ? " is-call" : " is-ack"}`}
+              aria-hidden="true"
+            >
+              {bars.map((peak, index) => (
+                <span
+                  key={index}
+                  className="hud-signal-bar"
+                  style={
+                    {
+                      "--bar-h": `${peak}%`,
+                      "--bar-i": index,
+                    } as CSSProperties
+                  }
+                />
+              ))}
+            </div>
+            <div className="hud-signal-text">
+              <TypewriterPacketText
+                key={message.id}
+                text={message.text}
+                onMouthStateChange={setMouthOpen}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="hud-packet-ttl-slot" aria-hidden="true">
+          <div className="hud-packet-ttl-track">
+            <div className="hud-packet-ttl-bar" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TacticalVoxPacketCard({
   message,
   timeStr,
@@ -1307,15 +1460,23 @@ export function WalkieTalkieOverlayStack({
           const isFile = msg.audio ? isVoiceFileSource(msg.audio) : false;
           const isDismissing = dismissingIds.includes(msg.id);
           const isDismissible = Boolean(onDismissMessage) && !isDismissing;
+          const signalMeta = getOverlaySignalMeta(msg);
+          const signalToneClass = signalMeta
+            ? ` hud-signal-packet ${
+                signalMeta.tone === "call"
+                  ? `hud-signal-packet--v${signalMeta.variant ?? 1}`
+                  : "hud-signal-packet--ack"
+              }`
+            : "";
           const ttlStyle = {
-            "--hud-ttl-ms": `${computeChatOverlayTtlMs(msg)}ms`,
+            "--hud-ttl-ms": `${getChatOverlayMessageTtlMs(msg)}ms`,
           } as CSSProperties;
 
           return (
             <div
               key={msg.id}
               data-chat-dismiss-card={isDismissible ? "true" : undefined}
-              className={`hud-chat-exit-wrap${
+              className={`hud-chat-exit-wrap${signalToneClass}${
                 isDismissing
                   ? " is-dismissing"
                   : isDismissible
@@ -1323,7 +1484,13 @@ export function WalkieTalkieOverlayStack({
                     : ""
               }`}
               style={ttlStyle}
-              title={isDismissible ? "Kliknij, aby zamknąć wiadomość" : undefined}
+              title={
+                isDismissible
+                  ? signalMeta
+                    ? "Kliknij, aby zamknąć sygnał"
+                    : "Kliknij, aby zamknąć wiadomość"
+                  : undefined
+              }
               onClick={
                 isDismissible ? () => handleDismissClick(msg.id) : undefined
               }
@@ -1331,7 +1498,12 @@ export function WalkieTalkieOverlayStack({
               <span className="hud-packet-signal-bar" aria-hidden="true" />
               <div className="hud-chat-card-enter">
                 <article className="hud-packet-shell">
-                  {isVoice && !isFile ? (
+                  {signalMeta ? (
+                    <TacticalSignalPacketCard
+                      message={msg as ChatOverlaySignalMessage}
+                      timeStr={timeStr}
+                    />
+                  ) : isVoice && !isFile ? (
                     <TacticalVoxPacketCard
                       message={msg}
                       timeStr={timeStr}
@@ -1449,7 +1621,7 @@ export function ChatOverlayWindow() {
           maybeHideIfEmpty(remaining.length, liveCountRef.current);
           return remaining;
         });
-      }, computeChatOverlayTtlMs(message));
+      }, getChatOverlayMessageTtlMs(message));
 
       timersRef.current.set(message.id, timerId);
     };

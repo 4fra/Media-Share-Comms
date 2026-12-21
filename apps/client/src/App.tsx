@@ -30,9 +30,13 @@ import {
   MAX_CHAT_OVERLAY_ITEMS,
   WalkieTalkieOverlayStack,
   computeChatOverlayTtlMs,
+  getChatOverlayMessageTtlMs,
   pushWalkieTalkieOverlayItem,
 } from "./components/ChatOverlayWindow";
-import type { ActiveLiveVoiceCard } from "./components/ChatOverlayWindow";
+import type {
+  ActiveLiveVoiceCard,
+  ChatOverlaySignalMessage,
+} from "./components/ChatOverlayWindow";
 import type { ActiveMediaJob } from "./components/MediaComposer";
 import {
   CreateRoomModal,
@@ -668,7 +672,7 @@ function MainApp() {
       window.clearTimeout(existingTimer);
     }
 
-    const ttlMs = computeChatOverlayTtlMs(message);
+    const ttlMs = getChatOverlayMessageTtlMs(message);
     const timerId = window.setTimeout(() => {
       browserChatOverlayTimersRef.current.delete(message.id);
       setBrowserChatOverlayItems((prev) =>
@@ -678,6 +682,61 @@ function MainApp() {
 
     browserChatOverlayTimersRef.current.set(message.id, timerId);
   }, []);
+
+  const pushChatOverlaySignal = useCallback(
+    (params: {
+      tone: "ack" | "call";
+      direction: "in" | "out";
+      variant?: 1 | 2 | 3;
+      ttlMs: number;
+      subtitle: string;
+      sender: {
+        id?: string;
+        username: string;
+        avatarClosedUrl?: string | null;
+        avatarOpenUrl?: string | null;
+      };
+    }) => {
+      const id = `signal:${params.tone}:${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+      const message: ChatOverlaySignalMessage = {
+        id,
+        roomId:
+          activeRoomIdRef.current ?? "00000000-0000-4000-8000-000000000000",
+        sender: {
+          id:
+            params.sender.id ??
+            (params.direction === "out"
+              ? userRef.current?.id ?? "00000000-0000-4000-8000-000000000001"
+              : "00000000-0000-4000-8000-000000000002"),
+          username: params.sender.username,
+          ...(params.sender.avatarClosedUrl
+            ? { avatarClosedUrl: params.sender.avatarClosedUrl }
+            : {}),
+          ...(params.sender.avatarOpenUrl
+            ? { avatarOpenUrl: params.sender.avatarOpenUrl }
+            : {}),
+        },
+        text: params.subtitle,
+        createdAt: new Date().toISOString(),
+        overlaySignal: {
+          tone: params.tone,
+          direction: params.direction,
+          ttlMs: params.ttlMs,
+          ...(params.variant ? { variant: params.variant } : {}),
+        },
+      };
+      if (isTauri) {
+        void nativeBridge.pushChatOverlayMessage(message).catch((err) => {
+          console.error("[chat-overlay] Failed to push signal packet:", err);
+        });
+        return;
+      }
+      pushBrowserChatOverlay(message);
+    },
+    [isTauri, pushBrowserChatOverlay],
+  );
 
   const stopSingleOverlay = useCallback(
     (queueEntryId: string) => {
@@ -971,33 +1030,9 @@ function MainApp() {
   );
 
   const pushPresenceToast = useCallback(
-    (
-      username: string,
-      subtitle: string,
-      tone: PresenceToastTone = "online",
-      extra?: Partial<
-        Pick<
-          PresenceToastItem,
-          "ttlMs" | "variant" | "direction" | "avatarClosedUrl" | "avatarOpenUrl"
-        >
-      >,
-    ) => {
+    (username: string, subtitle: string, tone: PresenceToastTone = "online") => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const ttlMs =
-        typeof extra?.ttlMs === "number" && extra.ttlMs > 0
-          ? extra.ttlMs
-          : 5200;
-      const toast: PresenceToastItem = {
-        id,
-        username,
-        subtitle,
-        tone,
-        ttlMs,
-        ...(extra?.variant ? { variant: extra.variant } : {}),
-        ...(extra?.direction ? { direction: extra.direction } : {}),
-        ...(extra?.avatarClosedUrl ? { avatarClosedUrl: extra.avatarClosedUrl } : {}),
-        ...(extra?.avatarOpenUrl ? { avatarOpenUrl: extra.avatarOpenUrl } : {}),
-      };
+      const toast: PresenceToastItem = { id, username, subtitle, tone };
       if (isTauri) {
         void nativeBridge.pushPresenceToast(toast).catch((err) => {
           console.error("[toast-overlay] pushPresenceToast failed:", err);
@@ -1007,7 +1042,7 @@ function MainApp() {
       setToasts((prev) => [...prev.slice(-3), toast]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, ttlMs);
+      }, 5200);
     },
     [isTauri],
   );
@@ -2253,26 +2288,25 @@ function MainApp() {
           ) {
             if (msg.kind === "ack") {
               void retroSounds.playAck();
-              pushPresenceToast(msg.from.username, "potwierdza odbiór", "ack", {
+              pushChatOverlaySignal({
+                tone: "ack",
                 direction: "in",
                 ttlMs: 2600,
-                avatarClosedUrl: msg.from.avatarClosedUrl ?? null,
+                subtitle: "potwierdza odbiór",
+                sender: msg.from,
               });
             } else {
               const variant: 1 | 2 | 3 =
                 msg.kind === "call2" ? 2 : msg.kind === "call3" ? 3 : 1;
               void retroSounds.playCall(variant);
-              pushPresenceToast(
-                msg.from.username,
-                "wywołuje kanał",
-                "call",
-                {
-                  direction: "in",
-                  variant,
-                  ttlMs: 3800,
-                  avatarClosedUrl: msg.from.avatarClosedUrl ?? null,
-                },
-              );
+              pushChatOverlaySignal({
+                tone: "call",
+                direction: "in",
+                variant,
+                ttlMs: 3800,
+                subtitle: "wywołuje kanał",
+                sender: msg.from,
+              });
             }
           }
           break;
@@ -2691,6 +2725,7 @@ function MainApp() {
     playHologramInOnce,
     playHologramOutOnce,
     pushBrowserChatOverlay,
+    pushChatOverlaySignal,
     pushPresenceToast,
     refreshRoomsList,
     scheduleChatOverlayExitSound,
@@ -3076,21 +3111,34 @@ function MainApp() {
     if (!sent) {
       return false;
     }
-    const senderName = userRef.current?.username ?? "Ty";
+    const sender = userRef.current
+      ? {
+          id: userRef.current.id,
+          username: userRef.current.username,
+          avatarClosedUrl: userRef.current.avatarClosedUrl ?? null,
+          avatarOpenUrl: userRef.current.avatarOpenUrl ?? null,
+        }
+      : { username: "Ty" };
     if (kind === "ack") {
       void retroSounds.playAck();
-      pushPresenceToast(senderName, "potwierdzenie wysłane", "ack", {
+      pushChatOverlaySignal({
+        tone: "ack",
         direction: "out",
         ttlMs: 2400,
+        subtitle: "potwierdzenie wysłane",
+        sender,
       });
     } else {
       const variant: 1 | 2 | 3 =
         kind === "call2" ? 2 : kind === "call3" ? 3 : 1;
       void retroSounds.playCall(variant);
-      pushPresenceToast(senderName, "sygnał wysłany", "call", {
+      pushChatOverlaySignal({
+        tone: "call",
         direction: "out",
         variant,
         ttlMs: 3400,
+        subtitle: "sygnał wysłany",
+        sender,
       });
     }
     return true;

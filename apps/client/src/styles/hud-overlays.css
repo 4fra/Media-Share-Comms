@@ -1771,3 +1771,187 @@ body.chat-overlay-mode #root {
     display: none;
   }
 }
+
+/* ============================================================================
+ * 4. Tactical ACK / CALL Signal Packets (same HUD packet system as RX/MSG)
+ * ========================================================================== */
+.hud-signal-packet {
+  --sig-accent: #62e08b;
+  --sig-border: rgba(98, 224, 139, 0.55);
+  --sig-glow: rgba(98, 224, 139, 0.32);
+  --hud-border: var(--sig-accent);
+  --hud-amber: var(--sig-accent);
+  --hud-amber-bright: var(--sig-accent);
+  --hud-glow-soft: 0 0 16px var(--sig-glow);
+  --hud-glow-flash: 0 0 18px var(--sig-glow);
+  --hud-text-glow: 0 0 8px var(--sig-glow);
+}
+
+.hud-signal-packet--ack {
+  --sig-accent: #62e08b;
+  --sig-border: rgba(98, 224, 139, 0.55);
+  --sig-glow: rgba(98, 224, 139, 0.3);
+}
+
+.hud-signal-packet--v1 {
+  --sig-accent: #f5a623;
+  --sig-border: rgba(245, 166, 35, 0.58);
+  --sig-glow: rgba(245, 166, 35, 0.32);
+}
+
+.hud-signal-packet--v2 {
+  --sig-accent: #ff8a3d;
+  --sig-border: rgba(255, 138, 61, 0.6);
+  --sig-glow: rgba(255, 138, 61, 0.34);
+}
+
+.hud-signal-packet--v3 {
+  --sig-accent: #e55248;
+  --sig-border: rgba(229, 82, 72, 0.62);
+  --sig-glow: rgba(229, 82, 72, 0.36);
+}
+
+.hud-signal-packet .hud-packet-shell {
+  background: var(--sig-accent);
+  box-shadow: 0 0 18px var(--sig-glow);
+}
+
+.hud-signal-packet .hud-packet-header-wrap {
+  border-bottom-color: var(--sig-border);
+  background:
+          linear-gradient(90deg, var(--sig-glow) 0%, transparent 68%),
+          var(--hud-bg-header-strip);
+}
+
+.hud-signal-packet .hud-rx-tag.hud-signal-tag {
+  background: var(--sig-accent);
+  color: #08100b;
+  box-shadow: 0 0 10px var(--sig-glow);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.hud-signal-packet .hud-packet-time {
+  color: var(--sig-accent);
+  opacity: 0.78;
+}
+
+.hud-signal-packet .hud-packet-sender {
+  color: var(--sig-accent);
+}
+
+.hud-signal-packet .hud-packet-ttl-track {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.hud-signal-packet .hud-packet-ttl-bar {
+  background: var(--sig-accent);
+  box-shadow: 0 0 8px var(--sig-glow);
+}
+
+.hud-signal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.hud-signal-telemetry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--sig-accent);
+  text-shadow: 0 0 8px var(--sig-glow);
+}
+
+.hud-signal-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hud-signal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--sig-accent);
+  box-shadow: 0 0 8px var(--sig-glow);
+}
+
+.hud-signal-packet--v1 .hud-signal-dot,
+.hud-signal-packet--v2 .hud-signal-dot,
+.hud-signal-packet--v3 .hud-signal-dot {
+  animation: hud-vox-pulse 900ms ease-in-out infinite;
+}
+
+.hud-signal-variant {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border: 1px solid var(--sig-border);
+  background: rgba(0, 0, 0, 0.32);
+  line-height: 14px;
+}
+
+.hud-signal-visualizer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 3px 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--sig-border);
+  background: rgba(0, 0, 0, 0.34);
+  box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.hud-signal-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  max-width: 7px;
+  height: var(--bar-h, 45%);
+  background: var(--sig-accent);
+  box-shadow: 0 0 5px var(--sig-glow);
+  transform-origin: center center;
+  animation: hud-signal-bars 900ms ease-in-out infinite;
+  animation-delay: calc(var(--bar-i, 0) * -70ms);
+}
+
+.hud-signal-visualizer.is-ack .hud-signal-bar {
+  animation-duration: 1200ms;
+}
+
+.hud-signal-text {
+  margin-top: 1px;
+}
+
+.hud-signal-packet .hud-signal-avatar {
+  filter: saturate(0.92) contrast(1.05);
+}
+
+@keyframes hud-signal-bars {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-signal-bar,
+  .hud-signal-dot {
+    animation: none !important;
+  }
+}
