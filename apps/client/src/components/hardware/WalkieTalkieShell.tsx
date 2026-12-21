@@ -703,12 +703,14 @@ export function WalkieTalkieShell({
             <header
               data-tauri-drag-region
               style={{
-                height: 32,
+                height: 30,
                 padding: "0 2px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: 8,
+                gap: 6,
+                minWidth: 0,
+                overflow: "hidden",
                 flexShrink: 0,
                 cursor: "grab",
               }}
@@ -719,8 +721,9 @@ export function WalkieTalkieShell({
                 style={{
                   color: "#c8d0d8",
                   fontSize: 10,
-                  letterSpacing: "0.14em",
+                  letterSpacing: "0.08em",
                   whiteSpace: "nowrap",
+                  flexShrink: 0,
                 }}
               >
                 Media Share
@@ -732,7 +735,7 @@ export function WalkieTalkieShell({
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: 4,
+                  gap: 3,
                   flexShrink: 0,
                 }}
               >
@@ -834,6 +837,7 @@ export function WalkieTalkieShell({
           <div
             style={{
               flex: 1,
+              minWidth: 0,
               minHeight: 0,
               display: "flex",
               flexDirection: "column",

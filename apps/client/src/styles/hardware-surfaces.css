@@ -729,14 +729,13 @@ body:not(.overlay-mode) #root {
 /* Ultra-realistic micro Plutometer display embedded in the header */
 .hw-plutometer {
   position: relative;
-  flex: 0 1 196px;
-  width: 192px;
-  min-width: 150px;
-  max-width: 196px;
-  height: 28px;
-  margin-left: 10px;
+  flex: 1 1 98px;
+  min-width: 68px;
+  max-width: 118px;
+  height: 22px;
+  margin-left: 4px;
   margin-right: auto;
-  padding: 2px;
+  padding: 1px;
   box-sizing: border-box;
   border: 1px solid #040506;
   border-radius: 5px;
@@ -756,11 +755,11 @@ body:not(.overlay-mode) #root {
   z-index: 1;
   width: 100%;
   height: 100%;
-  padding: 0 6px;
+  padding: 0 4px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   border-radius: 3px;
   background:
           radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.1) 0%, transparent 55%),
@@ -833,24 +832,18 @@ body:not(.overlay-mode) #root {
 }
 
 .hw-plutometer-brand {
-  font-size: 6px;
-  line-height: 1;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: #9aa3ad;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.9);
-  flex-shrink: 0;
+  display: none;
 }
 
 .hw-plutometer-bargraph {
   flex: 1 1 auto;
-  min-width: 38px;
-  height: 13px;
-  padding: 1.5px 2px;
+  min-width: 24px;
+  height: 11px;
+  padding: 1px;
   box-sizing: border-box;
   display: flex;
   align-items: stretch;
-  gap: 1.5px;
+  gap: 1px;
   border-radius: 1.5px;
   border: 1px solid #030405;
   background: linear-gradient(180deg, #040607 0%, #0a0e0c 100%);
@@ -912,9 +905,9 @@ body:not(.overlay-mode) #root {
 
 .hw-plutometer-readout {
   flex-shrink: 0;
-  min-width: 23px;
+  min-width: 19px;
   text-align: right;
-  font-size: 10px;
+  font-size: 9px;
   line-height: 1;
   font-weight: 800;
   letter-spacing: 0.01em;
