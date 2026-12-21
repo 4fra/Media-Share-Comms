@@ -4,34 +4,13 @@ import {
   formatPlutaValue,
 } from "../../utils/plutomierz";
 
-function UsersIcon() {
-  return (
-    <svg
-      className="hw-plutometer-user-icon"
-      viewBox="0 0 12 12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="6" cy="3.6" r="2.1" />
-      <path d="M1.9 10.4c.35-2.35 1.85-3.75 4.1-3.75s3.75 1.4 4.1 3.75" />
-    </svg>
-  );
-}
-
 export function PlutometerGauge() {
-  const { value, activeUsers, status, lastUpdatedMs, reconnect } =
-    usePlutomierz();
+  const { value, status, lastUpdatedMs, reconnect } = usePlutomierz();
 
   const offline = status === "offline";
   const interactive = offline;
   const segments = buildPlutometerSegments(offline ? null : value);
   const readout = offline ? "OFF" : formatPlutaValue(value);
-  const usersText =
-    activeUsers === null ? "--" : String(Math.max(0, activeUsers));
   const statusLabel =
     status === "online"
       ? "ONLINE"
@@ -49,7 +28,6 @@ export function PlutometerGauge() {
   const titleParts = [
     `Plutomierz: ${statusLabel}`,
     value !== null ? `${formatPlutaValue(value)} Plut` : null,
-    activeUsers !== null ? `${activeUsers} aktywnych` : null,
     lastUpdatedLabel ? `aktualizacja ${lastUpdatedLabel}` : null,
     offline ? "Kliknij, aby połączyć ponownie" : null,
   ].filter(Boolean);
@@ -61,7 +39,7 @@ export function PlutometerGauge() {
       }`}
       role={interactive ? "button" : "img"}
       tabIndex={interactive ? 0 : undefined}
-      aria-label={`Plutomierz: ${formatPlutaValue(value)} Plut (${statusLabel}), ${usersText} aktywnych`}
+      aria-label={`Plutomierz: ${formatPlutaValue(value)} Plut (${statusLabel})`}
       title={titleParts.join(" · ")}
       onClick={
         interactive
@@ -101,15 +79,6 @@ export function PlutometerGauge() {
               }`}
             />
           ))}
-        </span>
-
-        <span
-          className="hw-plutometer-users"
-          aria-hidden="true"
-          title="Aktywni użytkownicy Plutomierza"
-        >
-          <UsersIcon />
-          <span>{usersText}</span>
         </span>
 
         <span className="hw-plutometer-readout" aria-hidden="true">

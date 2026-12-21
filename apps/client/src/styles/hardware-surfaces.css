@@ -897,26 +897,6 @@ body:not(.overlay-mode) #root {
   opacity: 0.55;
 }
 
-.hw-plutometer-users {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 1.5px;
-  font-size: 7px;
-  line-height: 1;
-  font-weight: 700;
-  color: #e6b784;
-  text-shadow: 0 0 5px rgba(230, 183, 132, 0.36), 0 1px 1px rgba(0, 0, 0, 0.9);
-  font-variant-numeric: tabular-nums;
-}
-
-.hw-plutometer-user-icon {
-  width: 8px;
-  height: 8px;
-  display: block;
-  flex-shrink: 0;
-}
-
 .hw-plutometer-readout {
   flex-shrink: 0;
   min-width: 23px;
