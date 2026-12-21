@@ -7,6 +7,7 @@ import {
 } from "../../services/storage";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { resolveAuthenticatedMediaUrl } from "../../utils/mediaLimits";
+import { retroSounds } from "../../services/retroSounds";
 import { AvatarImage } from "../AvatarImage";
 
 export interface CommsTerminalProps {
@@ -109,6 +110,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
     if (playingId === msg.id && audioRef.current) {
       audioRef.current.pause();
       audioRef.current = null;
+      void retroSounds.playVoiceEnd();
       setPlayingId(null);
       setProgressRatio(0);
       return;
@@ -135,14 +137,17 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
       }
     };
     audio.onended = () => {
+      void retroSounds.playVoiceEnd();
       setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     };
     audio.onerror = () => {
+      void retroSounds.playVoiceEnd();
       setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     };
 
+    void retroSounds.playVoiceStart();
     void audio.play().catch(() => {
       setPlayingId(null);
       setProgressRatio(0);

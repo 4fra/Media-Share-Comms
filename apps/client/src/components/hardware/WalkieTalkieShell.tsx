@@ -47,6 +47,7 @@ export interface WalkieTalkieShellProps {
   onTogglePresence: () => void;
   onKnobOsd?: (text: string) => void;
   modalOverlay?: ReactNode;
+  sideActions?: ReactNode;
   children: ReactNode;
 }
 
@@ -293,6 +294,7 @@ export function WalkieTalkieShell({
   onTogglePresence,
   onKnobOsd,
   modalOverlay,
+  sideActions,
   children,
 }: WalkieTalkieShellProps) {
   const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
@@ -600,8 +602,10 @@ export function WalkieTalkieShell({
 
       {/* Unified sculpted polymer DMR body + 26px left PTT rail + 26px right presence switch rail */}
       <div className="hw-wt-body-wrap">
-        {/* Left Outer Rail: Protruding Yellow Ribbed Rubber PTT (Szturchnij) */}
+        {/* Left Outer Rail: side quick keys beside protruding yellow PTT (Szturchnij) */}
         <div className="hw-wt-left-rail">
+          {sideActions}
+          <div className="hw-wt-side-ptt-column">
           <button
             type="button"
             className="hw-wt-side-ptt"
@@ -634,6 +638,7 @@ export function WalkieTalkieShell({
           </button>
 
           <div className="hw-wt-bumper hw-wt-bumper--left" aria-hidden="true" />
+          </div>
         </div>
 
         <div className="hw-wt-chassis">

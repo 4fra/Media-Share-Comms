@@ -36,10 +36,7 @@ import {
   sliceWaveformForTrim,
 } from "../../utils/audioWaveform";
 import { extractPastedMedia } from "../../utils/clipboardMedia";
-import {
-  clampImageDisplaySec,
-  selectLastPlayedEntry,
-} from "../../utils/mediaLimits";
+import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
 import type { ActiveMediaJob } from "../MediaComposer";
 import type { UploadBatchItem } from "../../utils/uploadBatch";
@@ -147,7 +144,6 @@ export interface MediaDeckProps {
   onModSkip: (entryId?: string) => void;
   onModClearQueue: () => void;
   onSendChatMessage: (text: string) => boolean;
-  onSendRoomSignal: (kind: "ack" | "call") => boolean;
   onSendVoiceMessage: (payload: SubmitVoicePayload) => Promise<boolean>;
   liveBroadcastMode: boolean;
   onLiveBroadcastModeChange: (enabled: boolean) => void;
@@ -333,7 +329,6 @@ export function MediaDeck({
   onModSkip,
   onModClearQueue,
   onSendChatMessage,
-  onSendRoomSignal,
   onSendVoiceMessage,
   liveBroadcastMode,
   onLiveBroadcastModeChange,
@@ -360,9 +355,6 @@ export function MediaDeck({
   const [voicePreviewCurrentSec, setVoicePreviewCurrentSec] = useState(0);
   const [hasUnreadChat, setHasUnreadChat] = useState(false);
   const [copiedErrorToast, setCopiedErrorToast] = useState(false);
-  const [ackCooling, setAckCooling] = useState(false);
-  const [callCooling, setCallCooling] = useState(false);
-  const [replayState, setReplayState] = useState<"idle" | "busy" | "done">("idle");
   const [videoRecTitle, setVideoRecTitle] = useState("");
   const videoRecTitleRef = useRef("");
   videoRecTitleRef.current = videoRecTitle;
@@ -384,9 +376,6 @@ export function MediaDeck({
       : "00000000-0000-4000-8000-" + String(Date.now()).padStart(12, "0").slice(-12);
   const previewReqSeqRef = useRef(0);
   const copiedToastTimerRef = useRef<number | null>(null);
-  const ackTimerRef = useRef<number | null>(null);
-  const callTimerRef = useRef<number | null>(null);
-  const replayFeedbackTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
@@ -405,31 +394,6 @@ export function MediaDeck({
       activeRoom?.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
     ),
   );
-
-  const lastPlayedEntry = useMemo(
-    () => selectLastPlayedEntry(history),
-    [history],
-  );
-  const replayInProgress =
-    replayState === "busy" ||
-    (replayingId !== null && replayState !== "done");
-  const replayVisibleState =
-    replayState === "done"
-      ? "done"
-      : replayInProgress
-        ? "busy"
-        : "idle";
-  const replayBusy = replayVisibleState !== "idle";
-  const replayDisabled = !activeRoom || !lastPlayedEntry || replayBusy;
-  const replayTitle = !activeRoom
-    ? "Dołącz do kanału, aby odtwarzać ponownie"
-    : !lastPlayedEntry
-      ? "Brak ostatniego zagranego klipu w historii"
-      : replayVisibleState === "busy"
-        ? "Dodawanie do kolejki..."
-        : replayVisibleState === "done"
-          ? "Klip ponownie dodany do kolejki"
-          : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
 
   const videoRecorder = useMediaRecorder({
     mode: "video",
@@ -533,7 +497,14 @@ export function MediaDeck({
     maxDurationSec: roomMaxVoiceSec,
     liveStreaming: liveBroadcastMode,
     timesliceMs: 250,
+    onRecordingStart: () => {
+      void retroSounds.playVoiceStart();
+    },
+    onRecordingEnd: () => {
+      void retroSounds.playVoiceEnd();
+    },
     onStreamStart: ({ mimeType }) => {
+      void retroSounds.playVoiceStart();
       const streamId = createStreamId();
       activeLiveVoiceStreamIdRef.current = streamId;
       liveVoiceEncodeChainRef.current = Promise.resolve();
@@ -571,6 +542,7 @@ export function MediaDeck({
         });
     },
     onStreamStop: () => {
+      void retroSounds.playVoiceEnd();
       const streamId = activeLiveVoiceStreamIdRef.current;
       activeLiveVoiceStreamIdRef.current = null;
       if (!streamId) {
@@ -1411,45 +1383,8 @@ export function MediaDeck({
       if (copiedToastTimerRef.current !== null) {
         window.clearTimeout(copiedToastTimerRef.current);
       }
-      if (ackTimerRef.current !== null) {
-        window.clearTimeout(ackTimerRef.current);
-      }
-      if (callTimerRef.current !== null) {
-        window.clearTimeout(callTimerRef.current);
-      }
-      if (replayFeedbackTimerRef.current !== null) {
-        window.clearTimeout(replayFeedbackTimerRef.current);
-      }
     };
   }, []);
-
-  const sendQuickSignal = (signal: "ACK" | "CALL") => {
-    if (!activeRoom || wsStatus !== "connected") {
-      return;
-    }
-    if (signal === "ACK" && ackCooling) {
-      return;
-    }
-    if (signal === "CALL" && callCooling) {
-      return;
-    }
-    if (!onSendRoomSignal(signal === "ACK" ? "ack" : "call")) {
-      return;
-    }
-    if (signal === "ACK") {
-      setAckCooling(true);
-      ackTimerRef.current = window.setTimeout(() => {
-        ackTimerRef.current = null;
-        setAckCooling(false);
-      }, 1500);
-    } else {
-      setCallCooling(true);
-      callTimerRef.current = window.setTimeout(() => {
-        callTimerRef.current = null;
-        setCallCooling(false);
-      }, 3000);
-    }
-  };
 
   const hasActiveMediaBlock = nowPlaying !== null || queue.length > 0;
 
@@ -3501,9 +3436,15 @@ export function MediaDeck({
                     });
                   }
                 }}
-                onPlay={() => setVoicePreviewPlaying(true)}
+                onPlay={() => {
+                  void retroSounds.playVoiceStart();
+                  setVoicePreviewPlaying(true);
+                }}
                 onPause={() => setVoicePreviewPlaying(false)}
-                onEnded={() => setVoicePreviewPlaying(false)}
+                onEnded={() => {
+                  void retroSounds.playVoiceEnd();
+                  setVoicePreviewPlaying(false);
+                }}
                 onTimeUpdate={(e) => {
                   const t = e.currentTarget.currentTime;
                   setVoicePreviewCurrentSec(t);
@@ -3933,117 +3874,6 @@ export function MediaDeck({
           <span>MSG</span>
         </div>
 
-        <TactileKey
-          type="button"
-          disabled={replayDisabled}
-          active={replayBusy}
-          led={
-            replayVisibleState === "done"
-              ? "green"
-              : replayVisibleState === "busy"
-                ? "amber"
-                : "off"
-          }
-          onClick={() => {
-            if (replayDisabled || !lastPlayedEntry) {
-              return;
-            }
-            retroSounds.playClick();
-            if (replayFeedbackTimerRef.current !== null) {
-              window.clearTimeout(replayFeedbackTimerRef.current);
-              replayFeedbackTimerRef.current = null;
-            }
-            setReplayState("busy");
-            void Promise.resolve(onReplayHistoryItem(lastPlayedEntry)).then(
-              (ok) => {
-                if (ok === false) {
-                  setReplayState("idle");
-                  return;
-                }
-                setReplayState("done");
-                replayFeedbackTimerRef.current = window.setTimeout(() => {
-                  replayFeedbackTimerRef.current = null;
-                  setReplayState("idle");
-                }, 2000);
-              },
-            );
-          }}
-          aria-label="Odtwórz ponownie ostatni zagrany klip"
-          title={replayTitle}
-          style={{
-            width: 96,
-            minHeight: 32,
-            height: 32,
-            padding: "0 4px",
-            fontSize: 8.2,
-            letterSpacing: "0.03em",
-            whiteSpace: "nowrap",
-            flexShrink: 0,
-          }}
-        >
-          {replayVisibleState === "done"
-            ? "↻ KOLEJKA ✓"
-            : replayVisibleState === "busy"
-              ? "↻ WYSYŁAM"
-              : "↻ OSTATNI"}
-        </TactileKey>
-
-        <TactileKey
-          type="button"
-          disabled={!activeRoom || wsStatus !== "connected" || ackCooling}
-          onClick={() => sendQuickSignal("ACK")}
-          aria-label="Potwierdź odbiór (ACK)"
-          title={
-            !activeRoom
-              ? "Dołącz do kanału, aby nadać ACK"
-              : wsStatus !== "connected"
-                ? "Brak połączenia z kanałem"
-                : ackCooling
-                  ? "ACK wysłane — odczekaj chwilę"
-                  : "Potwierdź odbiór — wyślij ACK do kanału"
-          }
-          style={{
-            width: 54,
-            minHeight: 32,
-            height: 32,
-            padding: "0 4px",
-            fontSize: 9.5,
-            letterSpacing: "0.06em",
-            whiteSpace: "nowrap",
-            flexShrink: 0,
-          }}
-        >
-          {ackCooling ? "ACK ✓" : "ACK"}
-        </TactileKey>
-
-        <TactileKey
-          type="button"
-          className="hw-key--amber"
-          disabled={!activeRoom || wsStatus !== "connected" || callCooling}
-          onClick={() => sendQuickSignal("CALL")}
-          aria-label="Wywołaj kanał (CALL)"
-          title={
-            !activeRoom
-              ? "Dołącz do kanału, aby nadać CALL"
-              : wsStatus !== "connected"
-                ? "Brak połączenia z kanałem"
-                : callCooling
-                  ? "CALL nadany — odczekaj chwilę"
-                  : "Wywołaj kanał — wyślij CALL do kanału"
-          }
-          style={{
-            width: 54,
-            minHeight: 32,
-            height: 32,
-            padding: "0 4px",
-            fontSize: 9.5,
-            letterSpacing: "0.06em",
-            whiteSpace: "nowrap",
-            flexShrink: 0,
-          }}
-        >
-          {callCooling ? "CALL ✓" : "CALL"}
-        </TactileKey>
       </div>
     </div>
   );

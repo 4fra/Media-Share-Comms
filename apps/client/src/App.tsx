@@ -58,6 +58,7 @@ import { LedPip } from "./components/hardware/LedPip";
 import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
+import { SideQuickKeys } from "./components/transceiver/SideQuickKeys";
 import { useUploadBatch } from "./hooks/useUploadBatch";
 import { extractDroppedFiles } from "./utils/uploadBatch";
 import type {
@@ -3390,6 +3391,16 @@ function MainApp() {
         muted={muted}
         sfxVolume={sfxVolume}
         presence={presence}
+        sideActions={
+          <SideQuickKeys
+            history={history}
+            replayingId={replayingId}
+            onReplayHistoryItem={(entry) => handleReplayHistoryItem(entry)}
+            activeRoom={activeRoom}
+            wsStatus={wsStatus}
+            onSendRoomSignal={handleSendRoomSignal}
+          />
+        }
         onSendNudge={() => void handleSendNudge()}
         onOpenSettings={() => {
           retroSounds.playClick();
@@ -4196,7 +4207,6 @@ function MainApp() {
             void handleModClearQueue();
           }}
           onSendChatMessage={handleSendChatMessage}
-          onSendRoomSignal={handleSendRoomSignal}
           onSendVoiceMessage={handleSendVoiceMessage}
           liveBroadcastMode={liveBroadcastMode}
           onLiveBroadcastModeChange={(enabled) => {

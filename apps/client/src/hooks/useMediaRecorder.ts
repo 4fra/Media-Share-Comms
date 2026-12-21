@@ -31,6 +31,8 @@ export interface UseMediaRecorderOptions {
   onStreamStart?: (info: { mimeType: string }) => void;
   onStreamChunk?: (chunk: { blob: Blob; seq: number; micLevel: number }) => void;
   onStreamStop?: () => void;
+  onRecordingStart?: () => void;
+  onRecordingEnd?: () => void;
 }
 
 // Disable browser AEC/NS/AGC so app playback never pumps or compresses mic recordings.
@@ -185,6 +187,8 @@ export function useMediaRecorder({
   onStreamStart,
   onStreamChunk,
   onStreamStop,
+  onRecordingStart,
+  onRecordingEnd,
 }: UseMediaRecorderOptions) {
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -214,6 +218,8 @@ export function useMediaRecorder({
   const onStreamStartRef = useRef(onStreamStart);
   const onStreamChunkRef = useRef(onStreamChunk);
   const onStreamStopRef = useRef(onStreamStop);
+  const onRecordingStartRef = useRef(onRecordingStart);
+  const onRecordingEndRef = useRef(onRecordingEnd);
   const micLevelRef = useRef(0);
   const streamSeqRef = useRef(0);
   const streamStartedRef = useRef(false);
@@ -225,6 +231,8 @@ export function useMediaRecorder({
   onStreamStartRef.current = onStreamStart;
   onStreamChunkRef.current = onStreamChunk;
   onStreamStopRef.current = onStreamStop;
+  onRecordingStartRef.current = onRecordingStart;
+  onRecordingEndRef.current = onRecordingEnd;
 
   const setStatusSynced = useCallback((next: RecorderStatus) => {
     statusRef.current = next;
@@ -448,6 +456,7 @@ export function useMediaRecorder({
           return;
         }
 
+        onRecordingEndRef.current?.();
         const finalMime =
           recorder.mimeType ||
           chosenMime ||
@@ -498,6 +507,7 @@ export function useMediaRecorder({
         recorder.start(Math.max(100, timesliceMsRef.current));
       } else {
         recorder.start();
+        onRecordingStartRef.current?.();
       }
 
       timerIdRef.current = window.setInterval(() => {

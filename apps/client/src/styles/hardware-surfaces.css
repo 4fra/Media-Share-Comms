@@ -518,7 +518,7 @@ body:not(.overlay-mode) #root {
 /* === Walkie-Talkie DMR Handheld Shell === */
 .hw-wt-shell {
   position: relative;
-  --hw-wt-left-rail: 22px;
+  --hw-wt-left-rail: 64px;
   --hw-wt-right-rail: 12px;
   width: 100vw;
   height: 100vh;
@@ -871,9 +871,111 @@ body:not(.overlay-mode) #root {
   flex-shrink: 0;
   position: relative;
   display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: flex-start;
+  background: transparent;
+  z-index: 3;
+}
+
+.hw-wt-side-ptt-column {
+  width: 26px;
+  flex-shrink: 0;
+  display: flex;
   flex-direction: column;
   align-items: flex-end;
-  background: transparent;
+}
+
+.hw-side-keys {
+  width: 38px;
+  flex-shrink: 0;
+  margin-top: 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 3;
+}
+
+.hw-side-key {
+  width: 38px;
+  height: 38px;
+  padding: 2px 2px 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 5px;
+  border: 1px solid #090b0d;
+  background:
+          linear-gradient(180deg, #3b424b 0%, #282d34 55%, #1c2025 100%);
+  color: #d6dce2;
+  font-family: var(--hw-font-mono);
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+  box-shadow:
+          inset 0 1px 1px rgba(255, 255, 255, 0.2),
+          inset 0 -2px 0 rgba(0, 0, 0, 0.6),
+          -2px 2px 4px rgba(0, 0, 0, 0.62);
+  transition: transform 45ms ease, filter 80ms ease, box-shadow 45ms ease;
+}
+
+.hw-side-key:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.hw-side-key:active:not(:disabled),
+.hw-side-key[data-pressed="true"]:not(:disabled) {
+  transform: translateX(1px) translateY(1px);
+  box-shadow:
+          inset 0 2px 3px rgba(0, 0, 0, 0.82),
+          -1px 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.hw-side-key:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  filter: saturate(0.55);
+}
+
+.hw-side-key:focus-visible {
+  outline: 1px solid var(--hw-amber);
+  outline-offset: 1px;
+}
+
+.hw-side-key--amber {
+  background:
+          linear-gradient(180deg, #5b4218 0%, #3b2a0e 55%, #271b09 100%);
+  border-color: #6b4914;
+  color: #ffd27d;
+}
+
+.hw-side-key .hw-led-socket {
+  width: 8px;
+  height: 8px;
+}
+
+.hw-side-key .hw-led-lens {
+  width: 6px;
+  height: 6px;
+}
+
+.hw-side-key-glyph {
+  font-family: var(--hw-font-sans);
+  font-size: 12px;
+  line-height: 0.9;
+  font-weight: 800;
+}
+
+.hw-side-key-label {
+  font-family: var(--hw-font-mono);
+  font-size: 6.8px;
+  line-height: 1.05;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .hw-wt-right-rail {
@@ -1294,16 +1396,16 @@ body:not(.overlay-mode) #root {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 12px;
   flex-shrink: 0;
 }
 
 .hw-mode-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   font-family: var(--hw-font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -1321,23 +1423,23 @@ body:not(.overlay-mode) #root {
 
 /* Single VFO/MR-Style Hardware Mode Toggle Key (MED / MSG) */
 .hw-vfo-key {
-  width: 120px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 6px;
+  width: 180px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 14px;
   border-radius: 5px;
   border: 1px solid #090b0d;
   background: linear-gradient(180deg, #343b44 0%, #242930 55%, #1a1e24 100%);
   color: #cdd5de;
   font-family: var(--hw-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 10px;
   cursor: pointer;
   user-select: none;
   box-shadow:

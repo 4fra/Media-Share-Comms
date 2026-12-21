@@ -326,6 +326,14 @@ export class RetroSoundEngine {
     return this.playSound("call", 1);
   }
 
+  playVoiceStart(): Promise<void> {
+    return this.playSound("roomSwitch", 1);
+  }
+
+  playVoiceEnd(): Promise<void> {
+    return this.playSound("messageOut", 1);
+  }
+
   playNewClipPop(): void {
     this.playMessageOut();
   }
