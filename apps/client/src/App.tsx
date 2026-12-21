@@ -1732,11 +1732,14 @@ function MainApp() {
           break;
         }
         case "request_quit": {
-          void ttsPlayer
-            .playShutdownAndWait()
-            .finally(() => {
-              void nativeBridge.confirmQuit();
-            });
+          void Promise.race([
+            retroSounds.playBuddyOffline(),
+            new Promise<void>((resolve) => {
+              window.setTimeout(resolve, 1200);
+            }),
+          ]).finally(() => {
+            void nativeBridge.confirmQuit();
+          });
           break;
         }
       }
@@ -2062,9 +2065,7 @@ function MainApp() {
           setUser(msg.user);
           if (systemOnlineAnnouncedForUserRef.current !== msg.user.id) {
             systemOnlineAnnouncedForUserRef.current = msg.user.id;
-            ttsPlayer.setCredentials(serverBaseUrlRef.current, tokenRef.current);
-            ttsPlayer.enqueue("system_online");
-            ttsPlayer.preload("system_offline");
+            void retroSounds.playBuddyOnline();
           }
           wsClientRef.current?.send({
             type: "presence:set",
@@ -2273,14 +2274,12 @@ function MainApp() {
             const playAudio = !msg.muteSound;
             if (msg.status === "offline") {
               if (playAudio) {
-                const sfxDone = retroSounds.playBuddyOffline();
-                ttsPlayer.enqueue("offline", msg.username, sfxDone);
+                void retroSounds.playBuddyOffline();
               }
               pushPresenceToast(msg.username, "wyszedł(a) offline.", "offline");
             } else {
               if (playAudio) {
-                const sfxDone = retroSounds.playBuddyOnline();
-                ttsPlayer.enqueue("online", msg.username, sfxDone);
+                void retroSounds.playBuddyOnline();
               }
               pushPresenceToast(
                 msg.username,
@@ -2363,8 +2362,7 @@ function MainApp() {
             presenceRef.current !== "afk"
           ) {
             triggerNudgeShake();
-            const sfxDone = retroSounds.playPtt();
-            ttsPlayer.enqueue("ptt", msg.from.username, sfxDone);
+            void retroSounds.playPtt();
             pushPresenceToast(msg.from.username, "szturchnął(a) kanał!", "nudge");
           }
           break;
@@ -2898,7 +2896,7 @@ function MainApp() {
     startupUpdateCheckedForUserRef.current = null;
     systemOnlineAnnouncedForUserRef.current = null;
     if (currentToken) {
-      void ttsPlayer.playShutdownAndWait();
+      void retroSounds.playBuddyOffline();
     }
     clearAuthToken();
     if (isTauri) {
