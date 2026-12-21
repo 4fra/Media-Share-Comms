@@ -2,7 +2,8 @@ import type { TtsAnnouncementKind } from "@media-share/shared";
 import { createRadioFilterChain } from "../utils/radioAudioFilter";
 import { apiClient } from "./apiClient";
 
-const MAX_CACHE_ENTRIES = 128;
+const MAX_CACHE_ENTRIES = 32;
+const MAX_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_QUEUE_LENGTH = 4;
 
 export type TtsAudioFetcher = (
@@ -39,6 +40,7 @@ export class TtsAnnouncementPlayer {
   private token: string | null = null;
   private ctx: AudioContext | null = null;
   private readonly rawCache = new Map<string, ArrayBuffer>();
+  private cachedBytes = 0;
   private readonly inFlightFetches = new Map<
     string,
     Promise<ArrayBuffer | null>
@@ -91,6 +93,7 @@ export class TtsAnnouncementPlayer {
     this.token = token;
     if (serverChanged) {
       this.rawCache.clear();
+      this.cachedBytes = 0;
       this.inFlightFetches.clear();
     }
     if (!token && !this.shuttingDownPlayback) {
@@ -221,16 +224,36 @@ export class TtsAnnouncementPlayer {
     return `${kind}:${scope}`;
   }
 
+  private evictOldestCacheEntry(): void {
+    const oldestKey = this.rawCache.keys().next().value;
+    if (oldestKey === undefined) {
+      return;
+    }
+    const oldestData = this.rawCache.get(oldestKey);
+    this.rawCache.delete(oldestKey);
+    if (oldestData) {
+      this.cachedBytes = Math.max(0, this.cachedBytes - oldestData.byteLength);
+    }
+  }
+
   private rememberCache(key: string, data: ArrayBuffer): void {
-    if (this.rawCache.has(key)) {
+    if (data.byteLength > MAX_CACHE_BYTES) {
+      return;
+    }
+    const existing = this.rawCache.get(key);
+    if (existing) {
       this.rawCache.delete(key);
-    } else if (this.rawCache.size >= MAX_CACHE_ENTRIES) {
-      const oldest = this.rawCache.keys().next().value;
-      if (oldest !== undefined) {
-        this.rawCache.delete(oldest);
-      }
+      this.cachedBytes = Math.max(0, this.cachedBytes - existing.byteLength);
+    }
+    while (
+      this.rawCache.size > 0 &&
+      (this.rawCache.size >= MAX_CACHE_ENTRIES ||
+        this.cachedBytes + data.byteLength > MAX_CACHE_BYTES)
+    ) {
+      this.evictOldestCacheEntry();
     }
     this.rawCache.set(key, data);
+    this.cachedBytes += data.byteLength;
   }
 
   private loadAudio(
@@ -240,6 +263,9 @@ export class TtsAnnouncementPlayer {
     const key = this.cacheKey(kind, username);
     const cached = this.rawCache.get(key);
     if (cached) {
+      // Refresh LRU position on hit.
+      this.rawCache.delete(key);
+      this.rawCache.set(key, cached);
       return Promise.resolve(cached);
     }
 

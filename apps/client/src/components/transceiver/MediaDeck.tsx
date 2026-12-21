@@ -1683,7 +1683,7 @@ export function MediaDeck({
                         }}
                         src={stagedClip.objectUrl}
                         playsInline
-                        preload="auto"
+                        preload="metadata"
                         className={
                           stagedClip.fromRecording
                             ? "hud-optic-preview-video"

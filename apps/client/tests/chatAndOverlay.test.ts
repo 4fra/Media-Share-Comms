@@ -3,6 +3,7 @@ import type { ChatMessage } from "@media-share/shared";
 import {
   computeChatOverlayTtlMs,
   isVoiceFileSource,
+  MAX_CHAT_OVERLAY_ITEMS,
   pushWalkieTalkieOverlayItem,
   selectActiveOverlayAudioIds,
 } from "../src/components/ChatOverlayWindow";
@@ -71,7 +72,7 @@ describe("extractDroppedFile (Windows & cross-browser drag & drop)", () => {
 });
 
 describe("pushWalkieTalkieOverlayItem", () => {
-  it("deduplicates messages by id and caps the overlay stack at 4 newest entries", () => {
+  it("deduplicates messages by id and caps the overlay stack to maxItems and MAX_CHAT_OVERLAY_ITEMS", () => {
     const m1 = makeChatMessage("00000000-0000-4000-8000-000000000001", "pierwsza");
     const m2 = makeChatMessage("00000000-0000-4000-8000-000000000002", "druga");
     const m3 = makeChatMessage("00000000-0000-4000-8000-000000000003", "trzecia");
@@ -79,18 +80,32 @@ describe("pushWalkieTalkieOverlayItem", () => {
     const m5 = makeChatMessage("00000000-0000-4000-8000-000000000005", "piąta");
 
     let items: ChatMessage[] = [];
-    items = pushWalkieTalkieOverlayItem(items, m1);
-    items = pushWalkieTalkieOverlayItem(items, m2);
+    items = pushWalkieTalkieOverlayItem(items, m1, 4);
+    items = pushWalkieTalkieOverlayItem(items, m2, 4);
     // Duplicate m1 should not create a second card
-    items = pushWalkieTalkieOverlayItem(items, m1);
+    items = pushWalkieTalkieOverlayItem(items, m1, 4);
     expect(items).toEqual([m1, m2]);
 
-    items = pushWalkieTalkieOverlayItem(items, m3);
-    items = pushWalkieTalkieOverlayItem(items, m4);
-    items = pushWalkieTalkieOverlayItem(items, m5);
+    items = pushWalkieTalkieOverlayItem(items, m3, 4);
+    items = pushWalkieTalkieOverlayItem(items, m4, 4);
+    items = pushWalkieTalkieOverlayItem(items, m5, 4);
 
     expect(items).toHaveLength(4);
     expect(items.map((m) => m.id)).toEqual([m2.id, m3.id, m4.id, m5.id]);
+
+    let defaultItems: ChatMessage[] = [];
+    for (let i = 1; i <= MAX_CHAT_OVERLAY_ITEMS + 2; i += 1) {
+      const msg = makeChatMessage(
+        `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+        `msg-${i}`,
+      );
+      defaultItems = pushWalkieTalkieOverlayItem(defaultItems, msg);
+    }
+    expect(defaultItems).toHaveLength(MAX_CHAT_OVERLAY_ITEMS);
+    expect(defaultItems[0]?.text).toBe("msg-3");
+    expect(defaultItems[defaultItems.length - 1]?.text).toBe(
+      `msg-${MAX_CHAT_OVERLAY_ITEMS + 2}`,
+    );
   });
 });
 

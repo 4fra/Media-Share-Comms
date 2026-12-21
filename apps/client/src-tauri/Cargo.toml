@@ -31,5 +31,13 @@ webkit2gtk = "3.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62"
+webview2-com = "0.39"
 winreg = "0.56"
 tauri-winrt-notification = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

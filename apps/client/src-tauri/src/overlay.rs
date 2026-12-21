@@ -586,6 +586,7 @@ pub fn find_non_colliding_position_with_min(
     }
 }
 
+#[cfg(test)]
 pub fn find_non_colliding_position(
     monitor: MonitorBounds,
     anchor: OverlayPosition,
@@ -914,21 +915,6 @@ pub fn compute_constant_area_overlay_rect_with_bounds(
         height: new_h,
         target_area_logical: Some(area),
     }
-}
-
-pub fn compute_constant_area_overlay_rect(
-    current: OverlayPosition,
-    monitor: MonitorBounds,
-    aspect_ratio: f64,
-    scale_factor: f64,
-) -> OverlayPosition {
-    compute_constant_area_overlay_rect_with_bounds(
-        current,
-        monitor,
-        aspect_ratio,
-        scale_factor,
-        false,
-    )
 }
 
 /// Clamps an optional saved overlay rectangle onto currently attached monitors.

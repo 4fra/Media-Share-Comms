@@ -1,6 +1,7 @@
 mod chat_overlay;
 mod commands;
 mod context_menu;
+mod memory;
 mod overlay;
 mod quick_send;
 mod toast_overlay;
@@ -128,10 +129,12 @@ pub fn run() {
             if let Some(main_window) = app.get_webview_window(overlay::MAIN_WINDOW_LABEL) {
                 if start_minimized {
                     let _ = main_window.hide();
+                    memory::set_main_window_hidden(app.handle(), true);
                 } else {
                     let _ = main_window.unminimize();
                     let _ = main_window.show();
                     let _ = main_window.set_focus();
+                    memory::set_main_window_hidden(app.handle(), false);
                 }
             }
 
@@ -143,6 +146,7 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    memory::set_main_window_hidden(window.app_handle(), true);
                 }
             }
             label if overlay::is_overlay_window_label(label) => match event {

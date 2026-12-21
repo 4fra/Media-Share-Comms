@@ -108,6 +108,7 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
         let _ = main_window.show();
         let _ = main_window.set_focus();
     }
+    crate::memory::set_main_window_hidden(app, false);
     let _ = app.emit_to(
         MAIN_WINDOW_LABEL,
         TRAY_ACTION_EVENT,
@@ -121,6 +122,7 @@ fn toggle_main_window(app: &AppHandle) {
         let minimized = main_window.is_minimized().unwrap_or(false);
         if visible && !minimized {
             let _ = main_window.hide();
+            crate::memory::set_main_window_hidden(app, true);
             return;
         }
     }

@@ -9,6 +9,32 @@ if (!rootEl) {
 
 const winMode = new URLSearchParams(window.location.search).get("window");
 
+async function setupMainWindowVisibilityClass() {
+  const applyHidden = (hidden: boolean) => {
+    document.documentElement.classList.toggle("msc-window-hidden", hidden);
+  };
+
+  let tauriHidden = false;
+  const sync = () => {
+    applyHidden(tauriHidden || document.hidden);
+  };
+
+  document.addEventListener("visibilitychange", sync);
+  sync();
+
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      await listen<{ hidden: boolean }>("window:visibility", (event) => {
+        tauriHidden = Boolean(event.payload?.hidden);
+        sync();
+      });
+    } catch {
+      // Fall back to document.visibilitychange only.
+    }
+  }
+}
+
 async function bootstrap() {
   applyDocumentTheme(loadTheme());
 
@@ -50,6 +76,8 @@ async function bootstrap() {
     );
     return;
   }
+
+  void setupMainWindowVisibilityClass();
 
   const [, { App }] = await Promise.all([
     import("./styles/aero.css"),

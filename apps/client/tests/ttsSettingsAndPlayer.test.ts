@@ -147,4 +147,37 @@ describe("TtsAnnouncementPlayer", () => {
     expect(played).toEqual(["system_offline"]);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it("evicts least-recently-used TTS buffers once cache byte budget is exceeded", async () => {
+    const fetcher = vi.fn(async (_url, _token, _kind, username) => {
+      // 2.5 MB per entry -> cache budget (4 MB) fits at most 1 entry at a time.
+      const bytes = new Uint8Array(Math.floor(2.5 * 1024 * 1024));
+      bytes[0] = (username ?? "").length;
+      return bytes.buffer;
+    });
+    const playback = vi.fn(async () => {});
+
+    const player = new TtsAnnouncementPlayer({ fetcher, playback });
+    player.setCredentials("http://localhost:3000", "token-123");
+    player.setVolume(0.8);
+
+    player.enqueue("online", "Alice");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Fits within budget -> cache hit
+    player.enqueue("online", "Alice");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Pushing a second 2.5 MB buffer evicts Alice
+    player.enqueue("online", "Bob");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // Re-playing Alice must refetch because she was evicted
+    player.enqueue("online", "Alice");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
 });

@@ -2236,3 +2236,11 @@ body.toast-overlay-mode {
     transform: translate3d(0, 0, 0) scale(1);
   }
 }
+
+/* Pause continuous GPU animations and backdrop blur while main window is hidden in tray. */
+html.msc-window-hidden *,
+html.msc-window-hidden *::before,
+html.msc-window-hidden *::after {
+  animation-play-state: paused !important;
+  backdrop-filter: none !important;
+}

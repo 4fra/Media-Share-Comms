@@ -47,6 +47,8 @@ export function AvatarImage({
       title={title}
       width={size}
       height={size}
+      loading="lazy"
+      decoding="async"
       draggable={false}
       onError={() => {
         if (effectiveSrc !== getDefaultAvatarUrl(phase)) {

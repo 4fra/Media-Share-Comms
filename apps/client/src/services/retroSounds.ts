@@ -1,11 +1,11 @@
 import buttonUrl from "../assets/sounds/button.mp3";
-import errorUrl from "../assets/sounds/error.wav";
+import errorUrl from "../assets/sounds/error.mp3";
 import hologramInUrl from "../assets/sounds/hologram-in.mp3";
 import hologramOutUrl from "../assets/sounds/hologram-out.mp3";
 import joinUrl from "../assets/sounds/join.mp3";
-import leaveUrl from "../assets/sounds/leave.wav";
+import leaveUrl from "../assets/sounds/leave.mp3";
 import messageInUrl from "../assets/sounds/message-in.mp3";
-import messageOutUrl from "../assets/sounds/message-out.wav";
+import messageOutUrl from "../assets/sounds/message-out.mp3";
 import radioUrl from "../assets/sounds/radio.mp3";
 import volumeClickUrl from "../assets/sounds/volume-click.mp3";
 
