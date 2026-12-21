@@ -855,6 +855,11 @@ body.chat-overlay-mode #root {
   calc(var(--hud-ttl-ms, 7000ms) - 320ms) forwards;
 }
 
+.hud-chat-exit-wrap.is-audio-queued,
+.hud-chat-exit-wrap.is-audio-playing {
+  animation: none;
+}
+
 .hud-chat-exit-wrap.is-dismissible {
   pointer-events: auto;
   cursor: pointer;
@@ -1275,6 +1280,11 @@ body.chat-overlay-mode #root {
   box-shadow: var(--hud-glow-soft);
   animation: hud-ttl-drain calc(var(--hud-ttl-ms, 7000ms) - 280ms) linear 280ms
   both;
+}
+
+.hud-chat-exit-wrap.is-audio-queued .hud-packet-ttl-bar {
+  animation: none;
+  transform: scaleX(1);
 }
 
 /* ============================================================================

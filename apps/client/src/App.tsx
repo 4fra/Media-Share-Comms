@@ -695,6 +695,13 @@ function MainApp() {
     const existingTimer = browserChatOverlayTimersRef.current.get(message.id);
     if (existingTimer !== undefined) {
       window.clearTimeout(existingTimer);
+      browserChatOverlayTimersRef.current.delete(message.id);
+    }
+
+    // Audio messages are expired by WalkieTalkieOverlayStack only after they
+    // actually start and finish playing, so queued clips never expire while waiting.
+    if (message.audio) {
+      return;
     }
 
     const ttlMs = getChatOverlayMessageTtlMs(message);

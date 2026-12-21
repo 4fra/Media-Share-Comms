@@ -1406,24 +1406,36 @@ export function WalkieTalkieOverlayStack({
   const [completedVoiceIds, setCompletedVoiceIds] = useState<string[]>([]);
   const [dismissingIds, setDismissingIds] = useState<string[]>([]);
   const dismissTimersRef = useRef<Map<string, number>>(new Map());
+  const audioExitTimersRef = useRef<Map<string, number>>(new Map());
   const stackRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const timers = dismissTimersRef.current;
+    const audioTimers = audioExitTimersRef.current;
     return () => {
       for (const timerId of timers.values()) {
         window.clearTimeout(timerId);
       }
       timers.clear();
+      for (const timerId of audioTimers.values()) {
+        window.clearTimeout(timerId);
+      }
+      audioTimers.clear();
     };
   }, []);
 
-  // Drop stale dismissingIds once the message is actually removed from `messages`
+  // Drop stale timers once a message is removed from `messages`
   useEffect(() => {
+    const activeSet = new Set(messages.map((m) => m.id));
+    for (const [id, timerId] of audioExitTimersRef.current.entries()) {
+      if (!activeSet.has(id)) {
+        window.clearTimeout(timerId);
+        audioExitTimersRef.current.delete(id);
+      }
+    }
     if (dismissingIds.length === 0) {
       return;
     }
-    const activeSet = new Set(messages.map((m) => m.id));
     setDismissingIds((prev) => {
       const filtered = prev.filter((id) => activeSet.has(id));
       return filtered.length === prev.length ? prev : filtered;
@@ -1448,11 +1460,31 @@ export function WalkieTalkieOverlayStack({
     [onDismissMessage, onDismissStart],
   );
 
-  const handleVoiceEnded = useCallback((id: string) => {
-    setCompletedVoiceIds((prev) =>
-      prev.includes(id) ? prev : [...prev.slice(-32), id],
-    );
-  }, []);
+  const handleVoiceEnded = useCallback(
+    (id: string) => {
+      setCompletedVoiceIds((prev) =>
+        prev.includes(id) ? prev : [...prev.slice(-32), id],
+      );
+      if (audioExitTimersRef.current.has(id)) {
+        return;
+      }
+      const timerId = window.setTimeout(() => {
+        audioExitTimersRef.current.delete(id);
+        setDismissingIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        const finishTimer = window.setTimeout(() => {
+          audioExitTimersRef.current.delete(id);
+          if (onDismissMessage) {
+            onDismissMessage(id);
+          } else {
+            onPruneOldest?.(id);
+          }
+        }, CHAT_DISMISS_EXIT_MS);
+        audioExitTimersRef.current.set(id, finishTimer);
+      }, VOICE_OVERLAY_EXIT_BUFFER_MS);
+      audioExitTimersRef.current.set(id, timerId);
+    },
+    [onDismissMessage, onPruneOldest],
+  );
 
   // Report clickable message card bounding rects to the standalone Tauri window
   // so empty space stays click-through while clicking any message dismisses it.
@@ -1521,15 +1553,40 @@ export function WalkieTalkieOverlayStack({
     }
   }, [messages, onPruneOldest, standalone]);
 
-  if (messages.length === 0 && liveVoices.length === 0) {
-    return null;
-  }
-
   // Independent lanes: voice messages (`RX·VOX`) play immediately even while an audio file (`RX·FILE`) is playing.
   const { activeVoxId, activeFileId } = selectActiveOverlayAudioIds(
     messages,
     completedVoiceIds,
   );
+
+  // Start a safety expiration timer ONLY for the currently playing audio in each lane,
+  // never while a message is waiting in the queue.
+  useEffect(() => {
+    const activeIds = [activeVoxId, activeFileId].filter(
+      (id): id is string => id !== null,
+    );
+    const timers: number[] = [];
+    for (const id of activeIds) {
+      const msg = messages.find((m) => m.id === id);
+      if (!msg?.audio) {
+        continue;
+      }
+      const safetyMs = getChatOverlayMessageTtlMs(msg) + 5000;
+      const timerId = window.setTimeout(() => {
+        handleVoiceEnded(id);
+      }, safetyMs);
+      timers.push(timerId);
+    }
+    return () => {
+      for (const timerId of timers) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [activeVoxId, activeFileId, messages, handleVoiceEnded]);
+
+  if (messages.length === 0 && liveVoices.length === 0) {
+    return null;
+  }
 
   return (
     <aside
@@ -1545,6 +1602,12 @@ export function WalkieTalkieOverlayStack({
           const timeStr = formatBurstTime(msg.createdAt);
           const isVoice = Boolean(msg.audio);
           const isFile = msg.audio ? isVoiceFileSource(msg.audio) : false;
+          const isAudioActive =
+            isVoice && (activeVoxId === msg.id || activeFileId === msg.id);
+          const isAudioCompleted =
+            isVoice && completedVoiceIds.includes(msg.id);
+          const isAudioQueued =
+            isVoice && !isAudioActive && !isAudioCompleted;
           const isDismissing = dismissingIds.includes(msg.id);
           const isDismissible = Boolean(onDismissMessage) && !isDismissing;
           const signalMeta = getOverlaySignalMeta(msg);
@@ -1555,6 +1618,11 @@ export function WalkieTalkieOverlayStack({
                   : "hud-signal-packet--ack"
               }`
             : "";
+          const audioStateClass = isAudioQueued
+            ? " is-audio-queued"
+            : isAudioActive
+              ? " is-audio-playing"
+              : "";
           const ttlStyle = {
             "--hud-ttl-ms": `${getChatOverlayMessageTtlMs(msg)}ms`,
           } as CSSProperties;
@@ -1563,7 +1631,7 @@ export function WalkieTalkieOverlayStack({
             <div
               key={msg.id}
               data-chat-dismiss-card={isDismissible ? "true" : undefined}
-              className={`hud-chat-exit-wrap${signalToneClass}${
+              className={`hud-chat-exit-wrap${signalToneClass}${audioStateClass}${
                 isDismissing
                   ? " is-dismissing"
                   : isDismissible
@@ -1699,6 +1767,13 @@ export function ChatOverlayWindow() {
       const existingTimer = timersRef.current.get(message.id);
       if (existingTimer !== undefined) {
         window.clearTimeout(existingTimer);
+        timersRef.current.delete(message.id);
+      }
+
+      // Audio messages are expired by WalkieTalkieOverlayStack only after they
+      // actually start and finish playing, so queued clips never expire while waiting.
+      if (message.audio) {
+        return;
       }
 
       const timerId = window.setTimeout(() => {
