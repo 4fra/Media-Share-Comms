@@ -27,7 +27,10 @@ fn should_enable_autostart_by_default(prefs_path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(
+    not(debug_assertions),
+    not(any(target_os = "android", target_os = "ios"))
+))]
 fn init_autostart_default(app: &tauri::AppHandle) {
     use tauri_plugin_autostart::ManagerExt;
     let Some(config_dir) = quick_send::resolve_app_config_dir() else {
@@ -122,7 +125,10 @@ pub fn run() {
             ui_scale::apply_ui_scale(app.handle(), scale)?;
             tray::init_tray(app.handle())?;
             context_menu::init_context_menu(app.handle());
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(all(
+                not(debug_assertions),
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
             init_autostart_default(app.handle());
 
             let start_minimized = should_start_minimized(std::env::args());
