@@ -37,6 +37,8 @@ export const ROOM_HISTORY_DEFAULT_LIMIT = 25;
 export const ROOM_HISTORY_MAX_LIMIT = 100;
 
 export const NUDGE_COOLDOWN_SEC = 30;
+export const ROOM_ACK_COOLDOWN_MS = 1500;
+export const ROOM_CALL_COOLDOWN_MS = 3000;
 export const NUDGE_COOLDOWN_MS = NUDGE_COOLDOWN_SEC * 1000;
 
 export const CHAT_MESSAGE_MAX_LENGTH = 400;

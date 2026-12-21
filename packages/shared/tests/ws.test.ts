@@ -30,6 +30,8 @@ describe("Client -> Server WebSocket schemas", () => {
       { type: "playback:vote_skip", roomId: ROOM_ID, queueEntryId: QUEUE_ID },
       { type: "playback:vote_skip", roomId: ROOM_ID },
       { type: "room:nudge", roomId: ROOM_ID },
+      { type: "room:signal", roomId: ROOM_ID, kind: "ack" },
+      { type: "room:signal", roomId: ROOM_ID, kind: "call" },
       { type: "chat:send", roomId: ROOM_ID, text: "Hello chat!" },
     ];
 
@@ -55,6 +57,15 @@ describe("Client -> Server WebSocket schemas", () => {
     // Short auth token
     expect(
       clientWsMessageSchema.safeParse({ type: "auth", token: "short" }).success,
+    ).toBe(false);
+
+    // Invalid room:signal kind
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: "room:signal",
+        roomId: ROOM_ID,
+        kind: "sos",
+      }).success,
     ).toBe(false);
 
     // Invalid UUID on queue:cancel
@@ -192,6 +203,13 @@ describe("Server -> Client WebSocket schemas", () => {
       {
         type: "room:nudge",
         roomId: ROOM_ID,
+        from: { id: USER_ID, username: "Danrejk" },
+        serverTimeMs: NOW_MS,
+      },
+      {
+        type: "room:signal",
+        roomId: ROOM_ID,
+        kind: "call",
         from: { id: USER_ID, username: "Danrejk" },
         serverTimeMs: NOW_MS,
       },

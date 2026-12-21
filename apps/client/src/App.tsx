@@ -2148,6 +2148,20 @@ function MainApp() {
           break;
         }
 
+        case "room:signal": {
+          if (
+            joinedRoomIdsRef.current.has(msg.roomId) &&
+            presenceRef.current !== "afk"
+          ) {
+            if (msg.kind === "ack") {
+              void retroSounds.playAck();
+            } else {
+              void retroSounds.playCall();
+            }
+          }
+          break;
+        }
+
         case "chat:message": {
           if (joinedRoomIdsRef.current.has(msg.message.roomId)) {
             updateRoomState(msg.message.roomId, (prev) => {
@@ -2887,9 +2901,9 @@ function MainApp() {
     });
   }
 
-  async function handleReplayHistoryItem(entry: QueueEntry) {
+  async function handleReplayHistoryItem(entry: QueueEntry): Promise<boolean> {
     if (!activeRoom || !token) {
-      return;
+      return false;
     }
     setReplayingId(entry.id);
     setBannerError(null);
@@ -2919,6 +2933,8 @@ function MainApp() {
         });
       }
       retroSounds.playMessageOut();
+      showTransientNotice(`Ponownie dodano: ${entry.media.title}`, 4000);
+      return true;
     } catch (err) {
       retroSounds.playErrorBonk();
       setBannerError(
@@ -2926,9 +2942,28 @@ function MainApp() {
           ? err.message
           : "Nie udało się ponownie odtworzyć klipu.",
       );
+      return false;
     } finally {
       setReplayingId(null);
     }
+  }
+
+  function handleSendRoomSignal(kind: "ack" | "call"): boolean {
+    const roomId = activeRoomIdRef.current;
+    const client = wsClientRef.current;
+    if (!roomId || !client) {
+      return false;
+    }
+    const sent = client.send({ type: "room:signal", roomId, kind });
+    if (!sent) {
+      return false;
+    }
+    if (kind === "ack") {
+      void retroSounds.playAck();
+    } else {
+      void retroSounds.playCall();
+    }
+    return true;
   }
 
   async function handleToggleAutostart(enabled: boolean) {
@@ -4142,7 +4177,7 @@ function MainApp() {
               void fetchRoomHistory(activeRoom.id);
             }
           }}
-          onReplayHistoryItem={(entry) => void handleReplayHistoryItem(entry)}
+          onReplayHistoryItem={(entry) => handleReplayHistoryItem(entry)}
           onPreviewHistoryItem={handlePreviewHistoryItem}
           onCancelQueueEntry={(entryId) => {
             retroSounds.playClick();
@@ -4161,6 +4196,7 @@ function MainApp() {
             void handleModClearQueue();
           }}
           onSendChatMessage={handleSendChatMessage}
+          onSendRoomSignal={handleSendRoomSignal}
           onSendVoiceMessage={handleSendVoiceMessage}
           liveBroadcastMode={liveBroadcastMode}
           onLiveBroadcastModeChange={(enabled) => {

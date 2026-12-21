@@ -7,6 +7,8 @@ import leaveUrl from "../assets/sounds/leave.mp3";
 import messageInUrl from "../assets/sounds/message-in.mp3";
 import messageOutUrl from "../assets/sounds/message-out.mp3";
 import radioUrl from "../assets/sounds/radio.mp3";
+import motorolaPttUrl from "../assets/sounds/motorola-ptt.mp3";
+import callRingUrl from "../assets/sounds/fnaf-phone-ringing.mp3";
 import volumeClickUrl from "../assets/sounds/volume-click.mp3";
 import { loadDefaultAudioOutputId } from "./storage";
 
@@ -23,6 +25,8 @@ export type RetroSoundId =
   | "hologramOut"
   | "roomSwitch"
   | "ptt"
+  | "ack"
+  | "call"
   | "volumeClick"
   | "click"
   | "errorBonk";
@@ -36,6 +40,8 @@ export const RETRO_SOUND_ASSETS: Readonly<Record<RetroSoundId, string>> = {
   hologramOut: hologramOutUrl,
   roomSwitch: radioUrl,
   ptt: pttUrl,
+  ack: motorolaPttUrl,
+  call: callRingUrl,
   volumeClick: volumeClickUrl,
   click: buttonUrl,
   errorBonk: errorUrl,
@@ -310,6 +316,14 @@ export class RetroSoundEngine {
 
   playPtt(): Promise<void> {
     return this.playSound("ptt", 1);
+  }
+
+  playAck(): Promise<void> {
+    return this.playSound("ack", 1);
+  }
+
+  playCall(): Promise<void> {
+    return this.playSound("call", 1);
   }
 
   playNewClipPop(): void {

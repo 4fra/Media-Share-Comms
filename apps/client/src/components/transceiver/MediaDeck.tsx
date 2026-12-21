@@ -140,13 +140,14 @@ export interface MediaDeckProps {
   onSelectFile: (payload: SubmitFilePayload) => Promise<boolean>;
   onDismissJob: (jobId: string) => void;
   onRefreshHistory: () => void;
-  onReplayHistoryItem: (entry: QueueEntry) => void;
+  onReplayHistoryItem: (entry: QueueEntry) => void | Promise<boolean>;
   onPreviewHistoryItem: (entry: QueueEntry) => void;
   onCancelQueueEntry: (entryId: string) => void;
   onVoteSkip: () => void;
   onModSkip: (entryId?: string) => void;
   onModClearQueue: () => void;
   onSendChatMessage: (text: string) => boolean;
+  onSendRoomSignal: (kind: "ack" | "call") => boolean;
   onSendVoiceMessage: (payload: SubmitVoicePayload) => Promise<boolean>;
   liveBroadcastMode: boolean;
   onLiveBroadcastModeChange: (enabled: boolean) => void;
@@ -332,6 +333,7 @@ export function MediaDeck({
   onModSkip,
   onModClearQueue,
   onSendChatMessage,
+  onSendRoomSignal,
   onSendVoiceMessage,
   liveBroadcastMode,
   onLiveBroadcastModeChange,
@@ -360,6 +362,7 @@ export function MediaDeck({
   const [copiedErrorToast, setCopiedErrorToast] = useState(false);
   const [ackCooling, setAckCooling] = useState(false);
   const [callCooling, setCallCooling] = useState(false);
+  const [replayState, setReplayState] = useState<"idle" | "busy" | "done">("idle");
   const [videoRecTitle, setVideoRecTitle] = useState("");
   const videoRecTitleRef = useRef("");
   videoRecTitleRef.current = videoRecTitle;
@@ -383,6 +386,7 @@ export function MediaDeck({
   const copiedToastTimerRef = useRef<number | null>(null);
   const ackTimerRef = useRef<number | null>(null);
   const callTimerRef = useRef<number | null>(null);
+  const replayFeedbackTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
@@ -406,16 +410,26 @@ export function MediaDeck({
     () => selectLastPlayedEntry(history),
     [history],
   );
-  const replayBusy = replayingId !== null;
-  const replayDisabled =
-    !activeRoom || !lastPlayedEntry || replayBusy;
+  const replayInProgress =
+    replayState === "busy" ||
+    (replayingId !== null && replayState !== "done");
+  const replayVisibleState =
+    replayState === "done"
+      ? "done"
+      : replayInProgress
+        ? "busy"
+        : "idle";
+  const replayBusy = replayVisibleState !== "idle";
+  const replayDisabled = !activeRoom || !lastPlayedEntry || replayBusy;
   const replayTitle = !activeRoom
     ? "Dołącz do kanału, aby odtwarzać ponownie"
     : !lastPlayedEntry
       ? "Brak ostatniego zagranego klipu w historii"
-      : replayBusy
+      : replayVisibleState === "busy"
         ? "Dodawanie do kolejki..."
-        : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
+        : replayVisibleState === "done"
+          ? "Klip ponownie dodany do kolejki"
+          : `Odtwórz ponownie: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
 
   const videoRecorder = useMediaRecorder({
     mode: "video",
@@ -1403,6 +1417,9 @@ export function MediaDeck({
       if (callTimerRef.current !== null) {
         window.clearTimeout(callTimerRef.current);
       }
+      if (replayFeedbackTimerRef.current !== null) {
+        window.clearTimeout(replayFeedbackTimerRef.current);
+      }
     };
   }, []);
 
@@ -1416,19 +1433,16 @@ export function MediaDeck({
     if (signal === "CALL" && callCooling) {
       return;
     }
-    if (!onSendChatMessage(signal)) {
+    if (!onSendRoomSignal(signal === "ACK" ? "ack" : "call")) {
       return;
     }
-    retroSounds.playClick();
     if (signal === "ACK") {
-      retroSounds.playMessageOut();
       setAckCooling(true);
       ackTimerRef.current = window.setTimeout(() => {
         ackTimerRef.current = null;
         setAckCooling(false);
       }, 1500);
     } else {
-      retroSounds.playRoomSwitch();
       setCallCooling(true);
       callTimerRef.current = window.setTimeout(() => {
         callTimerRef.current = null;
@@ -2337,7 +2351,7 @@ export function MediaDeck({
                       onClick={() => {
                         const target = historyContextMenu.entry;
                         setHistoryContextMenu(null);
-                        onReplayHistoryItem(target);
+                        void onReplayHistoryItem(target);
                       }}
                       style={{
                         display: "flex",
@@ -3922,27 +3936,56 @@ export function MediaDeck({
         <TactileKey
           type="button"
           disabled={replayDisabled}
+          active={replayBusy}
+          led={
+            replayVisibleState === "done"
+              ? "green"
+              : replayVisibleState === "busy"
+                ? "amber"
+                : "off"
+          }
           onClick={() => {
             if (replayDisabled || !lastPlayedEntry) {
               return;
             }
             retroSounds.playClick();
-            onReplayHistoryItem(lastPlayedEntry);
+            if (replayFeedbackTimerRef.current !== null) {
+              window.clearTimeout(replayFeedbackTimerRef.current);
+              replayFeedbackTimerRef.current = null;
+            }
+            setReplayState("busy");
+            void Promise.resolve(onReplayHistoryItem(lastPlayedEntry)).then(
+              (ok) => {
+                if (ok === false) {
+                  setReplayState("idle");
+                  return;
+                }
+                setReplayState("done");
+                replayFeedbackTimerRef.current = window.setTimeout(() => {
+                  replayFeedbackTimerRef.current = null;
+                  setReplayState("idle");
+                }, 2000);
+              },
+            );
           }}
           aria-label="Odtwórz ponownie ostatni zagrany klip"
           title={replayTitle}
           style={{
-            width: 84,
+            width: 96,
             minHeight: 32,
             height: 32,
-            padding: "0 5px",
-            fontSize: 9,
-            letterSpacing: "0.06em",
+            padding: "0 4px",
+            fontSize: 8.2,
+            letterSpacing: "0.03em",
             whiteSpace: "nowrap",
             flexShrink: 0,
           }}
         >
-          {replayBusy ? "↻ ..." : "↻ OSTATNI"}
+          {replayVisibleState === "done"
+            ? "↻ KOLEJKA ✓"
+            : replayVisibleState === "busy"
+              ? "↻ WYSYŁAM"
+              : "↻ OSTATNI"}
         </TactileKey>
 
         <TactileKey

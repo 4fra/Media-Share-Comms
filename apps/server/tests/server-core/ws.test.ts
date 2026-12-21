@@ -6,6 +6,7 @@ import {
   CHAT_ROOM_HISTORY_LIMIT,
   NUDGE_COOLDOWN_MS,
   PREBUFFER_LEAD_MS,
+  ROOM_ACK_COOLDOWN_MS,
   serverWsMessageSchema,
 } from "@media-share/shared";
 import Fastify from "fastify";
@@ -957,6 +958,40 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     await flushMicrotasks(8);
     expect(
       s2.messages().some((m) => m.type === "room:nudge" && m.from.id === u1.id),
+    ).toBe(true);
+
+    // ACK/CALL signals broadcast to peers (not sender/AFK) with per-kind cooldown
+    s1.clearMessages();
+    s2.clearMessages();
+    s3.clearMessages();
+    s4Afk.clearMessages();
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "ack" });
+    await flushMicrotasks(8);
+    expect(
+      s2
+        .messages()
+        .some((m) => m.type === "room:signal" && m.kind === "ack" && m.from.id === u1.id),
+    ).toBe(true);
+    expect(
+      s3.messages().some((m) => m.type === "room:signal" && m.kind === "ack"),
+    ).toBe(true);
+    expect(s1.messages().some((m) => m.type === "room:signal")).toBe(false);
+    expect(s4Afk.messages().some((m) => m.type === "room:signal")).toBe(false);
+
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "ack" });
+    await flushMicrotasks(8);
+    expect(
+      s1
+        .messages()
+        .some((m) => m.type === "error" && m.code === "SIGNAL_COOLDOWN"),
+    ).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(ROOM_ACK_COOLDOWN_MS);
+    s2.clearMessages();
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "call" });
+    await flushMicrotasks(8);
+    expect(
+      s2.messages().some((m) => m.type === "room:signal" && m.kind === "call"),
     ).toBe(true);
   });
 

@@ -11,6 +11,8 @@ import {
   NUDGE_COOLDOWN_MS,
   NUDGE_COOLDOWN_SEC,
   PREBUFFER_LEAD_MS,
+  ROOM_ACK_COOLDOWN_MS,
+  ROOM_CALL_COOLDOWN_MS,
   clientWsMessageSchema,
 } from "@media-share/shared";
 import type {
@@ -24,6 +26,7 @@ import type {
   PlaybackPayload,
   PresenceStatus,
   QueueEntry,
+  RoomSignalKind,
   ServerWsMessage,
   UserPublic,
   VoteSkipState,
@@ -228,6 +231,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly userConnections = new Map<string, Set<ClientConnection>>();
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
   private readonly userLastNudgeAtMs = new Map<string, number>();
+  private readonly userLastSignalAtMs = new Map<string, number>();
   private readonly presenceFlapGuard: PresenceFlapGuard;
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
   private readonly roomPlayback = new Map<
@@ -1195,6 +1199,7 @@ export class WsHub implements WsHubCoordinator {
     this.userConnections.clear();
     this.userPresence.clear();
     this.userLastNudgeAtMs.clear();
+    this.userLastSignalAtMs.clear();
     this.roomConnections.clear();
     this.roomLocks.clear();
     this.roomChatHistory.clear();
@@ -1264,6 +1269,9 @@ export class WsHub implements WsHubCoordinator {
         break;
       case "room:nudge":
         await this.handleRoomNudge(conn, message.roomId);
+        break;
+      case "room:signal":
+        await this.handleRoomSignal(conn, message.roomId, message.kind);
         break;
       case "chat:send":
         await this.handleChatSend(conn, message.roomId, message.text);
@@ -1888,6 +1896,71 @@ export class WsHub implements WsHubCoordinator {
         code: "NUDGE_COOLDOWN",
         message: `Odczekaj ${result.retryAfterSec}s przed kolejnym szturchnięciem.`,
       });
+    }
+  }
+
+  private async handleRoomSignal(
+    conn: ClientConnection,
+    roomId: string,
+    kind: RoomSignalKind,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+    if (!conn.roomIds.has(roomId)) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Join the room before sending a signal",
+      });
+      return;
+    }
+
+    const banned = await this.repo.isUserBanned(roomId, actor.id);
+    if (banned) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_BANNED",
+        message: "You are banned from this room",
+      });
+      return;
+    }
+
+    const nowMs = this.now();
+    const cooldownMs =
+      kind === "ack" ? ROOM_ACK_COOLDOWN_MS : ROOM_CALL_COOLDOWN_MS;
+    const cooldownKey = `${actor.id}:${kind}`;
+    const lastAt = this.userLastSignalAtMs.get(cooldownKey);
+    if (lastAt !== undefined && nowMs - lastAt < cooldownMs) {
+      const retryAfterSec = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastAt)) / 1000));
+      this.send(conn, {
+        type: "error",
+        code: "SIGNAL_COOLDOWN",
+        message: `Odczekaj ${retryAfterSec}s przed kolejnym sygnałem.`,
+      });
+      return;
+    }
+    this.userLastSignalAtMs.set(cooldownKey, nowMs);
+
+    const conns = this.roomConnections.get(roomId);
+    if (conns && conns.size > 0) {
+      const encoded = JSON.stringify({
+        type: "room:signal",
+        roomId,
+        kind,
+        from: { id: actor.id, username: actor.username },
+        serverTimeMs: nowMs,
+      } satisfies ServerWsMessage);
+      for (const peer of conns) {
+        if (!peer.user || peer.user.id === actor.id) {
+          continue;
+        }
+        if (this.getUserPresence(peer.user.id) === "afk") {
+          continue;
+        }
+        this.sendRaw(peer, encoded);
+      }
     }
   }
 

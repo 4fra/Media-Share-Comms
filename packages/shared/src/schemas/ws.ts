@@ -100,6 +100,15 @@ export const wsClientRoomNudgeSchema = z.object({
   roomId: uuidSchema,
 });
 
+export const roomSignalKindSchema = z.enum(["ack", "call"]);
+export type RoomSignalKind = z.infer<typeof roomSignalKindSchema>;
+
+export const wsClientRoomSignalSchema = z.object({
+  type: z.literal("room:signal"),
+  roomId: uuidSchema,
+  kind: roomSignalKindSchema,
+});
+
 export const wsClientChatSendSchema = z.object({
   type: z.literal("chat:send"),
   roomId: uuidSchema,
@@ -154,6 +163,7 @@ export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientQueueCancelSchema,
   wsClientVoteSkipSchema,
   wsClientRoomNudgeSchema,
+  wsClientRoomSignalSchema,
   wsClientChatSendSchema,
   wsClientLiveStartSchema,
   wsClientLiveChunkSchema,
@@ -291,6 +301,14 @@ export const wsServerRoomNudgeSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerRoomSignalSchema = z.object({
+  type: z.literal("room:signal"),
+  roomId: uuidSchema,
+  kind: roomSignalKindSchema,
+  from: mediaSenderSchema,
+  serverTimeMs: epochMsSchema,
+});
+
 export const wsServerSyncPongSchema = z.object({
   type: z.literal("sync:pong"),
   clientTimeMs: epochMsSchema,
@@ -381,6 +399,7 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerPlaybackClearSchema,
   wsServerVoteSkipStateSchema,
   wsServerRoomNudgeSchema,
+  wsServerRoomSignalSchema,
   wsServerSyncPongSchema,
   wsServerMediaStatusSchema,
   wsServerClientUpdateAvailableSchema,
