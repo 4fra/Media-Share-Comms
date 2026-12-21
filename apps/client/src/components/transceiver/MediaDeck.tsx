@@ -1441,7 +1441,7 @@ export function MediaDeck({
                 onLogout={onLogout}
               />
             ) : activeTab === "chat" ? (
-              <CommsTerminal messages={chatMessages} />
+              <CommsTerminal messages={chatMessages} activeRoom={activeRoom} />
             ) : isVideoRecordingActive ? (
               /* Live Camera Preview on Top LCD while Recording Video */
               <div
