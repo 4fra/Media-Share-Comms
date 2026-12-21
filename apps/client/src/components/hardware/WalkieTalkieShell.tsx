@@ -573,8 +573,6 @@ export function WalkieTalkieShell({
           renderAntenna(false)
         )}
 
-        <PlutometerGauge />
-
         <div className="hw-wt-knobs-group">
           <RotaryKnob
             label="Głośność"
@@ -766,6 +764,8 @@ export function WalkieTalkieShell({
               >
                 Media Share
               </span>
+
+              <PlutometerGauge />
 
               <div
                 style={{

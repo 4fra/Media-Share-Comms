@@ -713,36 +713,38 @@ body:not(.overlay-mode) #root {
   border-bottom: 1px solid rgba(0, 0, 0, 0.75);
 }
 
-/* Mini Skeuomorphic Plutometer mounted on top of the radio chassis */
+/* Micro Skeuomorphic Plutometer embedded in the header row */
 .hw-plutometer {
-  position: absolute;
-  left: 74px;
-  bottom: 4px;
-  width: 150px;
-  height: 88px;
-  padding: 6px 7px 0;
+  position: relative;
+  flex: 0 1 136px;
+  width: 132px;
+  min-width: 104px;
+  max-width: 136px;
+  height: 24px;
+  margin-left: 12px;
+  margin-right: auto;
+  padding: 2px 4px;
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-  border: 1px solid #07090b;
-  border-radius: 8px 8px 5px 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid #050607;
+  border-radius: 4px;
   background:
-          linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.02) 16%, rgba(0, 0, 0, 0.25) 100%),
-          linear-gradient(90deg, #111419 0%, #343b45 26%, #22272e 62%, #0f1216 100%);
+          linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.02) 40%, rgba(0, 0, 0, 0.32) 100%),
+          linear-gradient(90deg, #111419 0%, #343b45 28%, #23282f 64%, #0f1216 100%);
   box-shadow:
           inset 0 1px 0 rgba(255, 255, 255, 0.22),
-          inset 2px 0 2px rgba(0, 0, 0, 0.45),
-          inset -2px 0 2px rgba(0, 0, 0, 0.5),
-          0 4px 8px rgba(0, 0, 0, 0.62);
+          inset 1px 0 1px rgba(0, 0, 0, 0.45),
+          inset -1px 0 1px rgba(0, 0, 0, 0.5),
+          0 2px 4px rgba(0, 0, 0, 0.55);
   cursor: pointer;
   user-select: none;
-  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.48));
+  font-family: var(--hw-font-mono);
 }
 
 .hw-plutometer:hover {
-  filter: brightness(1.07) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.48));
+  filter: brightness(1.1);
 }
 
 .hw-plutometer:active {
@@ -751,118 +753,7 @@ body:not(.overlay-mode) #root {
 
 .hw-plutometer:focus-visible {
   outline: 1px solid var(--hw-amber);
-  outline-offset: 2px;
-}
-
-.hw-plutometer-screw {
-  position: absolute;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background:
-          linear-gradient(135deg, transparent 42%, #07090b 42%, #07090b 58%, transparent 58%),
-          radial-gradient(circle at 35% 30%, #7d8792 0%, #404750 48%, #14171b 100%);
-  box-shadow:
-          inset 0 0 0 1px rgba(0, 0, 0, 0.7),
-          0 1px 0 rgba(255, 255, 255, 0.09);
-  pointer-events: none;
-  z-index: 2;
-}
-
-.hw-plutometer-screw--tl {
-  top: 3px;
-  left: 4px;
-}
-
-.hw-plutometer-screw--tr {
-  top: 3px;
-  right: 4px;
-}
-
-.hw-plutometer-screw--bl {
-  bottom: 3px;
-  left: 4px;
-}
-
-.hw-plutometer-screw--br {
-  bottom: 3px;
-  right: 4px;
-}
-
-.hw-plutometer-bezel {
-  position: relative;
-  display: block;
-  flex: 1;
-  min-height: 0;
-  margin: 0 6px;
-  border-radius: 5px 5px 2px 2px;
-  border: 1px solid #050607;
-  background: #0c1210;
-  overflow: hidden;
-  box-shadow:
-          inset 0 2px 5px rgba(0, 0, 0, 0.95),
-          inset 0 0 3px rgba(0, 0, 0, 0.9),
-          0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.hw-plutometer-svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.hw-plutometer-needle {
-  transition: transform 720ms cubic-bezier(0.18, 0.82, 0.25, 1);
-  will-change: transform;
-}
-
-.hw-plutometer-scale-label {
-  font-family: var(--hw-font-mono);
-  font-size: 7.5px;
-  font-weight: 700;
-  fill: #cfc4a8;
-  opacity: 0.82;
-}
-
-.hw-plutometer-face-label {
-  font-family: var(--hw-font-mono);
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  fill: #ffd27d;
-  opacity: 0.62;
-}
-
-.hw-plutometer-glass {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-          linear-gradient(118deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 26%, transparent 42%),
-          radial-gradient(ellipse at 50% 115%, rgba(245, 166, 35, 0.16) 0%, transparent 58%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-}
-
-.hw-plutometer-footer {
-  height: 18px;
-  flex-shrink: 0;
-  padding: 0 4px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-family: var(--hw-font-mono);
-  box-sizing: border-box;
-}
-
-.hw-plutometer-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 5.6px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  color: #8e979f;
-  white-space: nowrap;
+  outline-offset: 1px;
 }
 
 .hw-plutometer-led {
@@ -871,57 +762,139 @@ body:not(.overlay-mode) #root {
   border-radius: 50%;
   flex-shrink: 0;
   background: #20252b;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.75);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.78);
 }
 
 .hw-plutometer-led--online {
   background: radial-gradient(circle at 35% 30%, #b6ffd0 0%, #3fd47a 55%, #116b35 100%);
-  box-shadow: 0 0 7px rgba(63, 212, 122, 0.85), inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 6px rgba(63, 212, 122, 0.85), inset 0 0 0 1px rgba(0, 0, 0, 0.45);
 }
 
 .hw-plutometer-led--connecting {
   background: radial-gradient(circle at 35% 30%, #ffe3a3 0%, #f5a623 55%, #8f5c08 100%);
-  box-shadow: 0 0 7px rgba(245, 166, 35, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 6px rgba(245, 166, 35, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.45);
   animation: hw-led-pulse 1.1s ease-in-out infinite;
 }
 
 .hw-plutometer-led--offline {
   background: radial-gradient(circle at 35% 30%, #ffb3ad 0%, #e55248 55%, #781c16 100%);
-  box-shadow: 0 0 7px rgba(229, 82, 72, 0.85), inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 6px rgba(229, 82, 72, 0.85), inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.hw-plutometer-brand {
+  font-size: 5.4px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #8f98a1;
+  flex-shrink: 0;
+}
+
+.hw-plutometer-track {
+  position: relative;
+  flex: 1;
+  min-width: 28px;
+  height: 11px;
+  border: 1px solid #050607;
+  border-radius: 2px;
+  background: #0b0f0d;
+  box-shadow:
+          inset 0 1px 2px rgba(0, 0, 0, 0.92),
+          0 1px 0 rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.hw-plutometer-scale {
+  position: absolute;
+  inset: 1px;
+  border-radius: 1px;
+  background: linear-gradient(
+          90deg,
+          #d64a43 0%,
+          #d64a43 12.5%,
+          #e2b44f 12.5%,
+          #e2b44f 50%,
+          #62c98a 50%,
+          #62c98a 81.25%,
+          #2f9c63 81.25%,
+          #2f9c63 100%
+  );
+  opacity: 0.9;
+}
+
+.hw-plutometer-ticks {
+  position: absolute;
+  inset: 0;
+  background:
+          repeating-linear-gradient(
+                  90deg,
+                  rgba(0, 0, 0, 0.62) 0px,
+                  rgba(0, 0, 0, 0.62) 1px,
+                  transparent 1px,
+                  transparent 25%
+          ),
+          linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, transparent 45%, rgba(0, 0, 0, 0.32) 100%);
+  pointer-events: none;
+}
+
+.hw-plutometer-pointer {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: #ffe7b0;
+  box-shadow:
+          0 0 5px rgba(255, 210, 125, 0.95),
+          0 0 2px rgba(0, 0, 0, 0.9);
+  transition: left 720ms cubic-bezier(0.18, 0.82, 0.25, 1);
+  will-change: left;
+  pointer-events: none;
+}
+
+.hw-plutometer-pointer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: #ffd27d;
+  box-shadow: 0 0 5px rgba(245, 166, 35, 0.95);
+}
+
+.hw-plutometer--offline .hw-plutometer-pointer {
+  opacity: 0.25;
+}
+
+.hw-plutometer--offline .hw-plutometer-scale {
+  opacity: 0.42;
+  filter: saturate(0.5);
 }
 
 .hw-plutometer-readout {
-  margin-left: auto;
-  min-width: 34px;
-  padding: 1px 4px;
-  border-radius: 2px;
-  border: 1px solid #050607;
-  background: linear-gradient(180deg, #1b241d 0%, #0b100d 100%);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
-  font-size: 8px;
-  line-height: 10px;
+  flex-shrink: 0;
+  min-width: 22px;
+  text-align: right;
+  font-size: 7px;
+  line-height: 1;
   font-weight: 800;
-  text-align: center;
+  letter-spacing: 0.01em;
   color: #ffd27d;
-  text-shadow: 0 0 6px rgba(245, 166, 35, 0.62);
+  text-shadow: 0 0 5px rgba(245, 166, 35, 0.55);
   font-variant-numeric: tabular-nums;
 }
 
 .hw-plutometer--offline .hw-plutometer-readout {
   color: #ff9b93;
-  text-shadow: 0 0 6px rgba(229, 82, 72, 0.55);
-}
-
-.hw-plutometer-users {
-  font-size: 6.5px;
-  font-weight: 700;
-  color: #9aa3ad;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 5px rgba(229, 82, 72, 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hw-plutometer-needle {
+  .hw-plutometer-pointer {
     transition: none;
   }
 }
