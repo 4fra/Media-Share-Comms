@@ -1,6 +1,6 @@
 /* ============================================================================
- * Shared Vertical Metallic Toggle Switches (HUD / PWR on Android, LIVE on
- * both Desktop & Android). Matches the engraved MASTER / SFX faceplate style.
+ * Realistic Cast-Metal Walkie-Talkie Bat-Handle Toggle Switches
+ * Shared for LIVE (PC + Android) and twin HUD / PWR header switches (Android).
  * ========================================================================== */
 
 .hw-vtoggle-group,
@@ -10,11 +10,12 @@
   gap: 6px;
   padding: 2px 5px 3px;
   border-radius: 5px;
-  background: #0c0f12;
-  border: 1px solid #06080a;
+  background: linear-gradient(180deg, #1b2026 0%, #101317 55%, #0b0d10 100%);
+  border: 1px solid #050709;
   box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.85),
-    0 1px 0 rgba(255, 255, 255, 0.06);
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.8),
+    0 1px 2px rgba(0, 0, 0, 0.65);
   flex-shrink: 0;
 }
 
@@ -26,7 +27,7 @@
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 2.5px;
   background: none;
   border: none;
   padding: 1px 2px 0;
@@ -41,40 +42,61 @@
 
 .hw-vtoggle-well {
   position: relative;
-  width: 20px;
-  height: 28px;
+  width: 24px;
+  height: 32px;
   border-radius: 4px;
-  background: linear-gradient(180deg, #07090b 0%, #15191e 100%);
+  background:
+    radial-gradient(circle at 50% 50%, #191e24 0%, #090b0e 76%, #050608 100%);
   border: 1px solid #040507;
   box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.92),
+    inset 0 3px 5px rgba(0, 0, 0, 0.94),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.05),
     0 1px 0 rgba(255, 255, 255, 0.08);
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  padding: 1px 0;
-  overflow: hidden;
+  justify-content: center;
+  overflow: visible;
 }
 
-.hw-vtoggle-mark {
-  font-family: var(--hw-font-mono);
-  font-size: 6px;
-  font-weight: 800;
-  line-height: 1;
-  color: rgba(200, 208, 216, 0.45);
-  z-index: 1;
-  pointer-events: none;
+/* Machined brushed-steel guard cheeks flanking the toggle cavity */
+.hw-vtoggle-guard {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2.5px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #68727e 0%, #313740 50%, #1d2127 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 1px 2px rgba(0, 0, 0, 0.8);
+  z-index: 2;
+  transition: background 150ms ease, box-shadow 150ms ease;
 }
 
+.hw-vtoggle-guard--left {
+  left: -1px;
+}
+
+.hw-vtoggle-guard--right {
+  right: -1px;
+}
+
+.hw-vtoggle--live.is-on .hw-vtoggle-guard {
+  background: linear-gradient(180deg, #9f4b46 0%, #4d2220 52%, #241110 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 165, 155, 0.42),
+    0 0 4px rgba(229, 82, 72, 0.38);
+}
+
+/* Backlit upper/lower cavity slots */
 .hw-vtoggle-slot {
   position: absolute;
-  left: 5px;
-  right: 5px;
-  height: 5px;
+  left: 6px;
+  right: 6px;
+  height: 4px;
   border-radius: 2px;
-  opacity: 0.25;
-  transition: opacity 150ms ease, box-shadow 150ms ease;
+  opacity: 0.2;
+  transition: opacity 160ms ease, box-shadow 160ms ease;
 }
 
 .hw-vtoggle-slot--top {
@@ -92,22 +114,22 @@
 }
 
 .hw-vtoggle--live .hw-vtoggle-slot--top {
-  background: #e55248;
+  background: #ff4d42;
 }
 
 .hw-vtoggle--live .hw-vtoggle-slot--bottom {
-  background: #6c737c;
-  opacity: 0.2;
+  background: #5d646d;
+  opacity: 0.16;
 }
 
 .hw-vtoggle.is-on:not(.is-dim) .hw-vtoggle-slot--top {
-  opacity: 0.9;
-  box-shadow: 0 0 6px rgba(43, 213, 118, 0.85);
+  opacity: 0.92;
+  box-shadow: 0 0 7px rgba(43, 213, 118, 0.9);
 }
 
 .hw-vtoggle--live.is-on .hw-vtoggle-slot--top {
-  opacity: 0.95;
-  box-shadow: 0 0 7px rgba(229, 82, 72, 0.95);
+  opacity: 1;
+  box-shadow: 0 0 9px rgba(255, 77, 66, 0.95);
 }
 
 .hw-vtoggle:not(.is-on):not(.is-dim) .hw-vtoggle-slot--bottom {
@@ -117,47 +139,110 @@
 
 .hw-vtoggle--pwr:not(.is-on) .hw-vtoggle-slot--bottom {
   opacity: 0.9;
-  box-shadow: 0 0 6px rgba(212, 63, 53, 0.8);
+  box-shadow: 0 0 6px rgba(212, 63, 53, 0.82);
 }
 
 .hw-vtoggle--live:not(.is-on) .hw-vtoggle-slot--bottom {
-  opacity: 0.2;
+  opacity: 0.18;
   box-shadow: none;
 }
 
+/* Hexagonal chrome mounting nut + dark threaded collar bore */
+.hw-vtoggle-nut {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0% 50%);
+  background: linear-gradient(135deg, #b8c2ce 0%, #636c77 45%, #2a3037 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+
+.hw-vtoggle-bore {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 50% 45%, #050608 0%, #15191e 80%);
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.95);
+}
+
+/* 3D chrome bat-handle lever + spherical overhead-lit tip */
 .hw-vtoggle-bat {
   position: absolute;
-  top: 2px;
-  left: 2px;
-  right: 2px;
-  height: 12px;
-  border-radius: 2.5px;
-  background:
-    repeating-linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.22) 0px,
-      rgba(255, 255, 255, 0.22) 1px,
-      rgba(0, 0, 0, 0.35) 1px,
-      rgba(0, 0, 0, 0.35) 3px
-    ),
-    linear-gradient(180deg, #7e8894 0%, #4b535d 52%, #2e343b 100%);
-  border: 1px solid #0b0e11;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 2px 3px rgba(0, 0, 0, 0.85);
-  transform: translateY(12px);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: 2;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 16px;
+  margin-left: -4px;
+  margin-top: -8px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    #2f363e 0%,
+    #9ca7b4 30%,
+    #eef4fa 50%,
+    #78828f 72%,
+    #20252b 100%
+  );
+  border: 1px solid #0b0e12;
+  box-shadow: 0 -4px 4px rgba(0, 0, 0, 0.85), inset 0 -1px 2px rgba(0, 0, 0, 0.55);
+  transform: translateY(6px);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 170ms ease;
+  z-index: 4;
 }
 
 .hw-vtoggle.is-on .hw-vtoggle-bat {
-  transform: translateY(0);
+  transform: translateY(-6px);
+  box-shadow: 0 6px 5px rgba(0, 0, 0, 0.9), inset 0 1px 2px rgba(255, 255, 255, 0.45);
+}
+
+.hw-vtoggle--live.is-on .hw-vtoggle-bat {
+  background: linear-gradient(
+    90deg,
+    #402b2a 0%,
+    #b69f9d 28%,
+    #ffeceb 50%,
+    #926f6c 72%,
+    #2b1a19 100%
+  );
+}
+
+.hw-vtoggle-tip {
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  bottom: -1px;
+  height: 8px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 38% 28%, #f8fbff 0%, #98a3b0 42%, #3a424b 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+}
+
+.hw-vtoggle.is-on .hw-vtoggle-tip {
+  bottom: auto;
+  top: -1px;
 }
 
 .hw-vtoggle-meta {
   display: inline-flex;
   align-items: center;
-  gap: 2.5px;
+  gap: 3px;
+}
+
+.hw-vtoggle-jewel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6b7582 0%, #1d2228 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(0, 0, 0, 0.8),
+    0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .hw-vtoggle-label {
@@ -165,11 +250,13 @@
   font-size: 7.5px;
   font-weight: 800;
   letter-spacing: 0.1em;
-  color: #a6b0ba;
+  color: #b2bcc6;
   line-height: 1;
   text-transform: uppercase;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.95);
 }
 
 .hw-vtoggle--live.is-on .hw-vtoggle-label {
-  color: #ffb1aa;
+  color: #ffb8b2;
+  text-shadow: 0 0 6px rgba(255, 77, 66, 0.6), 0 1px 0 rgba(0, 0, 0, 0.95);
 }

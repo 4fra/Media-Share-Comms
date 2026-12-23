@@ -14,10 +14,43 @@ export interface MobileHardwareSwitchesProps {
   onToggleAndroidRadioPower?: () => void;
 }
 
+function VerticalToggleCore({
+  label,
+  ledState,
+  pulse = false,
+}: {
+  label: string;
+  ledState: "off" | "green" | "amber" | "red";
+  pulse?: boolean;
+}) {
+  return (
+    <>
+      <span className="hw-vtoggle-well" aria-hidden="true">
+        <span className="hw-vtoggle-guard hw-vtoggle-guard--left" />
+        <span className="hw-vtoggle-guard hw-vtoggle-guard--right" />
+        <span className="hw-vtoggle-slot hw-vtoggle-slot--top" />
+        <span className="hw-vtoggle-slot hw-vtoggle-slot--bottom" />
+        <span className="hw-vtoggle-nut">
+          <span className="hw-vtoggle-bore" />
+        </span>
+        <span className="hw-vtoggle-bat">
+          <span className="hw-vtoggle-tip" />
+        </span>
+      </span>
+      <span className="hw-vtoggle-meta">
+        <span className="hw-vtoggle-jewel">
+          <LedPip state={ledState} pulse={pulse} />
+        </span>
+        <span className="hw-vtoggle-label">{label}</span>
+      </span>
+    </>
+  );
+}
+
 /**
- * Twin vertical skeuomorphic panel toggle switches ("HUD" and "PWR") for the
- * Android walkie-talkie header plate. Matte silkscreen labels sit below the
- * recessed wells in the same style as MASTER / SFX under the rotary knobs.
+ * Twin vertical cast-metal walkie-talkie toggle switches ("HUD" and "PWR") for
+ * the Android header plate. Matte silkscreen labels sit below the guarded wells
+ * in the same style as MASTER / SFX under the rotary knobs.
  */
 export function MobileHardwareSwitches({
   androidOverlayEnabled = false,
@@ -57,17 +90,7 @@ export function MobileHardwareSwitches({
           onToggleAndroidOverlay?.();
         }}
       >
-        <span className="hw-vtoggle-well" aria-hidden="true">
-          <span className="hw-vtoggle-mark">I</span>
-          <span className="hw-vtoggle-slot hw-vtoggle-slot--top" />
-          <span className="hw-vtoggle-slot hw-vtoggle-slot--bottom" />
-          <span className="hw-vtoggle-bat" />
-          <span className="hw-vtoggle-mark">O</span>
-        </span>
-        <span className="hw-vtoggle-meta">
-          <LedPip state={hudLed} />
-          <span className="hw-vtoggle-label">HUD</span>
-        </span>
+        <VerticalToggleCore label="HUD" ledState={hudLed} />
       </button>
 
       <button
@@ -83,17 +106,7 @@ export function MobileHardwareSwitches({
           onToggleAndroidRadioPower?.();
         }}
       >
-        <span className="hw-vtoggle-well" aria-hidden="true">
-          <span className="hw-vtoggle-mark">I</span>
-          <span className="hw-vtoggle-slot hw-vtoggle-slot--top" />
-          <span className="hw-vtoggle-slot hw-vtoggle-slot--bottom" />
-          <span className="hw-vtoggle-bat" />
-          <span className="hw-vtoggle-mark">O</span>
-        </span>
-        <span className="hw-vtoggle-meta">
-          <LedPip state={pwrLed} />
-          <span className="hw-vtoggle-label">PWR</span>
-        </span>
+        <VerticalToggleCore label="PWR" ledState={pwrLed} />
       </button>
     </div>
   );
@@ -106,8 +119,8 @@ export interface LiveModeSwitchProps {
 }
 
 /**
- * Shared vertical metallic LIVE mode toggle switch (PC + Android), matching the
- * twin HUD / PWR header toggles and replacing the hidden right-click gesture.
+ * Shared cast-metal bat-handle LIVE toggle switch (PC + Android), matching the
+ * HUD / PWR guarded toggles and replacing the hidden right-click gesture.
  */
 export function LiveModeSwitch({
   liveBroadcastMode,
@@ -142,20 +155,11 @@ export function LiveModeSwitch({
           onToggle(e);
         }}
       >
-        <span className="hw-vtoggle-well" aria-hidden="true">
-          <span className="hw-vtoggle-mark">I</span>
-          <span className="hw-vtoggle-slot hw-vtoggle-slot--top" />
-          <span className="hw-vtoggle-slot hw-vtoggle-slot--bottom" />
-          <span className="hw-vtoggle-bat" />
-          <span className="hw-vtoggle-mark">O</span>
-        </span>
-        <span className="hw-vtoggle-meta">
-          <LedPip
-            state={liveBroadcastMode ? "red" : "off"}
-            pulse={liveBroadcastMode}
-          />
-          <span className="hw-vtoggle-label">LIVE</span>
-        </span>
+        <VerticalToggleCore
+          label="LIVE"
+          ledState={liveBroadcastMode ? "red" : "off"}
+          pulse={liveBroadcastMode}
+        />
       </button>
     </span>
   );
