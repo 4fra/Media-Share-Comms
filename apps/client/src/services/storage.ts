@@ -29,6 +29,8 @@ const STORAGE_KEYS = {
   audioTone: "msc:audioTone",
   lcdLevel: "msc:lcdLevel",
   ttsVolume: "msc:ttsVolume",
+  androidOverlayEnabled: "msc:androidOverlayEnabled",
+  androidRadioActive: "msc:androidRadioActive",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -575,4 +577,28 @@ export function saveTtsVolume(value: number): void {
     STORAGE_KEYS.ttsVolume,
     String(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.75))),
   );
+}
+
+export function loadAndroidOverlayEnabled(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.androidOverlayEnabled);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveAndroidOverlayEnabled(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.androidOverlayEnabled, enabled ? "1" : "0");
+}
+
+export function loadAndroidRadioActive(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.androidRadioActive);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveAndroidRadioActive(active: boolean): void {
+  safeSetItem(STORAGE_KEYS.androidRadioActive, active ? "1" : "0");
 }

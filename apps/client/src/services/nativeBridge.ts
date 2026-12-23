@@ -13,8 +13,27 @@ import {
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart";
 import { CLIENT_VERSION } from "../utils/mediaLimits";
+import { androidBridge, subscribeAndroidEvent } from "./androidBridge";
+import type {
+  AndroidRadioActionEvent,
+  AndroidRadioMode,
+  AndroidRadioServiceState,
+  HapticStyle,
+  IncomingAndroidShare,
+  MobileNotificationPayload,
+} from "./androidBridge";
+import { isAndroidRuntime } from "./platform";
 import { clampUiScale, loadUiScale, saveUiScale } from "./storage";
 import type { AeroTheme } from "./storage";
+
+export type {
+  AndroidRadioActionEvent,
+  AndroidRadioMode,
+  AndroidRadioServiceState,
+  HapticStyle,
+  IncomingAndroidShare,
+  MobileNotificationPayload,
+};
 
 export interface OverlayPosition {
   x: number;
@@ -225,6 +244,19 @@ export interface NativeBridge {
   clearQuickSendSession(): Promise<void>;
   getContextMenuStatus(): Promise<ContextMenuStatus>;
   setContextMenuEnabled(enabled: boolean): Promise<ContextMenuStatus>;
+
+  // Android mobile runtime (Capacitor 7 + RadioForegroundService + Share Sheet)
+  isAndroidRuntime(): boolean;
+  getAndroidOverlayPermission(): Promise<boolean>;
+  requestAndroidOverlayPermission(): Promise<void>;
+  requestAndroidRuntimePermissions(): Promise<void>;
+  openAndroidBatterySettings(): Promise<void>;
+  setAndroidRadioServiceState(state: AndroidRadioServiceState): Promise<void>;
+  stopAndroidRadioService(): Promise<void>;
+  postMobileNotification(payload: MobileNotificationPayload): Promise<void>;
+  onAndroidRadioAction(handler: (event: AndroidRadioActionEvent) => void): Unsubscribe;
+  onIncomingAndroidShare(handler: (share: IncomingAndroidShare) => void): Unsubscribe;
+  triggerHaptic(style: HapticStyle): Promise<void>;
 }
 
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
@@ -397,6 +429,10 @@ export const nativeBridge: NativeBridge = {
       await invoke<void>("show_overlay", { payload });
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.showOverlay(payload);
+      return;
+    }
     await nativeBridge.sendOverlayCommand({ type: "prepare", payload });
   },
 
@@ -405,6 +441,10 @@ export const nativeBridge: NativeBridge = {
       await invoke<void>("hide_overlay", {
         expectedQueueEntryId: expectedQueueEntryId ?? null,
       });
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.hideOverlay(expectedQueueEntryId);
       return;
     }
     await nativeBridge.sendOverlayCommand({ type: "stop" });
@@ -439,16 +479,19 @@ export const nativeBridge: NativeBridge = {
   },
 
   async resizeOverlayForAspect(width, height) {
-    if (!isTauriEnvironment()) {
-      return;
-    }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
-    await invoke<void>("resize_overlay_for_aspect", {
-      width: Math.round(width),
-      height: Math.round(height),
-    });
+    if (isTauriEnvironment()) {
+      await invoke<void>("resize_overlay_for_aspect", {
+        width: Math.round(width),
+        height: Math.round(height),
+      });
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.resizeOverlay(Math.round(width), Math.round(height));
+    }
   },
 
   onNativeFileDrop(handler) {
@@ -541,22 +584,29 @@ export const nativeBridge: NativeBridge = {
   },
 
   async moveOverlayWindowBy(deltaX, deltaY) {
-    if (!isTauriEnvironment()) {
-      return;
-    }
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
       return;
     }
-    try {
-      await invoke<void>("move_overlay_window_by", { deltaX, deltaY });
-    } catch {
-      // Ignore transient drag errors if the overlay window is closing.
+    if (isTauriEnvironment()) {
+      try {
+        await invoke<void>("move_overlay_window_by", { deltaX, deltaY });
+      } catch {
+        // Ignore transient drag errors if the overlay window is closing.
+      }
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.moveOverlayBy(deltaX, deltaY);
     }
   },
 
   async sendOverlayCommand(command) {
     if (isTauriEnvironment()) {
       await invoke<void>("send_overlay_command", { command });
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.sendOverlayCommand(command);
       return;
     }
     if (typeof BroadcastChannel !== "undefined") {
@@ -579,6 +629,13 @@ export const nativeBridge: NativeBridge = {
       return subscribeTauriEvent<OverlayCommandEvent>(
         OVERLAY_COMMAND_EVENT,
         targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<OverlayCommandEvent>(
+        OVERLAY_COMMAND_EVENT,
         handler,
         onReady,
       );
@@ -608,6 +665,10 @@ export const nativeBridge: NativeBridge = {
       }
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.notifyOverlayPresented(queueEntryId);
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(OVERLAY_PRESENTED_BROADCAST_CHANNEL);
       channel.postMessage({ queueEntryId });
@@ -620,6 +681,16 @@ export const nativeBridge: NativeBridge = {
       return subscribeTauriEvent<{ queueEntryId?: unknown }>(
         OVERLAY_PRESENTED_EVENT,
         MAIN_WINDOW_LABEL,
+        (payload) => {
+          if (typeof payload?.queueEntryId === "string" && payload.queueEntryId.length > 0) {
+            handler(payload.queueEntryId);
+          }
+        },
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<{ queueEntryId?: unknown }>(
+        OVERLAY_PRESENTED_EVENT,
         (payload) => {
           if (typeof payload?.queueEntryId === "string" && payload.queueEntryId.length > 0) {
             handler(payload.queueEntryId);
@@ -655,6 +726,10 @@ export const nativeBridge: NativeBridge = {
       }
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.notifyClipMuteToggle(mediaId);
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(OVERLAY_CLIP_MUTE_BROADCAST_CHANNEL);
       channel.postMessage({ mediaId });
@@ -667,6 +742,16 @@ export const nativeBridge: NativeBridge = {
       return subscribeTauriEvent<{ mediaId?: unknown }>(
         OVERLAY_CLIP_MUTE_EVENT,
         MAIN_WINDOW_LABEL,
+        (payload) => {
+          if (typeof payload?.mediaId === "string" && payload.mediaId.length > 0) {
+            handler(payload.mediaId);
+          }
+        },
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<{ mediaId?: unknown }>(
+        OVERLAY_CLIP_MUTE_EVENT,
         (payload) => {
           if (typeof payload?.mediaId === "string" && payload.mediaId.length > 0) {
             handler(payload.mediaId);
@@ -695,6 +780,10 @@ export const nativeBridge: NativeBridge = {
       await invoke<void>("push_subscribe_overlay", { payload });
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.pushSubscribeOverlay(payload);
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL);
       channel.postMessage({ type: "trigger", payload });
@@ -709,6 +798,10 @@ export const nativeBridge: NativeBridge = {
       } catch {
         // Ignore if subscribe overlay is already closing or unavailable.
       }
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.hideSubscribeOverlay();
       return;
     }
     if (typeof BroadcastChannel !== "undefined") {
@@ -739,6 +832,17 @@ export const nativeBridge: NativeBridge = {
       return subscribeTauriEvent<SubscribeOverlayTrigger>(
         SUBSCRIBE_OVERLAY_TRIGGER_EVENT,
         targetLabel,
+        (payload) => {
+          if (payload && typeof payload.id === "number") {
+            handler(payload);
+          }
+        },
+        onReady,
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<SubscribeOverlayTrigger>(
+        SUBSCRIBE_OVERLAY_TRIGGER_EVENT,
         (payload) => {
           if (payload && typeof payload.id === "number") {
             handler(payload);
@@ -778,6 +882,12 @@ export const nativeBridge: NativeBridge = {
         () => handler(),
       );
     }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<unknown>(
+        SUBSCRIBE_OVERLAY_CLEAR_EVENT,
+        () => handler(),
+      );
+    }
     if (typeof BroadcastChannel === "undefined") {
       return () => {};
     }
@@ -800,6 +910,10 @@ export const nativeBridge: NativeBridge = {
       await invoke<void>("push_chat_overlay_message", { payload: message });
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.pushChatOverlay(message);
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
       channel.postMessage({ type: "message", message });
@@ -810,6 +924,10 @@ export const nativeBridge: NativeBridge = {
   async hideChatOverlay() {
     if (isTauriEnvironment()) {
       await invoke<void>("hide_chat_overlay");
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.hideChatOverlay();
       return;
     }
     if (typeof BroadcastChannel !== "undefined") {
@@ -858,6 +976,13 @@ export const nativeBridge: NativeBridge = {
         onReady,
       );
     }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<ChatMessage>(
+        CHAT_OVERLAY_MESSAGE_EVENT,
+        handler,
+        onReady,
+      );
+    }
     if (typeof BroadcastChannel === "undefined") {
       onReady?.();
       return () => {};
@@ -887,6 +1012,11 @@ export const nativeBridge: NativeBridge = {
           handler();
         },
       );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<unknown>(CHAT_OVERLAY_CLEAR_EVENT, () => {
+        handler();
+      });
     }
     if (typeof BroadcastChannel === "undefined") {
       return () => {};
@@ -925,6 +1055,10 @@ export const nativeBridge: NativeBridge = {
       await invoke<void>("push_chat_overlay_live_voice", { payload: event });
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.pushChatLiveVoice(event);
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(CHAT_OVERLAY_BROADCAST_CHANNEL);
       channel.postMessage({ type: "live_voice", event });
@@ -945,6 +1079,13 @@ export const nativeBridge: NativeBridge = {
       return subscribeTauriEvent<LiveVoiceOverlayEvent>(
         CHAT_OVERLAY_LIVE_VOICE_EVENT,
         targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<LiveVoiceOverlayEvent>(
+        CHAT_OVERLAY_LIVE_VOICE_EVENT,
         handler,
         onReady,
       );
@@ -973,6 +1114,10 @@ export const nativeBridge: NativeBridge = {
       await invoke<void>("push_toast_overlay", { payload: toast });
       return;
     }
+    if (isAndroidRuntime()) {
+      await androidBridge.pushToastOverlay(toast);
+      return;
+    }
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(TOAST_OVERLAY_BROADCAST_CHANNEL);
       channel.postMessage({ type: "push", toast });
@@ -983,6 +1128,10 @@ export const nativeBridge: NativeBridge = {
   async hidePresenceToastOverlay() {
     if (isTauriEnvironment()) {
       await invoke<void>("hide_toast_overlay");
+      return;
+    }
+    if (isAndroidRuntime()) {
+      await androidBridge.hideToastOverlay();
       return;
     }
     if (typeof BroadcastChannel !== "undefined") {
@@ -1005,6 +1154,13 @@ export const nativeBridge: NativeBridge = {
       return subscribeTauriEvent<PresenceToastPayload>(
         TOAST_OVERLAY_PUSH_EVENT,
         targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<PresenceToastPayload>(
+        TOAST_OVERLAY_PUSH_EVENT,
         handler,
         onReady,
       );
@@ -1038,6 +1194,11 @@ export const nativeBridge: NativeBridge = {
           handler();
         },
       );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<unknown>(TOAST_OVERLAY_CLEAR_EVENT, () => {
+        handler();
+      });
     }
     if (typeof BroadcastChannel === "undefined") {
       return () => {};
@@ -1233,6 +1394,86 @@ export const nativeBridge: NativeBridge = {
       return { supported: false, enabled: false, targets: [] };
     }
     return invoke<ContextMenuStatus>("set_context_menu_enabled", { enabled });
+  },
+
+  isAndroidRuntime() {
+    return isAndroidRuntime();
+  },
+
+  async getAndroidOverlayPermission() {
+    if (!isAndroidRuntime()) {
+      return false;
+    }
+    return androidBridge.checkOverlayPermission();
+  },
+
+  async requestAndroidOverlayPermission() {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.requestOverlayPermission();
+  },
+
+  async requestAndroidRuntimePermissions() {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.requestRuntimePermissions();
+  },
+
+  async openAndroidBatterySettings() {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.openBatterySettings();
+  },
+
+  async setAndroidRadioServiceState(state) {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.setRadioServiceState(state);
+  },
+
+  async stopAndroidRadioService() {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.stopRadioService();
+  },
+
+  async postMobileNotification(payload) {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.postNotification(payload);
+  },
+
+  onAndroidRadioAction(handler) {
+    if (!isAndroidRuntime()) {
+      return () => {};
+    }
+    return subscribeAndroidEvent<AndroidRadioActionEvent>("radio:action", handler);
+  },
+
+  onIncomingAndroidShare(handler) {
+    if (!isAndroidRuntime()) {
+      return () => {};
+    }
+    const unsub = subscribeAndroidEvent<IncomingAndroidShare>("share:incoming", handler);
+    void androidBridge.consumePendingShare().then((pending) => {
+      if (pending) {
+        handler(pending);
+      }
+    });
+    return unsub;
+  },
+
+  async triggerHaptic(style) {
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.triggerHaptic(style);
   },
 };
 

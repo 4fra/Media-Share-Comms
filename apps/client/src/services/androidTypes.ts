@@ -1,0 +1,101 @@
+import type {
+  ActivePresenceStatus,
+  ChatMessage,
+  PlaybackPayload,
+} from "@media-share/shared";
+
+export type HapticStyle = "tick" | "click" | "heavy" | "error";
+
+export type AndroidRadioMode = "hud" | "background" | "dnd" | "off";
+
+export interface AndroidRadioServiceState {
+  active: boolean;
+  roomName: string;
+  presence: ActivePresenceStatus;
+  overlayEnabled: boolean;
+  mode: AndroidRadioMode;
+}
+
+export interface MobileNotificationPayload {
+  id: string;
+  channel: "chat" | "media" | "presence";
+  title: string;
+  body: string;
+  silent?: boolean;
+}
+
+export type IncomingAndroidShare =
+  | { kind: "text"; text: string }
+  | { kind: "file"; name: string; mimeType: string; base64Data: string };
+
+export type AndroidRadioActionEvent =
+  | { type: "toggle_overlay" }
+  | { type: "toggle_dnd" }
+  | { type: "power_off" }
+  | { type: "focus_main" }
+  | { type: "overlay_dismissed"; queueEntryId?: string };
+
+export interface RadioBridgeNativePlugin {
+  checkOverlayPermission(): Promise<{ granted: boolean }>;
+  requestOverlayPermission(): Promise<void>;
+  requestRuntimePermissions(): Promise<void>;
+  openBatterySettings(): Promise<void>;
+  startRadioService(state: AndroidRadioServiceState): Promise<void>;
+  updateRadioService(state: AndroidRadioServiceState): Promise<void>;
+  stopRadioService(): Promise<void>;
+  postNotification(payload: MobileNotificationPayload): Promise<void>;
+  triggerHaptic(options: { style: HapticStyle }): Promise<void>;
+  consumePendingShare(): Promise<{ share: IncomingAndroidShare | null }>;
+  showOverlay(options: { payload: PlaybackPayload }): Promise<void>;
+  hideOverlay(options: { expectedQueueEntryId?: string | null }): Promise<void>;
+  moveOverlayBy(options: { deltaX: number; deltaY: number }): Promise<void>;
+  resizeOverlay(options: { width: number; height: number }): Promise<void>;
+  sendOverlayCommand(options: { command: unknown }): Promise<void>;
+  notifyOverlayPresented(options: { queueEntryId: string }): Promise<void>;
+  notifyClipMuteToggle(options: { mediaId: string }): Promise<void>;
+  pushChatOverlay(options: { payload: ChatMessage }): Promise<void>;
+  hideChatOverlay(): Promise<void>;
+  pushChatLiveVoice(options: { payload: unknown }): Promise<void>;
+  pushToastOverlay(options: { payload: unknown }): Promise<void>;
+  hideToastOverlay(): Promise<void>;
+  pushSubscribeOverlay(options: { payload: unknown }): Promise<void>;
+  hideSubscribeOverlay(): Promise<void>;
+}
+
+declare global {
+  interface Window {
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      getPlatform?: () => string;
+      Plugins?: {
+        RadioBridge?: RadioBridgeNativePlugin;
+      };
+    };
+    __MSC_ANDROID_EVENT__?: (channel: string, payload: unknown) => void;
+    __MSC_OVERLAY_HOST__?: {
+      moveOverlayBy?: (deltaX: number, deltaY: number) => void;
+      hideOverlay?: (queueEntryId: string) => void;
+      notifyOverlayPresented?: (queueEntryId: string) => void;
+      notifyClipMuteToggle?: (mediaId: string) => void;
+      resizeOverlay?: (width: number, height: number) => void;
+    };
+  }
+}
+
+export function computeAndroidRadioMode(params: {
+  active: boolean;
+  presence: ActivePresenceStatus;
+  overlayEnabled: boolean;
+  overlayPermitted: boolean;
+}): AndroidRadioMode {
+  if (!params.active) {
+    return "off";
+  }
+  if (params.presence === "afk") {
+    return "dnd";
+  }
+  if (params.overlayEnabled && params.overlayPermitted) {
+    return "hud";
+  }
+  return "background";
+}

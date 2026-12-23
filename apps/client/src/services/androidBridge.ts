@@ -1,0 +1,230 @@
+import type { ChatMessage, PlaybackPayload } from "@media-share/shared";
+import type {
+  AndroidRadioActionEvent,
+  AndroidRadioMode,
+  AndroidRadioServiceState,
+  HapticStyle,
+  IncomingAndroidShare,
+  MobileNotificationPayload,
+  RadioBridgeNativePlugin,
+} from "./androidTypes";
+import { computeAndroidRadioMode } from "./androidTypes";
+
+export type {
+  AndroidRadioActionEvent,
+  AndroidRadioMode,
+  AndroidRadioServiceState,
+  HapticStyle,
+  IncomingAndroidShare,
+  MobileNotificationPayload,
+};
+export { computeAndroidRadioMode };
+
+type EventListener = (payload: unknown) => void;
+
+const listenersByChannel = new Map<string, Set<EventListener>>();
+
+function ensureEventDispatcher(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.__MSC_ANDROID_EVENT__ = (channel: string, payload: unknown) => {
+    const listeners = listenersByChannel.get(channel);
+    if (!listeners) {
+      return;
+    }
+    for (const listener of listeners) {
+      try {
+        listener(payload);
+      } catch (err) {
+        console.error(`[androidBridge] Listener error on "${channel}":`, err);
+      }
+    }
+  };
+}
+
+export function subscribeAndroidEvent<T>(
+  channel: string,
+  handler: (payload: T) => void,
+  onReady?: () => void,
+): () => void {
+  ensureEventDispatcher();
+  let set = listenersByChannel.get(channel);
+  if (!set) {
+    set = new Set();
+    listenersByChannel.set(channel, set);
+  }
+  const wrapped: EventListener = (payload) => {
+    handler(payload as T);
+  };
+  set.add(wrapped);
+  onReady?.();
+  return () => {
+    const current = listenersByChannel.get(channel);
+    if (!current) {
+      return;
+    }
+    current.delete(wrapped);
+    if (current.size === 0) {
+      listenersByChannel.delete(channel);
+    }
+  };
+}
+
+function getPlugin(): RadioBridgeNativePlugin | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  return window.Capacitor?.Plugins?.RadioBridge ?? null;
+}
+
+export const androidBridge = {
+  async checkOverlayPermission(): Promise<boolean> {
+    const plugin = getPlugin();
+    if (!plugin) {
+      return false;
+    }
+    try {
+      const result = await plugin.checkOverlayPermission();
+      return Boolean(result?.granted);
+    } catch {
+      return false;
+    }
+  },
+
+  async requestOverlayPermission(): Promise<void> {
+    await getPlugin()?.requestOverlayPermission();
+  },
+
+  async requestRuntimePermissions(): Promise<void> {
+    await getPlugin()?.requestRuntimePermissions();
+  },
+
+  async openBatterySettings(): Promise<void> {
+    await getPlugin()?.openBatterySettings();
+  },
+
+  async setRadioServiceState(state: AndroidRadioServiceState): Promise<void> {
+    const plugin = getPlugin();
+    if (!plugin) {
+      return;
+    }
+    if (!state.active) {
+      await plugin.stopRadioService();
+      return;
+    }
+    await plugin.updateRadioService(state);
+  },
+
+  async stopRadioService(): Promise<void> {
+    await getPlugin()?.stopRadioService();
+  },
+
+  async postNotification(payload: MobileNotificationPayload): Promise<void> {
+    await getPlugin()?.postNotification(payload);
+  },
+
+  async triggerHaptic(style: HapticStyle): Promise<void> {
+    try {
+      await getPlugin()?.triggerHaptic({ style });
+    } catch {
+      // Ignore haptic failures on devices without vibrator support.
+    }
+  },
+
+  async consumePendingShare(): Promise<IncomingAndroidShare | null> {
+    const plugin = getPlugin();
+    if (!plugin) {
+      return null;
+    }
+    try {
+      const res = await plugin.consumePendingShare();
+      return res?.share ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  async showOverlay(payload: PlaybackPayload): Promise<void> {
+    await getPlugin()?.showOverlay({ payload });
+  },
+
+  async hideOverlay(expectedQueueEntryId?: string): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.hideOverlay) {
+      host.hideOverlay(expectedQueueEntryId ?? "");
+      return;
+    }
+    await getPlugin()?.hideOverlay({
+      expectedQueueEntryId: expectedQueueEntryId ?? null,
+    });
+  },
+
+  async moveOverlayBy(deltaX: number, deltaY: number): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.moveOverlayBy) {
+      host.moveOverlayBy(deltaX, deltaY);
+      return;
+    }
+    await getPlugin()?.moveOverlayBy({ deltaX, deltaY });
+  },
+
+  async resizeOverlay(width: number, height: number): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.resizeOverlay) {
+      host.resizeOverlay(width, height);
+      return;
+    }
+    await getPlugin()?.resizeOverlay({ width, height });
+  },
+
+  async sendOverlayCommand(command: unknown): Promise<void> {
+    await getPlugin()?.sendOverlayCommand({ command });
+  },
+
+  async notifyOverlayPresented(queueEntryId: string): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.notifyOverlayPresented) {
+      host.notifyOverlayPresented(queueEntryId);
+      return;
+    }
+    await getPlugin()?.notifyOverlayPresented({ queueEntryId });
+  },
+
+  async notifyClipMuteToggle(mediaId: string): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.notifyClipMuteToggle) {
+      host.notifyClipMuteToggle(mediaId);
+      return;
+    }
+    await getPlugin()?.notifyClipMuteToggle({ mediaId });
+  },
+
+  async pushChatOverlay(payload: ChatMessage): Promise<void> {
+    await getPlugin()?.pushChatOverlay({ payload });
+  },
+
+  async hideChatOverlay(): Promise<void> {
+    await getPlugin()?.hideChatOverlay();
+  },
+
+  async pushChatLiveVoice(payload: unknown): Promise<void> {
+    await getPlugin()?.pushChatLiveVoice({ payload });
+  },
+
+  async pushToastOverlay(payload: unknown): Promise<void> {
+    await getPlugin()?.pushToastOverlay({ payload });
+  },
+
+  async hideToastOverlay(): Promise<void> {
+    await getPlugin()?.hideToastOverlay();
+  },
+
+  async pushSubscribeOverlay(payload: unknown): Promise<void> {
+    await getPlugin()?.pushSubscribeOverlay({ payload });
+  },
+
+  async hideSubscribeOverlay(): Promise<void> {
+    await getPlugin()?.hideSubscribeOverlay();
+  },
+};
