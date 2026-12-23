@@ -389,6 +389,9 @@ export function WalkieTalkieShell({
   };
 
   const toggleAntennaDetached = () => {
+    if (isAndroid) {
+      return;
+    }
     const current = antennaRef.current;
     const mount = antennaMountPosition(current.mastHeight);
     const next: AntennaState = current.detached
@@ -405,7 +408,7 @@ export function WalkieTalkieShell({
   };
 
   const handleAntennaPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
+    if (isAndroid || event.button !== 0) {
       return;
     }
     event.preventDefault();
@@ -489,6 +492,9 @@ export function WalkieTalkieShell({
   };
 
   const handleAntennaDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (isAndroid) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const current = antennaRef.current;
@@ -512,6 +518,9 @@ export function WalkieTalkieShell({
   };
 
   const handleAntennaKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isAndroid) {
+      return;
+    }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       toggleAntennaDetached();
@@ -576,18 +585,28 @@ export function WalkieTalkieShell({
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
 
+  const isAntennaDetached = !isAndroid && antenna.detached;
+
   const renderAntenna = (floating: boolean) => (
     <div
       className={`hw-wt-antenna${
         floating ? " hw-wt-antenna--floating" : ""
       }`}
       style={floating ? { left: antenna.x, top: antenna.y } : undefined}
-      role="button"
-      tabIndex={0}
-      aria-label="Antena — przeciągnij w górę lub w dół, aby wysunąć albo schować; PPM, aby odkręcić lub przykręcić"
-      title={`${connectionTelemetry} · Przeciągnij: wysuń/schowaj · 2× klik: maks./domyślna · PPM: ${
-        antenna.detached ? "przykręć" : "odkręć"
-      } antenę`}
+      role={isAndroid ? undefined : "button"}
+      tabIndex={isAndroid ? -1 : 0}
+      aria-label={
+        isAndroid
+          ? "Antena — status połączenia"
+          : "Antena — przeciągnij w górę lub w dół, aby wysunąć albo schować; PPM, aby odkręcić lub przykręcić"
+      }
+      title={
+        isAndroid
+          ? connectionTelemetry
+          : `${connectionTelemetry} · Przeciągnij: wysuń/schowaj · 2× klik: maks./domyślna · PPM: ${
+              antenna.detached ? "przykręć" : "odkręć"
+            } antenę`
+      }
       onPointerDown={handleAntennaPointerDown}
       onPointerMove={handleAntennaPointerMove}
       onPointerUp={handleAntennaPointerEnd}
@@ -595,7 +614,9 @@ export function WalkieTalkieShell({
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        toggleAntennaDetached();
+        if (!isAndroid) {
+          toggleAntennaDetached();
+        }
       }}
       onDoubleClick={handleAntennaDoubleClick}
       onKeyDown={handleAntennaKeyDown}
@@ -621,7 +642,7 @@ export function WalkieTalkieShell({
     <div className="hw-wt-shell" ref={shellRef}>
       {/* Top 180px transparent zone: slim whip antenna + two working rotary knobs (VOL & SFX) */}
       <div className="hw-wt-top-zone">
-        {antenna.detached ? (
+        {isAntennaDetached ? (
           <div className="hw-wt-antenna-socket" aria-hidden="true" />
         ) : (
           renderAntenna(false)
@@ -1085,7 +1106,7 @@ export function WalkieTalkieShell({
         />
       </div>
 
-      {antenna.detached && renderAntenna(true)}
+      {isAntennaDetached && renderAntenna(true)}
     </div>
   );
 }
