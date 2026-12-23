@@ -185,6 +185,16 @@ class RadioBridgePlugin : Plugin() {
         call.resolve()
     }
 
+    @PluginMethod
+    fun setOverlayScale(call: PluginCall) {
+        val raw = call.getDouble("scale", OverlayBounds.DEFAULT_HUD_SCALE.toDouble())
+            ?: OverlayBounds.DEFAULT_HUD_SCALE.toDouble()
+        val scale = OverlayBounds.clampHudScale(raw.toFloat())
+        OverlayPrefs.saveHudScale(context, scale)
+        RadioForegroundService.overlays?.setHudScale(scale)
+        call.resolve()
+    }
+
     private fun ensureOverlayManager(): OverlayWindowManager {
         if (!RadioForegroundService.isRunning) {
             RadioForegroundService.startOrUpdate(

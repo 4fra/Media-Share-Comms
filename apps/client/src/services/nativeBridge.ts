@@ -23,7 +23,13 @@ import type {
   MobileNotificationPayload,
 } from "./androidBridge";
 import { isAndroidRuntime } from "./platform";
-import { clampUiScale, loadUiScale, saveUiScale } from "./storage";
+import {
+  clampAndroidHudScale,
+  clampUiScale,
+  loadUiScale,
+  saveAndroidHudScale,
+  saveUiScale,
+} from "./storage";
 import type { AeroTheme } from "./storage";
 
 export type {
@@ -256,6 +262,8 @@ export interface NativeBridge {
   postMobileNotification(payload: MobileNotificationPayload): Promise<void>;
   onAndroidRadioAction(handler: (event: AndroidRadioActionEvent) => void): Unsubscribe;
   onIncomingAndroidShare(handler: (share: IncomingAndroidShare) => void): Unsubscribe;
+  setAndroidHudScale(scale: number): Promise<void>;
+  onAndroidHudScaleChange(handler: (scale: number) => void): Unsubscribe;
   triggerHaptic(style: HapticStyle): Promise<void>;
 }
 
@@ -398,6 +406,10 @@ export const nativeBridge: NativeBridge = {
     if (isTauriEnvironment()) {
       await invoke<void>("set_ui_scale", { scale: clamped });
       saveUiScale(clamped);
+      return;
+    }
+    if (isAndroidRuntime()) {
+      // Android main transceiver never scales with desktop uiScale; overlays use androidHudScale.
       return;
     }
     saveUiScale(clamped);
@@ -1467,6 +1479,26 @@ export const nativeBridge: NativeBridge = {
       }
     });
     return unsub;
+  },
+
+  async setAndroidHudScale(scale) {
+    const clamped = clampAndroidHudScale(scale);
+    saveAndroidHudScale(clamped);
+    if (!isAndroidRuntime()) {
+      return;
+    }
+    await androidBridge.setOverlayScale(clamped);
+  },
+
+  onAndroidHudScaleChange(handler) {
+    if (!isAndroidRuntime()) {
+      return () => {};
+    }
+    return subscribeAndroidEvent<{ scale?: unknown }>("ui:hud_scale", (payload) => {
+      if (typeof payload?.scale === "number" && Number.isFinite(payload.scale)) {
+        handler(clampAndroidHudScale(payload.scale));
+      }
+    });
   },
 
   async triggerHaptic(style) {

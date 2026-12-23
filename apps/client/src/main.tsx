@@ -1,7 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { applyDocumentTheme, loadTheme } from "./services/storage";
-import { isAndroidRuntime } from "./services/platform";
+import {
+  applyDocumentTheme,
+  clampAndroidHudScale,
+  loadAndroidHudScale,
+  loadTheme,
+} from "./services/storage";
+import { isAndroidMobile, isAndroidOverlayWebview, isAndroidRuntime } from "./services/platform";
 import "./styles/linux-performance.css";
 
 const rootEl = document.getElementById("root");
@@ -53,8 +58,41 @@ async function setupMainWindowVisibilityClass() {
   }
 }
 
+async function setupAndroidHudScale(mode: string | null) {
+  if (!isAndroidRuntime()) {
+    return;
+  }
+  const applyScale = (rawScale: number) => {
+    const scale = clampAndroidHudScale(rawScale);
+    document.documentElement.style.setProperty("--android-hud-scale", String(scale));
+    if (
+      mode === "chat-overlay" ||
+      mode === "toast-overlay" ||
+      mode === "subscribe-overlay"
+    ) {
+      document.documentElement.style.zoom = String(scale);
+    } else if (mode === "overlay") {
+      // Native WindowManager resizes the media window itself; keep chrome sharp.
+      document.documentElement.style.zoom = "";
+    }
+  };
+
+  if (isAndroidOverlayWebview() && mode !== null) {
+    applyScale(loadAndroidHudScale());
+    const { nativeBridge } = await import("./services/nativeBridge");
+    nativeBridge.onAndroidHudScaleChange(applyScale);
+    return;
+  }
+
+  if (isAndroidMobile() && mode === null) {
+    // Ensure the main walkie-talkie window is never zoomed by desktop uiScale.
+    document.documentElement.style.zoom = "";
+  }
+}
+
 async function bootstrap() {
   applyDocumentTheme(loadTheme());
+  void setupAndroidHudScale(winMode);
 
   if (winMode === "overlay") {
     document.body.classList.add("overlay-mode");

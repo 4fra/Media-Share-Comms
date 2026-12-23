@@ -61,6 +61,7 @@ export interface RadioBridgeNativePlugin {
   hideToastOverlay(): Promise<void>;
   pushSubscribeOverlay(options: { payload: unknown }): Promise<void>;
   hideSubscribeOverlay(): Promise<void>;
+  setOverlayScale(options: { scale: number }): Promise<void>;
 }
 
 declare global {

@@ -23,6 +23,9 @@ class OverlayWindowManager(private val context: Context) {
     private val subscribeSlot = OverlaySlot(context, windowManager, "subscribe-overlay")
     private var subscribeCleanupRunnable: Runnable? = null
 
+    private var hudScale: Float = OverlayPrefs.loadHudScale(context)
+    private var lastMediaAspect: Pair<Int, Int> = 16 to 9
+
     private fun canDraw(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
 
@@ -41,6 +44,28 @@ class OverlayWindowManager(private val context: Context) {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    private fun chatHeightPx(): Int = dp((340 * hudScale).toInt().coerceIn(140, 460))
+    private fun toastHeightPx(): Int = dp((180 * hudScale).toInt().coerceIn(90, 260))
+
+    fun setHudScale(scale: Float) = runOnMain {
+        val clamped = OverlayBounds.clampHudScale(scale)
+        hudScale = clamped
+        OverlayPrefs.saveHudScale(context, clamped)
+
+        val (screenW, screenH) = screenSize()
+        if (mediaSlot.isAttached()) {
+            applyMediaSize(lastMediaAspect.first, lastMediaAspect.second, screenW, screenH)
+        }
+        updateSlotHeight(chatSlot, chatHeightPx(), "chat")
+        updateSlotHeight(toastSlot, toastHeightPx(), "toast")
+
+        val payload = JSONObject().put("scale", clamped.toDouble()).toString()
+        mediaSlot.dispatchIfReady("ui:hud_scale", payload)
+        chatSlot.dispatchIfReady("ui:hud_scale", payload)
+        toastSlot.dispatchIfReady("ui:hud_scale", payload)
+        subscribeSlot.dispatchIfReady("ui:hud_scale", payload)
+    }
+
     fun showMediaOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
         ensureMediaSlot()
@@ -49,6 +74,7 @@ class OverlayWindowManager(private val context: Context) {
             .put("payload", JSONObject(payloadJson))
             .toString()
         mediaSlot.dispatch("overlay:command", command)
+        mediaSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         mediaSlot.webView?.visibility = View.VISIBLE
     }
 
@@ -90,12 +116,17 @@ class OverlayWindowManager(private val context: Context) {
     }
 
     fun resizeMediaOverlay(width: Int, height: Int) = runOnMain {
-        val view = mediaSlot.webView ?: return@runOnMain
-        val params = mediaSlot.layoutParams ?: return@runOnMain
+        lastMediaAspect = width.coerceAtLeast(1) to height.coerceAtLeast(1)
         val (screenW, screenH) = screenSize()
-        val (fitW, fitH) = OverlayBounds.computeFittedSize(width, height, screenW, screenH)
+        applyMediaSize(lastMediaAspect.first, lastMediaAspect.second, screenW, screenH)
+    }
+
+    private fun applyMediaSize(width: Int, height: Int, screenW: Int, screenH: Int) {
+        val view = mediaSlot.webView ?: return
+        val params = mediaSlot.layoutParams ?: return
+        val (fitW, fitH) = OverlayBounds.computeFittedSize(width, height, screenW, screenH, hudScale)
         params.width = fitW
-        params.height = fitH + dp(36)
+        params.height = fitH + dp(32)
         params.x = OverlayBounds.clampCoordinate(params.x, params.width, screenW, 8)
         params.y = OverlayBounds.clampCoordinate(params.y, params.height, screenH, 24)
         try {
@@ -105,15 +136,28 @@ class OverlayWindowManager(private val context: Context) {
         }
     }
 
+    private fun updateSlotHeight(slot: OverlaySlot, heightPx: Int, label: String) {
+        val view = slot.webView ?: return
+        val params = slot.layoutParams ?: return
+        params.height = heightPx
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (err: Exception) {
+            Log.e("OverlayWindowManager", "Failed to scale $label overlay layout", err)
+        }
+    }
+
     fun pushChatOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
-        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, dp(340), Gravity.TOP or Gravity.END, 0, dp(52)))
+        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
+        chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         chatSlot.dispatch("chat_overlay:message", payloadJson)
     }
 
     fun pushChatLiveVoice(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
-        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, dp(340), Gravity.TOP or Gravity.END, 0, dp(52)))
+        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
+        chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         chatSlot.dispatch("chat_overlay:live_voice", payloadJson)
     }
 
@@ -124,7 +168,8 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushToastOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
-        toastSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, dp(180), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(32)))
+        toastSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, toastHeightPx(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(32)))
+        toastSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         toastSlot.dispatch("toast_overlay:push", payloadJson)
     }
 
@@ -136,6 +181,7 @@ class OverlayWindowManager(private val context: Context) {
     fun pushSubscribeOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
         subscribeSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.START, 0, 0))
+        subscribeSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         subscribeSlot.dispatch("subscribe_overlay:trigger", payloadJson)
         subscribeCleanupRunnable?.let { mainHandler.removeCallbacks(it) }
         val cleanup = Runnable { hideSubscribeOverlay() }
@@ -162,8 +208,14 @@ class OverlayWindowManager(private val context: Context) {
     private fun ensureMediaSlot() {
         if (mediaSlot.isAttached()) return
         val (screenW, screenH) = screenSize()
-        val (fitW, fitH) = OverlayBounds.computeFittedSize(16, 9, screenW, screenH)
-        val totalH = fitH + dp(36)
+        val (fitW, fitH) = OverlayBounds.computeFittedSize(
+            lastMediaAspect.first,
+            lastMediaAspect.second,
+            screenW,
+            screenH,
+            hudScale,
+        )
+        val totalH = fitH + dp(32)
         val (savedX, savedY) = OverlayPrefs.loadMediaPosition(context, dp(16), dp(96))
         val params = WindowManager.LayoutParams(
             fitW,

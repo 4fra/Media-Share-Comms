@@ -32,6 +32,7 @@ const STORAGE_KEYS = {
   ttsVolume: "msc:ttsVolume",
   androidOverlayEnabled: "msc:androidOverlayEnabled",
   androidRadioActive: "msc:androidRadioActive",
+  androidHudScale: "msc:androidHudScale",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -40,6 +41,9 @@ export const DEFAULT_SFX_VOLUME = 0.75;
 export const DEFAULT_UI_SCALE = 1.0;
 export const MIN_UI_SCALE = 0.6;
 export const MAX_UI_SCALE = 1.2;
+export const DEFAULT_ANDROID_HUD_SCALE = 0.5;
+export const MIN_ANDROID_HUD_SCALE = 0.3;
+export const MAX_ANDROID_HUD_SCALE = 1.1;
 
 export type AeroTheme = "vista" | "dark";
 
@@ -610,4 +614,28 @@ export function loadAndroidRadioActive(): boolean {
 
 export function saveAndroidRadioActive(active: boolean): void {
   safeSetItem(STORAGE_KEYS.androidRadioActive, active ? "1" : "0");
+}
+
+export function clampAndroidHudScale(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_ANDROID_HUD_SCALE;
+  }
+  const clamped = Math.max(
+    MIN_ANDROID_HUD_SCALE,
+    Math.min(MAX_ANDROID_HUD_SCALE, value),
+  );
+  return Math.round(clamped * 100) / 100;
+}
+
+export function loadAndroidHudScale(): number {
+  const raw = safeGetItem(STORAGE_KEYS.androidHudScale);
+  if (raw === null) {
+    return DEFAULT_ANDROID_HUD_SCALE;
+  }
+  const parsed = Number.parseFloat(raw);
+  return clampAndroidHudScale(parsed);
+}
+
+export function saveAndroidHudScale(scale: number): void {
+  safeSetItem(STORAGE_KEYS.androidHudScale, String(clampAndroidHudScale(scale)));
 }

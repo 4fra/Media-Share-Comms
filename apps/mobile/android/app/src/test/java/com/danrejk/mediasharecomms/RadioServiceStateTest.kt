@@ -38,9 +38,20 @@ class RadioServiceStateTest {
 
     @Test
     fun computesFittedOverlaySizeForPortraitScreen() {
-        val (w, h) = OverlayBounds.computeFittedSize(1920, 1080, 1080, 2400)
-        assertEquals(734, w)
-        assertEquals(412, h)
+        val (fullW, fullH) = OverlayBounds.computeFittedSize(1920, 1080, 1080, 2400, 1.0f)
+        assertEquals(734, fullW)
+        assertEquals(412, fullH)
+
+        val (halfW, halfH) = OverlayBounds.computeFittedSize(1920, 1080, 1080, 2400, 0.5f)
+        assertEquals(367, halfW)
+        assertEquals(206, halfH)
+    }
+
+    @Test
+    fun clampsHudScaleSafely() {
+        assertEquals(0.5f, OverlayBounds.clampHudScale(Float.NaN))
+        assertEquals(0.3f, OverlayBounds.clampHudScale(0.05f))
+        assertEquals(1.1f, OverlayBounds.clampHudScale(2.5f))
     }
 
     @Test

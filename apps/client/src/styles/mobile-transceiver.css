@@ -275,7 +275,8 @@ html.msc-android body.subscribe-overlay-mode #root {
 
 html.msc-android .hud-media-dragbar {
   touch-action: none;
-  min-height: 36px;
+  min-height: 30px;
+  zoom: clamp(0.72, calc(var(--android-hud-scale, 0.5) + 0.3), 1);
 }
 
 html.msc-android .hud-preview-close-btn {

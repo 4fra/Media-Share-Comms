@@ -235,4 +235,8 @@ export const androidBridge = {
   async hideSubscribeOverlay(): Promise<void> {
     await getPlugin()?.hideSubscribeOverlay();
   },
+
+  async setOverlayScale(scale: number): Promise<void> {
+    await getPlugin()?.setOverlayScale({ scale });
+  },
 };

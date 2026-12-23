@@ -112,9 +112,11 @@ import { ServerWaiter } from "./services/serverWaiter";
 import { ttsPlayer } from "./services/ttsPlayer";
 import {
   applyDocumentTheme,
+  clampAndroidHudScale,
   clampUiScale,
   clearAuthToken,
   clearLastRoomId,
+  loadAndroidHudScale,
   loadAudioSettings,
   loadAudioTone,
   loadAndroidOverlayEnabled,
@@ -340,6 +342,9 @@ function MainApp() {
     useState<boolean>(false);
   const [androidRadioActive, setAndroidRadioActive] = useState<boolean>(() =>
     loadAndroidRadioActive(),
+  );
+  const [androidHudScale, setAndroidHudScale] = useState<number>(() =>
+    loadAndroidHudScale(),
   );
   const androidOverlayEnabledRef = useRef(androidOverlayEnabled);
   const androidOverlayPermittedRef = useRef(androidOverlayPermitted);
@@ -1501,6 +1506,19 @@ function MainApp() {
       }
     },
     [clearAllChatOverlays, clearAllLiveReceivers, stopOverlayNow],
+  );
+
+  const handleAndroidHudScaleChange = useCallback(
+    (nextScale: number) => {
+      if (!isAndroid) {
+        return;
+      }
+      const clamped = clampAndroidHudScale(nextScale);
+      setAndroidHudScale(clamped);
+      void nativeBridge.setAndroidHudScale(clamped);
+      void nativeBridge.triggerHaptic("tick");
+    },
+    [isAndroid],
   );
 
   const showUpdateFeedback = useCallback((text: string, durationMs: number) => {
@@ -3697,6 +3715,7 @@ function MainApp() {
     if (user) {
       void nativeBridge.requestAndroidRuntimePermissions();
     }
+    void nativeBridge.setAndroidHudScale(loadAndroidHudScale());
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", onVisibility);
@@ -4608,7 +4627,8 @@ function MainApp() {
                     </div>
                   </div>
 
-                  {/* Skala interfejsu */}
+                  {/* Skala interfejsu (desktop/web only; Android uses independent HUD overlay scale) */}
+                  {!isAndroid && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
                       Skala interfejsu
@@ -4688,6 +4708,7 @@ function MainApp() {
                       </span>
                     </div>
                   </div>
+                  )}
 
                   {/* Aktualizacje */}
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -4753,6 +4774,8 @@ function MainApp() {
                       radioActive={androidRadioActive}
                       overlayEnabled={androidOverlayEnabled}
                       overlayPermitted={androidOverlayPermitted}
+                      hudScale={androidHudScale}
+                      onHudScaleChange={handleAndroidHudScaleChange}
                       onToggleOverlay={handleToggleAndroidOverlay}
                       onToggleRadioPower={handleToggleAndroidRadioPower}
                       onRequestOverlayPermission={() => {

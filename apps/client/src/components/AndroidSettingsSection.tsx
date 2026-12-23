@@ -1,4 +1,9 @@
 import type { AndroidRadioMode } from "../services/androidBridge";
+import {
+  DEFAULT_ANDROID_HUD_SCALE,
+  MAX_ANDROID_HUD_SCALE,
+  MIN_ANDROID_HUD_SCALE,
+} from "../services/storage";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
 
@@ -7,6 +12,8 @@ export interface AndroidSettingsSectionProps {
   radioActive: boolean;
   overlayEnabled: boolean;
   overlayPermitted: boolean;
+  hudScale: number;
+  onHudScaleChange: (scale: number) => void;
   onToggleOverlay: () => void;
   onToggleRadioPower: () => void;
   onRequestOverlayPermission: () => void;
@@ -52,6 +59,8 @@ export function AndroidSettingsSection({
   radioActive,
   overlayEnabled,
   overlayPermitted,
+  hudScale,
+  onHudScaleChange,
   onToggleOverlay,
   onToggleRadioPower,
   onRequestOverlayPermission,
@@ -152,6 +161,61 @@ export function AndroidSettingsSection({
               </TactileKey>
             </div>
           )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, paddingTop: 4 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ fontSize: 10, color: "#d6dce2" }}>
+                Skala nakładek HUD
+              </span>
+              <span
+                style={{
+                  fontFamily: "var(--hw-font-mono)",
+                  fontSize: 10,
+                  color: "#f5a623",
+                  fontWeight: 700,
+                }}
+              >
+                {Math.round(hudScale * 100)}%
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <TactileKey
+                disabled={hudScale <= MIN_ANDROID_HUD_SCALE + 0.001}
+                onClick={() => onHudScaleChange(hudScale - 0.05)}
+                style={{ minHeight: 28, padding: "2px 9px", fontSize: 11 }}
+              >
+                −
+              </TactileKey>
+              <input
+                type="range"
+                min={Math.round(MIN_ANDROID_HUD_SCALE * 100)}
+                max={Math.round(MAX_ANDROID_HUD_SCALE * 100)}
+                step={5}
+                value={Math.round(hudScale * 100)}
+                onChange={(event) =>
+                  onHudScaleChange(Number(event.target.value) / 100)
+                }
+                aria-label="Skala nakładek HUD"
+                style={{ flex: 1, minWidth: 0, accentColor: "#f5a623" }}
+              />
+              <TactileKey
+                disabled={hudScale >= MAX_ANDROID_HUD_SCALE - 0.001}
+                onClick={() => onHudScaleChange(hudScale + 0.05)}
+                style={{ minHeight: 28, padding: "2px 9px", fontSize: 11 }}
+              >
+                +
+              </TactileKey>
+              <TactileKey
+                onClick={() => onHudScaleChange(DEFAULT_ANDROID_HUD_SCALE)}
+                style={{ minHeight: 28, padding: "2px 8px", fontSize: 9.5 }}
+              >
+                50%
+              </TactileKey>
+            </div>
+            <span style={{ fontSize: 9, color: "#8b939c", lineHeight: 1.3 }}>
+              Zmienia wyłącznie wielkość pływających nakładek (nie skaluje radia).
+            </span>
+          </div>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
             <TactileKey
