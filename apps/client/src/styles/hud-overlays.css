@@ -259,8 +259,8 @@ html.msc-android .hud-media-dragbar {
   height: 28px;
   min-height: 28px;
   max-height: 28px;
-  padding: 0 4px 0 5px;
-  gap: 4px;
+  padding: 0 3px 0 4px;
+  gap: 3px;
 }
 
 html.msc-android .hud-media-dragbar-left {
@@ -288,13 +288,17 @@ html.msc-android .hud-sender-tag {
 }
 
 html.msc-android .hud-media-dragbar-right {
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
+  overflow: visible;
 }
 
 html.msc-android .hud-timer {
   font-size: 9.5px;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 html.msc-android .hud-preview-close-btn {

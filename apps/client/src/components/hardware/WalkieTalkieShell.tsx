@@ -16,6 +16,7 @@ import type { WsConnectionStatus } from "../../services/wsClient";
 import { nativeBridge } from "../../services/nativeBridge";
 import { isAndroidMobile } from "../../services/platform";
 import { LedPip } from "./LedPip";
+import { MobileHardwareSwitches } from "./MobileHardwareSwitches";
 import { PlutometerGauge } from "./PlutometerGauge";
 import { TactileKey } from "./TactileKey";
 
@@ -803,7 +804,7 @@ export function WalkieTalkieShell({
             >
               <span
                 data-tauri-drag-region
-                className="hw-silkscreen"
+                className="hw-silkscreen hw-wt-title-brand"
                 style={{
                   color: "#c8d0d8",
                   fontSize: 10,
@@ -883,64 +884,14 @@ export function WalkieTalkieShell({
                 </TactileKey>
 
                 {isAndroid ? (
-                  <>
-                    <TactileKey
-                      type="button"
-                      variant={
-                        androidOverlayEnabled && androidOverlayPermitted
-                          ? "primary"
-                          : "default"
-                      }
-                      className="hw-wt-hud-badge"
-                      onClick={() => {
-                        void nativeBridge.triggerHaptic("click");
-                        onToggleAndroidOverlay?.();
-                      }}
-                      aria-label="Przełącz nakładki nad innymi aplikacjami"
-                      aria-pressed={androidOverlayEnabled}
-                      title={
-                        !androidOverlayPermitted
-                          ? "Brak zgody na wyświetlanie nad innymi aplikacjami"
-                          : androidOverlayEnabled
-                            ? "Nakładki HUD włączone"
-                            : "Tryb tła (Zello)"
-                      }
-                    >
-                      <LedPip
-                        state={
-                          !androidRadioActive || presence === "afk"
-                            ? "off"
-                            : androidOverlayEnabled && androidOverlayPermitted
-                              ? "green"
-                              : "amber"
-                        }
-                      />
-                      HUD
-                    </TactileKey>
-                    <TactileKey
-                      type="button"
-                      variant={androidRadioActive ? "default" : "danger"}
-                      onClick={() => {
-                        void nativeBridge.triggerHaptic("heavy");
-                        onToggleAndroidRadioPower?.();
-                      }}
-                      style={{
-                        minHeight: 36,
-                        minWidth: 36,
-                        padding: "0 8px",
-                        fontSize: 10,
-                        lineHeight: 1,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 4,
-                      }}
-                      aria-label={androidRadioActive ? "Wyłącz radio" : "Włącz radio"}
-                      title={androidRadioActive ? "Wyłącz radio w tle" : "Włącz radio w tle"}
-                    >
-                      <LedPip state={androidRadioActive ? "green" : "red"} />
-                      PWR
-                    </TactileKey>
-                  </>
+                  <MobileHardwareSwitches
+                    androidOverlayEnabled={androidOverlayEnabled}
+                    androidOverlayPermitted={androidOverlayPermitted}
+                    androidRadioActive={androidRadioActive}
+                    presence={presence}
+                    onToggleAndroidOverlay={onToggleAndroidOverlay}
+                    onToggleAndroidRadioPower={onToggleAndroidRadioPower}
+                  />
                 ) : (
                   <>
                     <TactileKey
