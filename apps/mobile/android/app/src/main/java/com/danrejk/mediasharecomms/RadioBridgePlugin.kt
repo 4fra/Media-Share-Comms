@@ -1,0 +1,229 @@
+package com.danrejk.mediasharecomms
+
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONObject
+
+@CapacitorPlugin(name = "RadioBridge")
+class RadioBridgePlugin : Plugin() {
+    override fun load() {
+        super.load()
+        activeInstance = this
+    }
+
+    override fun handleOnDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
+    fun checkOverlayPermission(call: PluginCall) {
+        call.resolve(JSObject().put("granted", DeviceHelpers.canDrawOverlays(context)))
+    }
+
+    @PluginMethod
+    fun requestOverlayPermission(call: PluginCall) {
+        DeviceHelpers.openOverlaySettings(context)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun requestRuntimePermissions(call: PluginCall) {
+        DeviceHelpers.requestRuntimePermissions(context, activity)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun openBatterySettings(call: PluginCall) {
+        DeviceHelpers.openBatterySettings(context)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun startRadioService(call: PluginCall) = updateRadioService(call)
+
+    @PluginMethod
+    fun updateRadioService(call: PluginCall) {
+        val active = call.getBoolean("active", true) ?: true
+        if (!active) {
+            RadioForegroundService.stop(context)
+            call.resolve()
+            return
+        }
+        RadioForegroundService.startOrUpdate(
+            context,
+            RadioServiceState(
+                active = true,
+                roomName = call.getString("roomName") ?: "Media Share",
+                presence = call.getString("presence") ?: "online",
+                overlayEnabled = call.getBoolean("overlayEnabled", true) ?: true,
+                mode = RadioMode.fromWire(call.getString("mode")),
+            ),
+        )
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun stopRadioService(call: PluginCall) {
+        RadioForegroundService.stop(context)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun postNotification(call: PluginCall) {
+        RadioNotificationBuilder.postEventNotification(
+            context,
+            call.getString("id") ?: System.currentTimeMillis().toString(),
+            call.getString("title") ?: "Media Share Comms",
+            call.getString("body") ?: "",
+            call.getBoolean("silent", false) ?: false,
+        )
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun triggerHaptic(call: PluginCall) {
+        DeviceHelpers.triggerHaptic(context, call.getString("style") ?: "click")
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun consumePendingShare(call: PluginCall) {
+        val pending = pendingShareJson
+        pendingShareJson = null
+        val result = JSObject()
+        result.put("share", if (pending != null) JSObject(pending.toString()) else JSONObject.NULL)
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun showOverlay(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let { ensureOverlayManager().showMediaOverlay(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun hideOverlay(call: PluginCall) {
+        RadioForegroundService.overlays?.hideMediaOverlay(call.getString("expectedQueueEntryId"))
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun moveOverlayBy(call: PluginCall) {
+        val dx = call.getDouble("deltaX", 0.0) ?: 0.0
+        val dy = call.getDouble("deltaY", 0.0) ?: 0.0
+        RadioForegroundService.overlays?.moveMediaBy(dx.toFloat(), dy.toFloat())
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun resizeOverlay(call: PluginCall) {
+        val w = call.getInt("width", 0) ?: 0
+        val h = call.getInt("height", 0) ?: 0
+        if (w > 0 && h > 0) {
+            RadioForegroundService.overlays?.resizeMediaOverlay(w, h)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun sendOverlayCommand(call: PluginCall) {
+        call.getObject("command")?.toString()?.let { RadioForegroundService.overlays?.sendMediaCommand(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun notifyOverlayPresented(call: PluginCall) = call.resolve()
+
+    @PluginMethod
+    fun notifyClipMuteToggle(call: PluginCall) = call.resolve()
+
+    @PluginMethod
+    fun pushChatOverlay(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushChatOverlay(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun hideChatOverlay(call: PluginCall) {
+        RadioForegroundService.overlays?.hideChatOverlay()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun pushChatLiveVoice(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushChatLiveVoice(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun pushToastOverlay(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushToastOverlay(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun hideToastOverlay(call: PluginCall) {
+        RadioForegroundService.overlays?.hideToastOverlay()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun pushSubscribeOverlay(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushSubscribeOverlay(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun hideSubscribeOverlay(call: PluginCall) {
+        RadioForegroundService.overlays?.hideSubscribeOverlay()
+        call.resolve()
+    }
+
+    private fun ensureOverlayManager(): OverlayWindowManager {
+        if (!RadioForegroundService.isRunning) {
+            RadioForegroundService.startOrUpdate(
+                context,
+                RadioServiceState(
+                    active = true,
+                    roomName = "Media Share",
+                    presence = "online",
+                    overlayEnabled = true,
+                    mode = RadioMode.HUD,
+                ),
+            )
+        }
+        return RadioForegroundService.overlays ?: OverlayWindowManager(context.applicationContext)
+    }
+
+    companion object {
+        @Volatile
+        private var activeInstance: RadioBridgePlugin? = null
+
+        @Volatile
+        private var pendingShareJson: JSONObject? = null
+
+        fun emitRadioAction(type: String) {
+            emitRawEvent("radio:action", JSONObject().put("type", type).toString())
+        }
+
+        fun emitShareIntent(shareJson: JSONObject) {
+            val wv = activeInstance?.bridge?.webView
+            if (wv != null) {
+                OverlayWebViewFactory.dispatchEvent(wv, "share:incoming", shareJson.toString())
+            } else {
+                pendingShareJson = shareJson
+            }
+        }
+
+        fun emitRawEvent(channel: String, payloadJson: String) {
+            val wv = activeInstance?.bridge?.webView ?: return
+            OverlayWebViewFactory.dispatchEvent(wv, channel, payloadJson)
+        }
+    }
+}
