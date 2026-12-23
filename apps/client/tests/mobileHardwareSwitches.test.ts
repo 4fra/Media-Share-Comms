@@ -1,10 +1,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { MobileHardwareSwitches } from "../src/components/hardware/MobileHardwareSwitches";
 import {
-  LiveModeSwitch,
-  MobileHardwareSwitches,
-} from "../src/components/hardware/MobileHardwareSwitches";
+  LIVE_TOGGLE_DEBOUNCE_MS,
+  LONG_PRESS_LIVE_TOGGLE_MS,
+  shouldAllowContextMenuToggle,
+} from "../src/hooks/useLongPressLiveToggle";
 
 describe("MobileHardwareSwitches", () => {
   it("renders twin vertical HUD and PWR toggle switches with silkscreen labels", () => {
@@ -42,29 +44,10 @@ describe("MobileHardwareSwitches", () => {
   });
 });
 
-describe("LiveModeSwitch", () => {
-  it("renders a vertical toggle switch and reflects is-on / is-live state", () => {
-    const offHtml = renderToStaticMarkup(
-      createElement(LiveModeSwitch, {
-        liveBroadcastMode: false,
-        onToggle: () => undefined,
-      }),
-    );
-    expect(offHtml).toContain('class="hw-vtoggle-single"');
-    expect(offHtml).toContain('class="hw-vtoggle hw-vtoggle--live"');
-    expect(offHtml).toContain('class="hw-vtoggle-bat"');
-    expect(offHtml).toContain('role="switch"');
-    expect(offHtml).toContain('aria-checked="false"');
-    expect(offHtml).not.toContain("is-live");
-
-    const onHtml = renderToStaticMarkup(
-      createElement(LiveModeSwitch, {
-        liveBroadcastMode: true,
-        onToggle: () => undefined,
-      }),
-    );
-    expect(onHtml).toContain('aria-checked="true"');
-    expect(onHtml).toContain("hw-vtoggle hw-vtoggle--live is-on is-live");
-    expect(onHtml).toContain(">LIVE<");
+describe("useLongPressLiveToggle helpers", () => {
+  it("prevents duplicate contextmenu toggles right after a long-press", () => {
+    expect(LONG_PRESS_LIVE_TOGGLE_MS).toBe(450);
+    expect(shouldAllowContextMenuToggle(1000, 1000 + LIVE_TOGGLE_DEBOUNCE_MS - 1)).toBe(false);
+    expect(shouldAllowContextMenuToggle(1000, 1000 + LIVE_TOGGLE_DEBOUNCE_MS + 1)).toBe(true);
   });
 });

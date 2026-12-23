@@ -1,10 +1,9 @@
 /* ============================================================================
  * Realistic Cast-Metal Walkie-Talkie Bat-Handle Toggle Switches
- * Shared for LIVE (PC + Android) and twin HUD / PWR header switches (Android).
+ * Twin HUD / PWR header switches on Android.
  * ========================================================================== */
 
-.hw-vtoggle-group,
-.hw-vtoggle-single {
+.hw-vtoggle-group {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -17,10 +16,6 @@
     inset 0 -1px 2px rgba(0, 0, 0, 0.8),
     0 1px 2px rgba(0, 0, 0, 0.65);
   flex-shrink: 0;
-}
-
-.hw-vtoggle-single {
-  padding: 2px 4px 2px;
 }
 
 .hw-vtoggle {
@@ -81,13 +76,6 @@
   right: -1px;
 }
 
-.hw-vtoggle--live.is-on .hw-vtoggle-guard {
-  background: linear-gradient(180deg, #9f4b46 0%, #4d2220 52%, #241110 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 165, 155, 0.42),
-    0 0 4px rgba(229, 82, 72, 0.38);
-}
-
 /* Backlit upper/lower cavity slots */
 .hw-vtoggle-slot {
   position: absolute;
@@ -113,23 +101,9 @@
   background: #d43f35;
 }
 
-.hw-vtoggle--live .hw-vtoggle-slot--top {
-  background: #ff4d42;
-}
-
-.hw-vtoggle--live .hw-vtoggle-slot--bottom {
-  background: #5d646d;
-  opacity: 0.16;
-}
-
 .hw-vtoggle.is-on:not(.is-dim) .hw-vtoggle-slot--top {
   opacity: 0.92;
   box-shadow: 0 0 7px rgba(43, 213, 118, 0.9);
-}
-
-.hw-vtoggle--live.is-on .hw-vtoggle-slot--top {
-  opacity: 1;
-  box-shadow: 0 0 9px rgba(255, 77, 66, 0.95);
 }
 
 .hw-vtoggle:not(.is-on):not(.is-dim) .hw-vtoggle-slot--bottom {
@@ -140,11 +114,6 @@
 .hw-vtoggle--pwr:not(.is-on) .hw-vtoggle-slot--bottom {
   opacity: 0.9;
   box-shadow: 0 0 6px rgba(212, 63, 53, 0.82);
-}
-
-.hw-vtoggle--live:not(.is-on) .hw-vtoggle-slot--bottom {
-  opacity: 0.18;
-  box-shadow: none;
 }
 
 /* Hexagonal chrome mounting nut + dark threaded collar bore */
@@ -200,17 +169,6 @@
   box-shadow: 0 6px 5px rgba(0, 0, 0, 0.9), inset 0 1px 2px rgba(255, 255, 255, 0.45);
 }
 
-.hw-vtoggle--live.is-on .hw-vtoggle-bat {
-  background: linear-gradient(
-    90deg,
-    #402b2a 0%,
-    #b69f9d 28%,
-    #ffeceb 50%,
-    #926f6c 72%,
-    #2b1a19 100%
-  );
-}
-
 .hw-vtoggle-tip {
   position: absolute;
   left: -1px;
@@ -254,9 +212,4 @@
   line-height: 1;
   text-transform: uppercase;
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.95);
-}
-
-.hw-vtoggle--live.is-on .hw-vtoggle-label {
-  color: #ffb8b2;
-  text-shadow: 0 0 6px rgba(255, 77, 66, 0.6), 0 1px 0 rgba(0, 0, 0, 0.95);
 }

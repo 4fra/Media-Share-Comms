@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import { CHAT_MESSAGE_MAX_LENGTH } from "@media-share/shared";
 import type { RoomSummary } from "@media-share/shared";
+import { useLongPressLiveToggle } from "../../hooks/useLongPressLiveToggle";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { TactileKey } from "../hardware/TactileKey";
-import { LiveModeSwitch } from "../hardware/MobileHardwareSwitches";
 
 export function MicGlyph({ size = 13 }: { size?: number }) {
   return (
@@ -49,7 +49,7 @@ export interface ChatComposerProps {
   roomMaxVoiceSec: number;
   onSendChatMessage: (text: string) => boolean;
   onStartVoiceRecording: () => void;
-  onToggleLiveBroadcastMode: (e: MouseEvent<HTMLButtonElement>) => void;
+  onToggleLiveMode: () => void;
 }
 
 /**
@@ -65,12 +65,14 @@ export function ChatComposer({
   roomMaxVoiceSec,
   onSendChatMessage,
   onStartVoiceRecording,
-  onToggleLiveBroadcastMode,
+  onToggleLiveMode,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const canSend = activeRoom !== null && wsStatus === "connected";
+  const micDisabled = !activeRoom || wsStatus !== "connected" || voiceSubmitting;
+  const micLiveToggle = useLongPressLiveToggle(onToggleLiveMode, micDisabled);
 
   const submitDraft = () => {
     const trimmed = draft.trim();
@@ -162,9 +164,18 @@ export function ChatComposer({
         <TactileKey
           type="button"
           className={liveBroadcastMode ? "hw-key--danger" : undefined}
-          disabled={!activeRoom || wsStatus !== "connected" || voiceSubmitting}
-          onClick={onStartVoiceRecording}
-          onContextMenu={onToggleLiveBroadcastMode}
+          disabled={micDisabled}
+          onClick={() => {
+            if (micLiveToggle.consumeLongPress()) {
+              return;
+            }
+            onStartVoiceRecording();
+          }}
+          onPointerDown={micLiveToggle.onPointerDown}
+          onPointerUp={micLiveToggle.onPointerUp}
+          onPointerCancel={micLiveToggle.onPointerCancel}
+          onPointerLeave={micLiveToggle.onPointerLeave}
+          onContextMenu={micLiveToggle.onContextMenu}
           aria-label={
             liveBroadcastMode
               ? "Nadaj głosówkę na żywo"
@@ -172,8 +183,8 @@ export function ChatComposer({
           }
           title={
             liveBroadcastMode
-              ? `Nadawaj głosówkę NA ŻYWO (maks. ${roomMaxVoiceSec}s) — PPM: przełącz tryb Live`
-              : `Nagraj głosówkę (maks. ${roomMaxVoiceSec}s) — PPM: przełącz tryb Live`
+              ? `Nadawaj głosówkę NA ŻYWO (maks. ${roomMaxVoiceSec}s) — PPM lub przytrzymaj: przełącz tryb Live`
+              : `Nagraj głosówkę (maks. ${roomMaxVoiceSec}s) — PPM lub przytrzymaj: przełącz tryb Live`
           }
           style={{
             minHeight: 30,
@@ -187,12 +198,6 @@ export function ChatComposer({
         >
           <MicGlyph size={14} />
         </TactileKey>
-
-        <LiveModeSwitch
-          liveBroadcastMode={liveBroadcastMode}
-          disabled={!activeRoom || wsStatus !== "connected" || voiceSubmitting}
-          onToggle={onToggleLiveBroadcastMode}
-        />
 
         <TactileKey
           type="submit"

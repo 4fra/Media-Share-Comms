@@ -1,8 +1,6 @@
-import type { MouseEvent } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { nativeBridge } from "../../services/nativeBridge";
 import { retroSounds } from "../../services/retroSounds";
-import { isAndroidMobile } from "../../services/platform";
 import { LedPip } from "./LedPip";
 
 export interface MobileHardwareSwitchesProps {
@@ -17,11 +15,9 @@ export interface MobileHardwareSwitchesProps {
 function VerticalToggleCore({
   label,
   ledState,
-  pulse = false,
 }: {
   label: string;
   ledState: "off" | "green" | "amber" | "red";
-  pulse?: boolean;
 }) {
   return (
     <>
@@ -39,7 +35,7 @@ function VerticalToggleCore({
       </span>
       <span className="hw-vtoggle-meta">
         <span className="hw-vtoggle-jewel">
-          <LedPip state={ledState} pulse={pulse} />
+          <LedPip state={ledState} />
         </span>
         <span className="hw-vtoggle-label">{label}</span>
       </span>
@@ -109,58 +105,5 @@ export function MobileHardwareSwitches({
         <VerticalToggleCore label="PWR" ledState={pwrLed} />
       </button>
     </div>
-  );
-}
-
-export interface LiveModeSwitchProps {
-  liveBroadcastMode: boolean;
-  disabled?: boolean;
-  onToggle: (e: MouseEvent<HTMLButtonElement>) => void;
-}
-
-/**
- * Shared cast-metal bat-handle LIVE toggle switch (PC + Android), matching the
- * HUD / PWR guarded toggles and replacing the hidden right-click gesture.
- */
-export function LiveModeSwitch({
-  liveBroadcastMode,
-  disabled = false,
-  onToggle,
-}: LiveModeSwitchProps) {
-  return (
-    <span className="hw-vtoggle-single">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={liveBroadcastMode}
-        aria-label={
-          liveBroadcastMode
-            ? "Tryb transmisji NA ŻYWO włączony"
-            : "Włącz tryb transmisji NA ŻYWO"
-        }
-        title={
-          liveBroadcastMode
-            ? "Tryb LIVE włączony — kliknij, aby wrócić do zwykłego nagrywania"
-            : "Włącz tryb LIVE (transmisja na żywo dla kamery i głosówek)"
-        }
-        disabled={disabled}
-        className={`hw-vtoggle hw-vtoggle--live${
-          liveBroadcastMode ? " is-on is-live" : ""
-        }`}
-        onClick={(e) => {
-          if (isAndroidMobile()) {
-            void nativeBridge.triggerHaptic("click");
-          }
-          retroSounds.playClick();
-          onToggle(e);
-        }}
-      >
-        <VerticalToggleCore
-          label="LIVE"
-          ledState={liveBroadcastMode ? "red" : "off"}
-          pulse={liveBroadcastMode}
-        />
-      </button>
-    </span>
   );
 }

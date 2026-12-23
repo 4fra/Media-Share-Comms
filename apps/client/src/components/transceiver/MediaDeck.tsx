@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -27,6 +26,7 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { useMediaRecorder } from "../../hooks/useMediaRecorder";
+import { useLongPressLiveToggle } from "../../hooks/useLongPressLiveToggle";
 import { isAndroidMobile } from "../../services/platform";
 import { blobToBase64 } from "../../utils/liveStreamPlayer";
 import type { LiveStreamKind } from "@media-share/shared";
@@ -44,7 +44,6 @@ import type { UploadBatchItem } from "../../utils/uploadBatch";
 import { AvatarImage } from "../AvatarImage";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
-import { LiveModeSwitch } from "../hardware/MobileHardwareSwitches";
 import { TactileKey } from "../hardware/TactileKey";
 import {
   ChannelListLcdPanel,
@@ -354,12 +353,13 @@ export function MediaDeck({
   const [stagedVoiceClip, setStagedVoiceClip] = useState<StagedVoiceClip | null>(
     null,
   );
-  const handleToggleLiveBroadcastMode = useCallback(
-    (e: MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      onLiveBroadcastModeChange(!liveBroadcastMode);
-    },
-    [liveBroadcastMode, onLiveBroadcastModeChange],
+  const handleToggleLiveMode = useCallback(() => {
+    onLiveBroadcastModeChange(!liveBroadcastMode);
+  }, [liveBroadcastMode, onLiveBroadcastModeChange]);
+
+  const recLiveToggle = useLongPressLiveToggle(
+    handleToggleLiveMode,
+    !activeRoom || mediaSubmitting,
   );
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -2918,12 +2918,21 @@ export function MediaDeck({
                         liveBroadcastMode ? " is-live" : ""
                       }`}
                       disabled={!activeRoom || mediaSubmitting}
-                      onClick={handleStartVideoRecording}
-                      onContextMenu={handleToggleLiveBroadcastMode}
+                      onClick={() => {
+                        if (recLiveToggle.consumeLongPress()) {
+                          return;
+                        }
+                        handleStartVideoRecording();
+                      }}
+                      onPointerDown={recLiveToggle.onPointerDown}
+                      onPointerUp={recLiveToggle.onPointerUp}
+                      onPointerCancel={recLiveToggle.onPointerCancel}
+                      onPointerLeave={recLiveToggle.onPointerLeave}
+                      onContextMenu={recLiveToggle.onContextMenu}
                       title={
                         liveBroadcastMode
-                          ? "Rozpocznij transmisję wideo NA ŻYWO"
-                          : "Otwórz kamerę i nagraj wiadomość wideo"
+                          ? "Rozpocznij transmisję wideo NA ŻYWO (PPM lub przytrzymaj: przełącz tryb Live)"
+                          : "Otwórz kamerę i nagraj wideo (PPM lub przytrzymaj: przełącz tryb Live)"
                       }
                       aria-label={liveBroadcastMode ? "Nadaj wideo na żywo" : "Nagraj wideo"}
                     >
@@ -2933,12 +2942,6 @@ export function MediaDeck({
                       </span>
                     </button>
                   </div>
-
-                  <LiveModeSwitch
-                    liveBroadcastMode={liveBroadcastMode}
-                    disabled={!activeRoom || mediaSubmitting}
-                    onToggle={handleToggleLiveBroadcastMode}
-                  />
 
                   <DebouncedTextInput
                     type="text"
@@ -3972,7 +3975,7 @@ export function MediaDeck({
               roomMaxVoiceSec={roomMaxVoiceSec}
               onSendChatMessage={onSendChatMessage}
               onStartVoiceRecording={handleStartVoiceRecording}
-              onToggleLiveBroadcastMode={handleToggleLiveBroadcastMode}
+              onToggleLiveMode={handleToggleLiveMode}
             />
           )}
         </div>

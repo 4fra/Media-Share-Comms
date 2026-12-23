@@ -163,28 +163,3 @@
   overflow: hidden;
   flex-shrink: 0;
 }
-
-/* Compact standalone LIVE toggle flush with the uplink bar height */
-.hw-vtoggle-single {
-  padding: 2px 4px;
-  height: 38px;
-  box-sizing: border-box;
-  justify-content: center;
-}
-.hw-vtoggle-single .hw-vtoggle { padding: 0; gap: 2px; }
-.hw-vtoggle-single .hw-vtoggle-well { width: 18px; height: 22px; }
-.hw-vtoggle-single .hw-vtoggle-guard { width: 2px; }
-.hw-vtoggle-single .hw-vtoggle-nut { width: 11px; height: 11px; }
-.hw-vtoggle-single .hw-vtoggle-bore { width: 6.5px; height: 6.5px; }
-.hw-vtoggle-single .hw-vtoggle-bat {
-  width: 6px;
-  height: 11px;
-  margin-left: -3px;
-  margin-top: -5.5px;
-  transform: translateY(4px);
-}
-.hw-vtoggle-single .hw-vtoggle.is-on .hw-vtoggle-bat { transform: translateY(-4px); }
-.hw-vtoggle-single .hw-vtoggle-tip { height: 5.5px; }
-.hw-vtoggle-single .hw-vtoggle-meta { gap: 2px; }
-.hw-vtoggle-single .hw-vtoggle-jewel { padding: 1px; }
-.hw-vtoggle-single .hw-vtoggle-label { font-size: 6.5px; letter-spacing: 0.08em; }
