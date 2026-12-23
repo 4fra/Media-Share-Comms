@@ -149,6 +149,26 @@ describe("liveFrameArchiver", () => {
       expect(videoOnly?.frameCount).toBe(2);
       expect(videoOnly?.hasAudio).toBe(false);
       expect(videoOnly!.sizeBytes).toBeGreaterThan(0);
+
+      // Concurrent archive requests serialize cleanly through the single-worker FIFO queue.
+      const q1Path = join(workDir, "queued-1.webm");
+      const q2Path = join(workDir, "queued-2.webm");
+      const [q1, q2] = await Promise.all([
+        archiveLiveFramesToWebm({
+          packets: [makeFramePacket(jpeg, 1000), makeFramePacket(jpeg, 1150)],
+          outputPath: q1Path,
+          totalDurationMs: 300,
+          tempParentDir: workDir,
+        }),
+        archiveLiveFramesToWebm({
+          packets: [makeFramePacket(jpeg, 1000), makeFramePacket(jpeg, 1150)],
+          outputPath: q2Path,
+          totalDurationMs: 300,
+          tempParentDir: workDir,
+        }),
+      ]);
+      expect(q1?.sizeBytes).toBeGreaterThan(0);
+      expect(q2?.sizeBytes).toBeGreaterThan(0);
     } finally {
       await rm(workDir, { recursive: true, force: true });
     }

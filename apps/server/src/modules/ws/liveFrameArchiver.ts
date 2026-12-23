@@ -16,6 +16,19 @@ const DEFAULT_LAST_FRAME_DURATION_MS = 100;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_STDERR_BYTES = 2 * 1024 * 1024;
 
+// Serialize live FFmpeg archiving across the server (max 1 process at a time)
+// so a small hobby VPS never spikes CPU or RAM when several broadcasts end together.
+let archiveQueue: Promise<void> = Promise.resolve();
+
+function enqueueArchiveTask<T>(task: () => Promise<T>): Promise<T> {
+  const run = archiveQueue.then(task, task);
+  archiveQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export interface RecordedLivePacket {
   buf: Buffer;
   receivedAtMs: number;
@@ -131,7 +144,13 @@ export interface ArchiveLiveFramesResult {
   hasAudio: boolean;
 }
 
-export async function archiveLiveFramesToWebm(
+export function archiveLiveFramesToWebm(
+  options: ArchiveLiveFramesOptions,
+): Promise<ArchiveLiveFramesResult | null> {
+  return enqueueArchiveTask(() => runArchiveLiveFramesToWebm(options));
+}
+
+async function runArchiveLiveFramesToWebm(
   options: ArchiveLiveFramesOptions,
 ): Promise<ArchiveLiveFramesResult | null> {
   const extracted = extractLiveFrameMedia(options.packets);
@@ -184,26 +203,28 @@ export async function archiveLiveFramesToWebm(
     }
 
     args.push(
+      "-threads",
+      "1",
       "-vf",
-      "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+      "scale='min(320,iw)':-2:flags=fast_bilinear,scale=trunc(iw/2)*2:trunc(ih/2)*2",
       "-r",
-      "12",
+      "8",
       "-c:v",
       "libvpx",
       "-deadline",
       "realtime",
       "-cpu-used",
-      "6",
+      "8",
       "-crf",
-      "36",
+      "40",
       "-b:v",
-      "300k",
+      "180k",
       "-pix_fmt",
       "yuv420p",
     );
 
     if (hasAudio) {
-      args.push("-c:a", "libopus", "-ar", "48000", "-b:a", "64k");
+      args.push("-c:a", "libopus", "-ar", "48000", "-ac", "1", "-b:a", "32k");
     } else {
       args.push("-an");
     }
