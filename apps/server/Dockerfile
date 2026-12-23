@@ -34,6 +34,8 @@ RUN pnpm --filter @media-share/shared build \
 # =============================================================================
 FROM node:22-bookworm-slim AS runtime
 
+ARG APP_VERSION=""
+ENV APP_VERSION=${APP_VERSION}
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOST=0.0.0.0
@@ -63,6 +65,7 @@ RUN groupadd --gid 1001 appgroup \
 WORKDIR /app
 
 COPY --from=builder --chown=appuser:appgroup /prod/server ./
+COPY --chown=appuser:appgroup app.json ./app.json
 
 VOLUME ["/app/storage"]
 
