@@ -22,6 +22,7 @@ class MediaOverlayPool(
         val slot: OverlaySlot,
         var lastAspect: Pair<Int, Int>,
         val slotIndex: Int,
+        var userMoved: Boolean = false,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -112,6 +113,7 @@ class MediaOverlayPool(
         val nextY = OverlayBounds.clampCoordinate(params.y + deltaY.toInt(), params.height, screenH, 24)
         params.x = nextX
         params.y = nextY
+        entry.userMoved = true
         try {
             windowManager.updateViewLayout(view, params)
         } catch (err: Exception) {
@@ -158,8 +160,24 @@ class MediaOverlayPool(
         val aspect = 16 to 9
         val (fitW, fitH) = OverlayBounds.computeFittedSize(aspect.first, aspect.second, screenW, screenH, hudScale)
         val totalH = fitH + dp(32)
-        val offset = dp(cascadeOffsetDp(slotIndex))
-        val (savedX, savedY) = OverlayPrefs.loadMediaPosition(context, dp(16), dp(96))
+        val (savedX, savedY) = OverlayPrefs.loadMediaPosition(context, dp(8), dp(48))
+        val existingRects = entries.values.mapNotNull { entry ->
+            val p = entry.slot.layoutParams ?: return@mapNotNull null
+            OverlayRect(p.x, p.y, p.width, p.height)
+        }
+        val (placedX, placedY) = OverlayPlacement.findNonOverlappingPosition(
+            width = fitW,
+            height = totalH,
+            existing = existingRects,
+            screenW = screenW,
+            screenH = screenH,
+            baseX = savedX,
+            baseY = savedY,
+            marginX = dp(8),
+            marginTop = dp(36),
+            marginBottom = dp(24),
+            gapPx = dp(8),
+        )
         val params = WindowManager.LayoutParams(
             fitW,
             totalH,
@@ -168,8 +186,8 @@ class MediaOverlayPool(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = OverlayBounds.clampCoordinate(savedX + offset, fitW, screenW, 8)
-            y = OverlayBounds.clampCoordinate(savedY + offset, totalH, screenH, 24)
+            x = placedX
+            y = placedY
         }
 
         val slot = OverlaySlot(context, windowManager, "overlay")
@@ -202,8 +220,43 @@ class MediaOverlayPool(
         )
         params.width = fitW
         params.height = fitH + dp(32)
-        params.x = OverlayBounds.clampCoordinate(params.x, params.width, screenW, 8)
-        params.y = OverlayBounds.clampCoordinate(params.y, params.height, screenH, 24)
+        val marginX = dp(8)
+        val marginTop = dp(36)
+        val marginBottom = dp(24)
+        val gapPx = dp(8)
+        if (!entry.userMoved) {
+            val otherRects = entries.values
+                .filter { it.entryId != entry.entryId }
+                .mapNotNull { other ->
+                    val p = other.slot.layoutParams ?: return@mapNotNull null
+                    OverlayRect(p.x, p.y, p.width, p.height)
+                }
+            val currentRect = OverlayRect(params.x, params.y, params.width, params.height)
+            val overlapsAny = otherRects.any { currentRect.overlapArea(it) > 0L }
+            if (overlapsAny || otherRects.isNotEmpty()) {
+                val (placedX, placedY) = OverlayPlacement.findNonOverlappingPosition(
+                    width = params.width,
+                    height = params.height,
+                    existing = otherRects,
+                    screenW = screenW,
+                    screenH = screenH,
+                    baseX = params.x,
+                    baseY = params.y,
+                    marginX = marginX,
+                    marginTop = marginTop,
+                    marginBottom = marginBottom,
+                    gapPx = gapPx,
+                )
+                params.x = placedX
+                params.y = placedY
+            } else {
+                params.x = OverlayBounds.clampCoordinate(params.x, params.width, screenW, marginX)
+                params.y = OverlayBounds.clampCoordinate(params.y, params.height, screenH, marginTop)
+            }
+        } else {
+            params.x = OverlayBounds.clampCoordinate(params.x, params.width, screenW, marginX)
+            params.y = OverlayBounds.clampCoordinate(params.y, params.height, screenH, marginTop)
+        }
         try {
             windowManager.updateViewLayout(view, params)
         } catch (err: Exception) {

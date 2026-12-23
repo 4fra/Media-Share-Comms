@@ -82,4 +82,66 @@ class RadioServiceStateTest {
         assertEquals(2, NotificationThumbnailLoader.computeInSampleSize(1920, 1080, 720, 480))
         assertEquals(4, NotificationThumbnailLoader.computeInSampleSize(3840, 2160, 720, 480))
     }
+
+    @Test
+    fun placesThreePortraitAndThreeLandscapeOverlaysWithoutOverlap() {
+        val screenW = 1216
+        val screenH = 2688
+        val marginX = 24
+        val marginTop = 108
+        val marginBottom = 72
+        val gap = 24
+
+        val portraits = mutableListOf<OverlayRect>()
+        repeat(3) {
+            val (px, py) = OverlayPlacement.findNonOverlappingPosition(
+                width = 340,
+                height = 660,
+                existing = portraits,
+                screenW = screenW,
+                screenH = screenH,
+                baseX = marginX,
+                baseY = marginTop,
+                marginX = marginX,
+                marginTop = marginTop,
+                marginBottom = marginBottom,
+                gapPx = gap,
+            )
+            portraits.add(OverlayRect(px, py, 340, 660))
+        }
+        for (i in portraits.indices) {
+            val r = portraits[i]
+            assertEquals(true, r.x >= marginX && r.right <= screenW - marginX)
+            assertEquals(true, r.y >= marginTop && r.bottom <= screenH - marginBottom)
+            for (j in i + 1 until portraits.size) {
+                assertEquals(0L, r.overlapArea(portraits[j]))
+            }
+        }
+
+        val landscapes = mutableListOf<OverlayRect>()
+        repeat(3) {
+            val (lx, ly) = OverlayPlacement.findNonOverlappingPosition(
+                width = 700,
+                height = 420,
+                existing = landscapes,
+                screenW = screenW,
+                screenH = screenH,
+                baseX = marginX,
+                baseY = marginTop,
+                marginX = marginX,
+                marginTop = marginTop,
+                marginBottom = marginBottom,
+                gapPx = gap,
+            )
+            landscapes.add(OverlayRect(lx, ly, 700, 420))
+        }
+        for (i in landscapes.indices) {
+            val r = landscapes[i]
+            assertEquals(true, r.x >= marginX && r.right <= screenW - marginX)
+            assertEquals(true, r.y >= marginTop && r.bottom <= screenH - marginBottom)
+            for (j in i + 1 until landscapes.size) {
+                assertEquals(0L, r.overlapArea(landscapes[j]))
+            }
+        }
+    }
 }
