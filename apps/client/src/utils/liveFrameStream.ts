@@ -255,8 +255,8 @@ export class LiveFrameSender {
       this.processorSource = source;
       this.processor = processor;
       this.sinkGain = sink;
-    } catch {
-      // Audio capture is optional — video frames still stream.
+    } catch (err) {
+      console.warn("[LiveFrameSender] startAudio failed:", err);
     }
   }
 

@@ -415,6 +415,7 @@ function MainApp() {
     >
   >(new Map());
   const ownLiveVoiceStreamIdsRef = useRef<Set<string>>(new Set());
+  const ownLiveVideoStreamIdsRef = useRef<Set<string>>(new Set());
 
   const activeRoom = useMemo<RoomSummary | null>(() => {
     if (!focusedRoomId) {
@@ -1183,6 +1184,7 @@ function MainApp() {
       void nativeBridge.pushChatOverlayLiveVoice({ action: "stop", streamId });
     }
     ownLiveVoiceStreamIdsRef.current.clear();
+    ownLiveVideoStreamIdsRef.current.clear();
     setBrowserLiveVoices([]);
 
     for (const streamId of liveVideoReadyIdsRef.current) {
@@ -1375,6 +1377,9 @@ function MainApp() {
         mimeType: payload.mimeType,
         ...(payload.title ? { title: payload.title } : {}),
       });
+      if (sent && payload.kind === "video") {
+        ownLiveVideoStreamIdsRef.current.add(payload.streamId);
+      }
       if (
         sent &&
         payload.kind === "audio" &&
@@ -1393,7 +1398,7 @@ function MainApp() {
             startedAtMs,
             micLevel: 0,
           });
-        } else {
+        } else if (!isAndroid) {
           const username = userRef.current.username;
           const avatarClosedUrl = userRef.current.avatarClosedUrl ?? null;
           const avatarOpenUrl = userRef.current.avatarOpenUrl ?? null;
@@ -1412,7 +1417,7 @@ function MainApp() {
       }
       return sent;
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const handleLiveChunk = useCallback(
@@ -1436,7 +1441,7 @@ function MainApp() {
             streamId: payload.streamId,
             micLevel: payload.micLevel,
           });
-        } else {
+        } else if (!isAndroid) {
           const level = payload.micLevel;
           setBrowserLiveVoices((prev) =>
             prev.map((item) =>
@@ -1458,13 +1463,14 @@ function MainApp() {
           : {}),
       });
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const handleLiveStop = useCallback(
     (streamId: string) => {
+      ownLiveVideoStreamIdsRef.current.delete(streamId);
       if (ownLiveVoiceStreamIdsRef.current.delete(streamId)) {
-        if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
+        if (isTauri) {
           void nativeBridge.pushChatOverlayLiveVoice({
             action: "stop",
             streamId,
@@ -1485,7 +1491,7 @@ function MainApp() {
         streamId,
       });
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const applyPresence = useCallback(
@@ -2558,7 +2564,9 @@ function MainApp() {
           ) {
             break;
           }
-          const isOwnStream = msg.sender.id === userRef.current?.id;
+          const isOwnLocalStream =
+            ownLiveVideoStreamIdsRef.current.has(msg.streamId) ||
+            ownLiveVoiceStreamIdsRef.current.has(msg.streamId);
           if (msg.kind === "video") {
             if (isAndroid && !canRenderAndroidOverlay()) {
               void nativeBridge.postMobileNotification({
@@ -2578,7 +2586,7 @@ function MainApp() {
               ...(roomName ? { roomName } : {}),
               queueEntryId: msg.streamId,
               clipId: msg.streamId,
-              mediaUrl: `live://${encodeURIComponent(msg.mimeType)}${isOwnStream ? "?muted=1" : ""}`,
+              mediaUrl: `live://${encodeURIComponent(msg.mimeType)}${isOwnLocalStream ? "?muted=1" : ""}`,
               mediaType: "video",
               title: msg.title ?? "Transmisja na żywo",
               durationMs: Math.min(MAX_VIDEO_DURATION_SEC * 1000, Math.max(MIN_VIDEO_DURATION_SEC * 1000, msg.maxDurationMs)),
@@ -2593,7 +2601,7 @@ function MainApp() {
             enqueueOverlayTask(async () => {
               await nativeBridge.showOverlay(payload);
             });
-          } else if (!isOwnStream) {
+          } else if (!isOwnLocalStream) {
             const existing = liveAudioReceiversRef.current.get(msg.streamId);
             if (existing) {
               existing.radioFilter?.dispose();
@@ -5059,7 +5067,7 @@ function MainApp() {
         />
       </WalkieTalkieShell>
 
-      {!isTauri && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
+      {!isTauri && !isAndroid && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
         <WalkieTalkieOverlayStack
           messages={browserChatOverlayItems}
           liveVoices={browserLiveVoices}
@@ -5086,7 +5094,7 @@ function MainApp() {
         />
       )}
 
-      {!isTauri && (
+      {!isTauri && !isAndroid && (
         <PresenceToastStack
           toasts={toasts}
           onDismiss={(id) =>
@@ -5096,6 +5104,7 @@ function MainApp() {
       )}
 
       {!isTauri &&
+        !isAndroid &&
         subscribeEffects.map((effectId) => (
           <SubscribeEffectOverlay
             key={effectId}
