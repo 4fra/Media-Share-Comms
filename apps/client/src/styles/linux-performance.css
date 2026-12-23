@@ -39,6 +39,7 @@ html.msc-linux .hud-vox-scanline {
 /* Stop continuously running animations (LED pulses, CRT sweep, blinks,
    progress slides) that would otherwise schedule a repaint on every frame. */
 html.msc-linux .hw-led-lens--pulse,
+html.msc-linux .hw-plutometer-led--connecting,
 html.msc-linux .hw-unread-tab .hw-led-lens--amber,
 html.msc-linux .hw-progress-fill--indeterminate,
 html.msc-linux .updater-progress-fill.indeterminate,
@@ -51,8 +52,44 @@ html.msc-linux .hud-vox-visualizer.is-live .hud-vox-scanline {
   animation: none !important;
 }
 
-html.msc-linux .hw-led-lens--pulse {
+html.msc-linux .hw-led-lens--pulse,
+html.msc-linux .hw-plutometer-led--connecting {
   opacity: 1;
+}
+
+/* Antenna drag/extend inside a transparent WebKitGTK window: clip-path +
+   height transition leave stale alpha pixels (smeared LEDs / ghost antenna). */
+html.msc-linux .hw-wt-antenna-mast {
+  clip-path: none !important;
+  transition: none !important;
+  width: 9px;
+  border-radius: 2px 2px 0 0;
+}
+
+html.msc-linux .hw-wt-antenna,
+html.msc-linux .hw-wt-antenna--floating {
+  will-change: auto !important;
+}
+
+/* Avoid scaling a <canvas> inside a transparent WebKitGTK overlay window;
+   frame-by-frame sprite animation still plays on the canvas itself. */
+html.msc-linux .hw-subscribe-canvas {
+  animation: none !important;
+}
+
+/* Remove per-keystroke and per-tick transitions / heavy glow shadows added
+   after the initial Linux performance pass. */
+html.msc-linux .hw-plutometer-seg,
+html.msc-linux .hw-lcd-input,
+html.msc-linux .hw-lcd-textarea {
+  transition: none !important;
+}
+
+html.msc-linux .hw-plutometer-seg.is-lit,
+html.msc-linux .hw-plutometer-led--online,
+html.msc-linux .hw-plutometer-led--connecting,
+html.msc-linux .hw-plutometer-led--offline {
+  box-shadow: none !important;
 }
 
 /* Keep the glass panels readable without their blur pass. */

@@ -2777,6 +2777,7 @@ export function MediaDeck({
                 <DebouncedTextInput
                   type="text"
                   value={linkInput}
+                  delayMs={280}
                   onValueChange={setLinkInput}
                   onImmediateValueChange={(next) => {
                     linkInputLatestRef.current = next;

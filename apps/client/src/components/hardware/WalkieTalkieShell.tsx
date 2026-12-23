@@ -316,6 +316,53 @@ export function WalkieTalkieShell({
     startPosX: number;
     startPosY: number;
   } | null>(null);
+  const antennaRafRef = useRef<number | null>(null);
+  const pendingAntennaRef = useRef<Partial<Pick<AntennaState, "mastHeight" | "x" | "y">> | null>(
+    null,
+  );
+
+  const flushPendingAntenna = () => {
+    if (antennaRafRef.current !== null) {
+      window.cancelAnimationFrame(antennaRafRef.current);
+      antennaRafRef.current = null;
+    }
+    const patch = pendingAntennaRef.current;
+    pendingAntennaRef.current = null;
+    if (!patch) {
+      return;
+    }
+    const current = antennaRef.current;
+    if (
+      (patch.mastHeight === undefined || patch.mastHeight === current.mastHeight) &&
+      (patch.x === undefined || patch.x === current.x) &&
+      (patch.y === undefined || patch.y === current.y)
+    ) {
+      return;
+    }
+    updateAntenna((prev) => ({ ...prev, ...patch }));
+  };
+
+  const scheduleAntennaPatch = (
+    patch: Partial<Pick<AntennaState, "mastHeight" | "x" | "y">>,
+  ) => {
+    pendingAntennaRef.current = { ...pendingAntennaRef.current, ...patch };
+    if (antennaRafRef.current !== null) {
+      return;
+    }
+    antennaRafRef.current = window.requestAnimationFrame(() => {
+      antennaRafRef.current = null;
+      flushPendingAntenna();
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (antennaRafRef.current !== null) {
+        window.cancelAnimationFrame(antennaRafRef.current);
+        antennaRafRef.current = null;
+      }
+    };
+  }, []);
 
   const updateAntenna = (updater: (prev: AntennaState) => AntennaState) => {
     const next = updater(antennaRef.current);
@@ -370,7 +417,7 @@ export function WalkieTalkieShell({
         drag.startMastHeight + (drag.startY - event.clientY),
       );
       if (nextHeight !== current.mastHeight) {
-        updateAntenna((prev) => ({ ...prev, mastHeight: nextHeight }));
+        scheduleAntennaPatch({ mastHeight: nextHeight });
       }
       return;
     }
@@ -389,7 +436,7 @@ export function WalkieTalkieShell({
       current.mastHeight,
     );
     if (position.x !== current.x || position.y !== current.y) {
-      updateAntenna((prev) => ({ ...prev, x: position.x, y: position.y }));
+      scheduleAntennaPatch({ x: position.x, y: position.y });
     }
   };
 
@@ -398,6 +445,7 @@ export function WalkieTalkieShell({
     if (!drag || drag.pointerId !== event.pointerId) {
       return;
     }
+    flushPendingAntenna();
     antennaDragRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
