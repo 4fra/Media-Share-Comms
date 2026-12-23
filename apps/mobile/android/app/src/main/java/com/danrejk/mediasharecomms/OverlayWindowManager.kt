@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -80,7 +81,11 @@ class OverlayWindowManager(private val context: Context) {
         val nextY = OverlayBounds.clampCoordinate(params.y + deltaY.toInt(), params.height, screenH, 24)
         params.x = nextX
         params.y = nextY
-        runCatching { windowManager.updateViewLayout(view, params) }
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (err: Exception) {
+            Log.e("OverlayWindowManager", "Failed to update media overlay layout", err)
+        }
         OverlayPrefs.saveMediaPosition(context, nextX, nextY)
     }
 
@@ -93,7 +98,11 @@ class OverlayWindowManager(private val context: Context) {
         params.height = fitH + dp(36)
         params.x = OverlayBounds.clampCoordinate(params.x, params.width, screenW, 8)
         params.y = OverlayBounds.clampCoordinate(params.y, params.height, screenH, 24)
-        runCatching { windowManager.updateViewLayout(view, params) }
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (err: Exception) {
+            Log.e("OverlayWindowManager", "Failed to resize media overlay layout", err)
+        }
     }
 
     fun pushChatOverlay(payloadJson: String) = runOnMain {

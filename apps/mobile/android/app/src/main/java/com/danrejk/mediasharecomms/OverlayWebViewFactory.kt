@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.view.ContextThemeWrapper
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -16,11 +17,12 @@ import org.json.JSONObject
 import java.io.IOException
 
 interface OverlayHostCallbacks {
-    fun onMoveOverlayBy(deltaX: Float, deltaY: Float)
-    fun onHideOverlay(queueEntryId: String)
-    fun onOverlayPresented(queueEntryId: String)
-    fun onClipMuteToggle(mediaId: String)
-    fun onResizeOverlay(width: Int, height: Int)
+    fun onOverlayReady() {}
+    fun onMoveOverlayBy(deltaX: Float, deltaY: Float) {}
+    fun onHideOverlay(queueEntryId: String) {}
+    fun onOverlayPresented(queueEntryId: String) {}
+    fun onClipMuteToggle(mediaId: String) {}
+    fun onResizeOverlay(width: Int, height: Int) {}
 }
 
 object OverlayWebViewFactory {
@@ -38,7 +40,8 @@ object OverlayWebViewFactory {
             .addPathHandler("/") { path -> servePublicAsset(context, path) }
             .build()
 
-        return WebView(context).apply {
+        val themedContext = ContextThemeWrapper(context, R.style.AppTheme)
+        return WebView(themedContext).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             isVerticalScrollBarEnabled = false
@@ -48,6 +51,7 @@ object OverlayWebViewFactory {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                @Suppress("DEPRECATION")
                 databaseEnabled = true
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = false
@@ -136,6 +140,11 @@ object OverlayWebViewFactory {
     }
 
     private class OverlayJsBridge(private val callbacks: OverlayHostCallbacks) {
+        @JavascriptInterface
+        fun onOverlayReady() {
+            callbacks.onOverlayReady()
+        }
+
         @JavascriptInterface
         fun moveOverlayBy(deltaX: Double, deltaY: Double) {
             callbacks.onMoveOverlayBy(deltaX.toFloat(), deltaY.toFloat())

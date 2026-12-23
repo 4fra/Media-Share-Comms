@@ -1,6 +1,9 @@
 package com.danrejk.mediasharecomms
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.WindowManager
 import android.webkit.WebView
 
@@ -9,6 +12,9 @@ class OverlaySlot(
     private val windowManager: WindowManager,
     private val windowParam: String,
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var fallbackReadyRunnable: Runnable? = null
+
     var webView: WebView? = null
         private set
     var layoutParams: WindowManager.LayoutParams? = null
@@ -24,18 +30,59 @@ class OverlaySlot(
         hostCallbacks: OverlayHostCallbacks? = null,
     ): WebView {
         webView?.let { return it }
-        val wv = OverlayWebViewFactory.create(context, windowParam, hostCallbacks) { readyView ->
-            ready = true
-            val queued = pending.toList()
-            pending.clear()
-            for ((channel, payload) in queued) {
-                OverlayWebViewFactory.dispatchEvent(readyView, channel, payload)
+        val wrappedCallbacks = object : OverlayHostCallbacks {
+            override fun onOverlayReady() {
+                mainHandler.post { markReady() }
+                hostCallbacks?.onOverlayReady()
             }
+
+            override fun onMoveOverlayBy(deltaX: Float, deltaY: Float) {
+                hostCallbacks?.onMoveOverlayBy(deltaX, deltaY)
+            }
+
+            override fun onHideOverlay(queueEntryId: String) {
+                hostCallbacks?.onHideOverlay(queueEntryId)
+            }
+
+            override fun onOverlayPresented(queueEntryId: String) {
+                hostCallbacks?.onOverlayPresented(queueEntryId)
+            }
+
+            override fun onClipMuteToggle(mediaId: String) {
+                hostCallbacks?.onClipMuteToggle(mediaId)
+            }
+
+            override fun onResizeOverlay(width: Int, height: Int) {
+                hostCallbacks?.onResizeOverlay(width, height)
+            }
+        }
+
+        val wv = OverlayWebViewFactory.create(context, windowParam, wrappedCallbacks) {
+            fallbackReadyRunnable?.let { mainHandler.removeCallbacks(it) }
+            val fallback = Runnable { markReady() }
+            fallbackReadyRunnable = fallback
+            mainHandler.postDelayed(fallback, 600L)
         }
         layoutParams = params
         webView = wv
-        runCatching { windowManager.addView(wv, params) }
+        try {
+            windowManager.addView(wv, params)
+        } catch (err: Exception) {
+            Log.e("OverlaySlot", "Failed to add overlay window '$windowParam'", err)
+        }
         return wv
+    }
+
+    private fun markReady() {
+        fallbackReadyRunnable?.let { mainHandler.removeCallbacks(it) }
+        fallbackReadyRunnable = null
+        val current = webView ?: return
+        ready = true
+        val queued = pending.toList()
+        pending.clear()
+        for ((channel, payload) in queued) {
+            OverlayWebViewFactory.dispatchEvent(current, channel, payload)
+        }
     }
 
     fun dispatch(channel: String, payloadJson: String) {
@@ -54,8 +101,14 @@ class OverlaySlot(
     }
 
     fun destroy() {
+        fallbackReadyRunnable?.let { mainHandler.removeCallbacks(it) }
+        fallbackReadyRunnable = null
         val view = webView ?: return
-        runCatching { windowManager.removeView(view) }
+        try {
+            windowManager.removeView(view)
+        } catch (err: Exception) {
+            Log.e("OverlaySlot", "Failed to remove overlay window '$windowParam'", err)
+        }
         runCatching {
             view.stopLoading()
             view.destroy()

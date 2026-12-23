@@ -33,7 +33,8 @@ export type AndroidRadioActionEvent =
   | { type: "toggle_dnd" }
   | { type: "power_off" }
   | { type: "focus_main" }
-  | { type: "overlay_dismissed"; queueEntryId?: string };
+  | { type: "overlay_dismissed"; queueEntryId?: string }
+  | { type: "overlay_permission_changed"; granted: boolean };
 
 export interface RadioBridgeNativePlugin {
   checkOverlayPermission(): Promise<{ granted: boolean }>;
@@ -73,6 +74,7 @@ declare global {
     };
     __MSC_ANDROID_EVENT__?: (channel: string, payload: unknown) => void;
     __MSC_OVERLAY_HOST__?: {
+      onOverlayReady?: () => void;
       moveOverlayBy?: (deltaX: number, deltaY: number) => void;
       hideOverlay?: (queueEntryId: string) => void;
       notifyOverlayPresented?: (queueEntryId: string) => void;

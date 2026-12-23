@@ -58,6 +58,14 @@ export function subscribeAndroidEvent<T>(
     handler(payload as T);
   };
   set.add(wrapped);
+  if (
+    channel === "overlay:command" ||
+    channel === "chat_overlay:message" ||
+    channel === "toast_overlay:push" ||
+    channel === "subscribe_overlay:trigger"
+  ) {
+    window.__MSC_OVERLAY_HOST__?.onOverlayReady?.();
+  }
   onReady?.();
   return () => {
     const current = listenersByChannel.get(channel);

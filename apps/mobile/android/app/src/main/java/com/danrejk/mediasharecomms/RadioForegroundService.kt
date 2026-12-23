@@ -5,24 +5,18 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 
 class RadioForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
-    private var audioManager: AudioManager? = null
-    private var focusRequest: AudioFocusRequest? = null
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         instance = this
         overlays = OverlayWindowManager(applicationContext)
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         acquireLocks()
     }
 
@@ -90,17 +84,8 @@ class RadioForegroundService : Service() {
                 acquire()
             }
         }
-        runCatching {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(attrs)
-                .build()
-            focusRequest = req
-            audioManager?.requestAudioFocus(req)
-        }
+        // Intentionally avoid holding a permanent USAGE_VOICE_COMMUNICATION AudioFocus lock
+        // while idle — on Snapdragon/Android devices it blocks WebView getUserMedia() capture.
     }
 
     private fun releaseLocks() {
@@ -108,10 +93,6 @@ class RadioForegroundService : Service() {
             if (wifiLock?.isHeld == true) wifiLock?.release()
         }
         wifiLock = null
-        runCatching {
-            focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
-        }
-        focusRequest = null
     }
 
     companion object {

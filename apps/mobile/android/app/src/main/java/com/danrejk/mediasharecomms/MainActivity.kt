@@ -3,8 +3,9 @@ package com.danrejk.mediasharecomms
 import android.content.Intent
 import android.os.Bundle
 import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.BridgeWebChromeClient
+import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -18,6 +19,16 @@ class MainActivity : BridgeActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val granted = DeviceHelpers.canDrawOverlays(this)
+        val payload = JSONObject()
+            .put("type", "overlay_permission_changed")
+            .put("granted", granted)
+            .toString()
+        RadioBridgePlugin.emitRawEvent("radio:action", payload)
     }
 
     override fun onPause() {
@@ -39,13 +50,14 @@ class MainActivity : BridgeActivity() {
     }
 
     private fun configureWebView() {
-        val webView = bridge?.webView ?: return
+        val currentBridge = bridge ?: return
+        val webView = currentBridge.webView ?: return
         webView.settings.apply {
             mediaPlaybackRequiresUserGesture = false
             domStorageEnabled = true
             javaScriptEnabled = true
         }
-        webView.webChromeClient = object : WebChromeClient() {
+        webView.webChromeClient = object : BridgeWebChromeClient(currentBridge) {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
                     request.grant(request.resources)

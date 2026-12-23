@@ -3750,6 +3750,10 @@ function MainApp() {
             activeOverlayEntryIdsRef.current.delete(action.queueEntryId);
           }
           break;
+        case "overlay_permission_changed":
+          setAndroidOverlayPermitted(action.granted);
+          androidOverlayPermittedRef.current = action.granted;
+          break;
         case "focus_main":
           break;
       }
