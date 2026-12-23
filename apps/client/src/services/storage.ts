@@ -33,6 +33,7 @@ const STORAGE_KEYS = {
   androidOverlayEnabled: "msc:androidOverlayEnabled",
   androidRadioActive: "msc:androidRadioActive",
   androidHudScale: "msc:androidHudScale",
+  androidShareAutoSend: "msc:android-share-auto-send",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
@@ -638,4 +639,16 @@ export function loadAndroidHudScale(): number {
 
 export function saveAndroidHudScale(scale: number): void {
   safeSetItem(STORAGE_KEYS.androidHudScale, String(clampAndroidHudScale(scale)));
+}
+
+export function loadAndroidShareAutoSend(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.androidShareAutoSend);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveAndroidShareAutoSend(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.androidShareAutoSend, enabled ? "1" : "0");
 }

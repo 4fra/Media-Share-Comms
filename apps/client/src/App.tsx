@@ -117,6 +117,7 @@ import {
   clearAuthToken,
   clearLastRoomId,
   loadAndroidHudScale,
+  loadAndroidShareAutoSend,
   loadAudioSettings,
   loadAudioTone,
   loadAndroidOverlayEnabled,
@@ -146,6 +147,7 @@ import {
   saveAudioTone,
   saveAndroidOverlayEnabled,
   saveAndroidRadioActive,
+  saveAndroidShareAutoSend,
   saveAuthToken,
   saveDefaultAudioInputId,
   saveDefaultAudioOutputId,
@@ -346,12 +348,17 @@ function MainApp() {
   const [androidHudScale, setAndroidHudScale] = useState<number>(() =>
     loadAndroidHudScale(),
   );
+  const [androidShareAutoSend, setAndroidShareAutoSend] = useState<boolean>(() =>
+    loadAndroidShareAutoSend(),
+  );
   const androidOverlayEnabledRef = useRef(androidOverlayEnabled);
   const androidOverlayPermittedRef = useRef(androidOverlayPermitted);
   const androidRadioActiveRef = useRef(androidRadioActive);
+  const androidShareAutoSendRef = useRef(androidShareAutoSend);
   androidOverlayEnabledRef.current = androidOverlayEnabled;
   androidOverlayPermittedRef.current = androidOverlayPermitted;
   androidRadioActiveRef.current = androidRadioActive;
+  androidShareAutoSendRef.current = androidShareAutoSend;
   const androidRadioMode = computeAndroidRadioMode({
     active: androidRadioActive,
     presence,
@@ -386,7 +393,14 @@ function MainApp() {
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
   const hologramInPlayedEntryIdsRef = useRef<Set<string>>(new Set());
-  const activeLocalPreviewEntryIdRef = useRef<string | null>(null);
+  const activeLocalPreviewEntryIdsRef = useRef<Set<string>>(new Set());
+  const activeRoomRef = useRef<RoomSummary | null>(null);
+  const handleSubmitLinkRef = useRef<
+    ((payload: SubmitLinkPayload) => Promise<boolean>) | null
+  >(null);
+  const handleUploadFileRef = useRef<
+    ((payload: SubmitFilePayload) => Promise<boolean>) | null
+  >(null);
   const hologramOutPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
@@ -892,6 +906,7 @@ function MainApp() {
       ? activeOverlayEntryIdsRef.current.values().next().value ?? null
       : null;
     activeOverlayEntryIdsRef.current.clear();
+    activeLocalPreviewEntryIdsRef.current.clear();
     activePlaybacksRef.current.clear();
     hologramInPlayedEntryIdsRef.current.clear();
     hologramOutPlayedEntryIdsRef.current.clear();
@@ -2568,6 +2583,9 @@ function MainApp() {
             ownLiveVideoStreamIdsRef.current.has(msg.streamId) ||
             ownLiveVoiceStreamIdsRef.current.has(msg.streamId);
           if (msg.kind === "video") {
+            if (isAndroid && isOwnLocalStream) {
+              break;
+            }
             if (isAndroid && !canRenderAndroidOverlay()) {
               void nativeBridge.postMobileNotification({
                 id: `live-video:${msg.streamId}`,
@@ -3243,9 +3261,8 @@ function MainApp() {
   }
 
   function handlePreviewHistoryItem(entry: QueueEntry) {
-    const prevPreviewId = activeLocalPreviewEntryIdRef.current;
     const previewEntryId = `preview:${entry.id}:${Date.now()}`;
-    activeLocalPreviewEntryIdRef.current = previewEntryId;
+    activeLocalPreviewEntryIdsRef.current.add(previewEntryId);
 
     const mediaType: PlaybackPayload["mediaType"] =
       entry.media.kind === "video"
@@ -3277,9 +3294,6 @@ function MainApp() {
     }
 
     enqueueOverlayTask(async () => {
-      if (prevPreviewId) {
-        await nativeBridge.hideOverlay(prevPreviewId);
-      }
       await nativeBridge.showOverlay(authedPayload);
       await nativeBridge.sendOverlayCommand({
         type: "set_audio",
@@ -3287,7 +3301,7 @@ function MainApp() {
         muted: audioRef.current.muted,
         videoVolume: videoVolumeRef.current,
         mutedClipIds: Array.from(mutedClipIdsRef.current),
-      tone: audioToneRef.current,
+        tone: audioToneRef.current,
       });
       await nativeBridge.sendOverlayCommand({
         type: "start",
@@ -3784,6 +3798,7 @@ function MainApp() {
         case "overlay_dismissed":
           if (action.queueEntryId) {
             activeOverlayEntryIdsRef.current.delete(action.queueEntryId);
+            activeLocalPreviewEntryIdsRef.current.delete(action.queueEntryId);
           }
           break;
         case "overlay_permission_changed":
@@ -3801,19 +3816,49 @@ function MainApp() {
     isAndroid,
   ]);
 
+  const handleToggleAndroidShareAutoSend = useCallback(() => {
+    setAndroidShareAutoSend((prev) => {
+      const next = !prev;
+      saveAndroidShareAutoSend(next);
+      androidShareAutoSendRef.current = next;
+      return next;
+    });
+  }, []);
+
   // Handle Android Share Sheet (ACTION_SEND links & media files)
   useEffect(() => {
     if (!isAndroid || !user) {
       return;
     }
     return nativeBridge.onIncomingAndroidShare((share) => {
-      setActiveTab("media");
-      setChannelsModeOpen(false);
+      const currentRoom = activeRoomRef.current;
+      const canAutoSend =
+        androidShareAutoSendRef.current &&
+        Boolean(currentRoom) &&
+        Boolean(tokenRef.current);
+
       if (share.kind === "text") {
         const extractedUrl = extractShareUrl(share.text) ?? share.text.trim();
         if (!extractedUrl) {
           return;
         }
+        const isHttpUrl = /^https?:\/\//i.test(extractedUrl);
+        if (canAutoSend && isHttpUrl && currentRoom && handleSubmitLinkRef.current) {
+          void handleSubmitLinkRef
+            .current({
+              url: extractedUrl,
+              startSec: 0,
+              endSec: currentRoom.maxClipSec,
+            })
+            .then((ok) => {
+              if (ok) {
+                showTransientNotice(`Wysłano link na kanał ${currentRoom.name}.`, 2600);
+              }
+            });
+          return;
+        }
+        setActiveTab("media");
+        setChannelsModeOpen(false);
         shareLinkSeqRef.current += 1;
         setIncomingShareLink({ id: shareLinkSeqRef.current, url: extractedUrl });
         showTransientNotice("Wstawiono link z Udostępnij.", 2600);
@@ -3821,6 +3866,21 @@ function MainApp() {
       }
       try {
         const file = sharedFileToBrowserFile(share);
+        if (canAutoSend && currentRoom && handleUploadFileRef.current) {
+          void handleUploadFileRef
+            .current({ file, source: "upload" })
+            .then((ok) => {
+              if (ok) {
+                showTransientNotice(
+                  `Wysłano ${file.name} na kanał ${currentRoom.name}.`,
+                  2600,
+                );
+              }
+            });
+          return;
+        }
+        setActiveTab("media");
+        setChannelsModeOpen(false);
         dropFileSeqRef.current += 1;
         setIncomingDropFile({ id: dropFileSeqRef.current, file });
         showTransientNotice(`Wstawiono plik: ${file.name}`, 2600);
@@ -3934,6 +3994,10 @@ function MainApp() {
       setMediaSubmitting(false);
     }
   }
+
+  activeRoomRef.current = activeRoom;
+  handleSubmitLinkRef.current = handleSubmitLink;
+  handleUploadFileRef.current = handleUploadFile;
 
   async function handleSendVoiceMessage(
     payload: SubmitVoicePayload,
@@ -4813,7 +4877,9 @@ function MainApp() {
                       overlayEnabled={androidOverlayEnabled}
                       overlayPermitted={androidOverlayPermitted}
                       hudScale={androidHudScale}
+                      shareAutoSend={androidShareAutoSend}
                       onHudScaleChange={handleAndroidHudScaleChange}
+                      onToggleShareAutoSend={handleToggleAndroidShareAutoSend}
                       onToggleOverlay={handleToggleAndroidOverlay}
                       onToggleRadioPower={handleToggleAndroidRadioPower}
                       onRequestOverlayPermission={() => {

@@ -1,13 +1,46 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
+import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import androidx.activity.result.contract.ActivityResultContracts
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebChromeClient
 import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        if (callback == null) return@registerForActivityResult
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        val data = result.data!!
+        val uris = mutableListOf<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        } else {
+            data.data?.let { uris.add(it) }
+        }
+        callback.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(RadioBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
@@ -61,6 +94,53 @@ class MainActivity : BridgeActivity() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
                     request.grant(request.resources)
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: WebChromeClient.FileChooserParams,
+            ): Boolean {
+                val acceptTypes = fileChooserParams.acceptTypes
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                val wantsVisualMediaOnly = acceptTypes.isNotEmpty() &&
+                    acceptTypes.any { it.startsWith("image/") || it.startsWith("video/") } &&
+                    acceptTypes.none { it.startsWith("audio/") || it == "*/*" }
+
+                if (!wantsVisualMediaOnly) {
+                    return super.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+                }
+
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+
+                val allowMultiple = fileChooserParams.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                        if (allowMultiple) {
+                            putExtra(
+                                MediaStore.EXTRA_PICK_IMAGES_MAX,
+                                MediaStore.getPickImagesMaxLimit().coerceAtMost(10),
+                            )
+                        }
+                    }
+                } else {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "*/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+                    }
+                }
+
+                return try {
+                    photoPickerLauncher.launch(intent)
+                    true
+                } catch (_: Exception) {
+                    fileChooserCallback = null
+                    super.onShowFileChooser(webView, filePathCallback, fileChooserParams)
                 }
             }
         }

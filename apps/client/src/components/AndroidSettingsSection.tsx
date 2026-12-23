@@ -13,7 +13,9 @@ export interface AndroidSettingsSectionProps {
   overlayEnabled: boolean;
   overlayPermitted: boolean;
   hudScale: number;
+  shareAutoSend: boolean;
   onHudScaleChange: (scale: number) => void;
+  onToggleShareAutoSend: () => void;
   onToggleOverlay: () => void;
   onToggleRadioPower: () => void;
   onRequestOverlayPermission: () => void;
@@ -60,7 +62,9 @@ export function AndroidSettingsSection({
   overlayEnabled,
   overlayPermitted,
   hudScale,
+  shareAutoSend,
   onHudScaleChange,
+  onToggleShareAutoSend,
   onToggleOverlay,
   onToggleRadioPower,
   onRequestOverlayPermission,
@@ -224,6 +228,33 @@ export function AndroidSettingsSection({
               style={{ minHeight: 32, padding: "4px 10px", fontSize: 9.5 }}
             >
               Bateria (praca 24/7)
+            </TactileKey>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingTop: 2,
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ fontSize: 10, color: "#d6dce2" }}>
+                Auto-wyślij po Udostępnij
+              </span>
+              <span style={{ fontSize: 9, color: "#8b939c", lineHeight: 1.3 }}>
+                Linki z YouTube/TikTok/IG i pliki z Messengera lecą od razu na aktywny kanał.
+              </span>
+            </div>
+            <TactileKey
+              variant={shareAutoSend ? "primary" : "default"}
+              onClick={onToggleShareAutoSend}
+              aria-pressed={shareAutoSend}
+              style={{ minHeight: 32, padding: "4px 10px", fontSize: 9.5, flexShrink: 0 }}
+            >
+              {shareAutoSend ? "ON" : "OFF"}
             </TactileKey>
           </div>
 

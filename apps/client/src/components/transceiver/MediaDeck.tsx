@@ -372,6 +372,7 @@ export function MediaDeck({
   videoRecTitleRef.current = videoRecTitle;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const mediaPreviewRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const liveCameraRef = useRef<HTMLVideoElement | null>(null);
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -1425,7 +1426,29 @@ export function MediaDeck({
         gap: 7,
       }}
     >
-      {/* Hidden File Picker (always mounted for media staging) */}
+      {/* Hidden File & Gallery Pickers (always mounted for media staging) */}
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (files.length === 0) {
+            return;
+          }
+          if (files.length === 1) {
+            const firstFile = files[0];
+            if (firstFile) {
+              stageLocalFile(firstFile);
+            }
+          } else {
+            onEnqueueBatch(files);
+          }
+        }}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1510,7 +1533,9 @@ export function MediaDeck({
                     <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
                       Uruchamianie kamery i mikrofonu...
                     </span>
-                  ) : videoRecorder.status === "recording" && liveBroadcastMode ? (
+                  ) : videoRecorder.status === "recording" &&
+                    liveBroadcastMode &&
+                    !isAndroidMobile() ? (
                     <div
                       style={{
                         display: "flex",
@@ -2816,20 +2841,56 @@ export function MediaDeck({
                   flexShrink: 0,
                 }}
               >
-                <TactileKey
-                  type="button"
-                  disabled={!activeRoom || mediaSubmitting}
-                  onClick={() => fileInputRef.current?.click()}
-                  style={{
-                    width: "100%",
-                    minHeight: 30,
-                    padding: "2px 8px",
-                    fontSize: 9.5,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Plik
-                </TactileKey>
+                {isAndroidMobile() ? (
+                  <div style={{ display: "flex", gap: 3, width: "100%", minWidth: 0 }}>
+                    <TactileKey
+                      type="button"
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={() => galleryInputRef.current?.click()}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        minHeight: 30,
+                        padding: "2px 4px",
+                        fontSize: 9,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Galeria
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Wybierz plik (audio / inny)"
+                      aria-label="Wybierz plik"
+                      style={{
+                        minHeight: 30,
+                        padding: "2px 6px",
+                        fontSize: 9,
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Plik
+                    </TactileKey>
+                  </div>
+                ) : (
+                  <TactileKey
+                    type="button"
+                    disabled={!activeRoom || mediaSubmitting}
+                    onClick={() => fileInputRef.current?.click()}
+                    style={{
+                      width: "100%",
+                      minHeight: 30,
+                      padding: "2px 8px",
+                      fontSize: 9.5,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Plik
+                  </TactileKey>
+                )}
 
                 <DebouncedTextInput
                   type="text"
