@@ -13,6 +13,8 @@ import {
   type AntennaState,
 } from "../../utils/antenna";
 import type { WsConnectionStatus } from "../../services/wsClient";
+import { nativeBridge } from "../../services/nativeBridge";
+import { isAndroidMobile } from "../../services/platform";
 import { LedPip } from "./LedPip";
 import { PlutometerGauge } from "./PlutometerGauge";
 import { TactileKey } from "./TactileKey";
@@ -47,6 +49,11 @@ export interface WalkieTalkieShellProps {
   onSfxVolumeChange: (sfxVolume: number) => void;
   onTogglePresence: () => void;
   onKnobOsd?: (text: string) => void;
+  androidOverlayEnabled?: boolean;
+  androidOverlayPermitted?: boolean;
+  androidRadioActive?: boolean;
+  onToggleAndroidOverlay?: () => void;
+  onToggleAndroidRadioPower?: () => void;
   modalOverlay?: ReactNode;
   sideActions?: ReactNode;
   children: ReactNode;
@@ -154,6 +161,7 @@ function RotaryKnob({
           }
           if (isOff) {
             retroSounds.playDetentClick();
+            void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
         } else {
@@ -164,6 +172,7 @@ function RotaryKnob({
           const next = rawNext <= SNAP_OFF_THRESHOLD ? 0 : rawNext;
           if (next === 0) {
             retroSounds.playDetentClick();
+            void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
         }
@@ -209,6 +218,7 @@ function RotaryKnob({
           drag.lastVal = UNMUTE_LAND_VALUE;
           setTensionPct(0);
           retroSounds.playDetentClick();
+          void nativeBridge.triggerHaptic("click");
           onChange(UNMUTE_LAND_VALUE);
           return;
         }
@@ -223,6 +233,7 @@ function RotaryKnob({
           drag.lastVal = 0;
           setTensionPct(0);
           retroSounds.playDetentClick();
+          void nativeBridge.triggerHaptic("click");
           onChange(0);
           return;
         }
@@ -294,10 +305,16 @@ export function WalkieTalkieShell({
   onSfxVolumeChange,
   onTogglePresence,
   onKnobOsd,
+  androidOverlayEnabled = true,
+  androidOverlayPermitted = false,
+  androidRadioActive = true,
+  onToggleAndroidOverlay,
+  onToggleAndroidRadioPower,
   modalOverlay,
   sideActions,
   children,
 }: WalkieTalkieShellProps) {
+  const isAndroid = isAndroidMobile();
   const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
   if (sfxVolume > 0.01) {
     lastNonZeroSfxRef.current = sfxVolume;
@@ -844,39 +861,102 @@ export function WalkieTalkieShell({
                   </svg>
                 </TactileKey>
 
-                <TactileKey
-                  type="button"
-                  variant="default"
-                  onClick={() => void handleWindowMinimize()}
-                  style={{
-                    minHeight: 24,
-                    minWidth: 24,
-                    padding: "0 6px",
-                    fontSize: 11,
-                    lineHeight: 1,
-                  }}
-                  aria-label="Minimalizuj okno"
-                  title="Minimalizuj"
-                >
-                  _
-                </TactileKey>
+                {isAndroid ? (
+                  <>
+                    <TactileKey
+                      type="button"
+                      variant={
+                        androidOverlayEnabled && androidOverlayPermitted
+                          ? "primary"
+                          : "default"
+                      }
+                      className="hw-wt-hud-badge"
+                      onClick={() => {
+                        void nativeBridge.triggerHaptic("click");
+                        onToggleAndroidOverlay?.();
+                      }}
+                      aria-label="Przełącz nakładki nad innymi aplikacjami"
+                      aria-pressed={androidOverlayEnabled}
+                      title={
+                        !androidOverlayPermitted
+                          ? "Brak zgody na wyświetlanie nad innymi aplikacjami"
+                          : androidOverlayEnabled
+                            ? "Nakładki HUD włączone"
+                            : "Tryb tła (Zello)"
+                      }
+                    >
+                      <LedPip
+                        state={
+                          !androidRadioActive || presence === "afk"
+                            ? "off"
+                            : androidOverlayEnabled && androidOverlayPermitted
+                              ? "green"
+                              : "amber"
+                        }
+                      />
+                      HUD
+                    </TactileKey>
+                    <TactileKey
+                      type="button"
+                      variant={androidRadioActive ? "default" : "danger"}
+                      onClick={() => {
+                        void nativeBridge.triggerHaptic("heavy");
+                        onToggleAndroidRadioPower?.();
+                      }}
+                      style={{
+                        minHeight: 36,
+                        minWidth: 36,
+                        padding: "0 8px",
+                        fontSize: 10,
+                        lineHeight: 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                      }}
+                      aria-label={androidRadioActive ? "Wyłącz radio" : "Włącz radio"}
+                      title={androidRadioActive ? "Wyłącz radio w tle" : "Włącz radio w tle"}
+                    >
+                      <LedPip state={androidRadioActive ? "green" : "red"} />
+                      PWR
+                    </TactileKey>
+                  </>
+                ) : (
+                  <>
+                    <TactileKey
+                      type="button"
+                      variant="default"
+                      onClick={() => void handleWindowMinimize()}
+                      style={{
+                        minHeight: 24,
+                        minWidth: 24,
+                        padding: "0 6px",
+                        fontSize: 11,
+                        lineHeight: 1,
+                      }}
+                      aria-label="Minimalizuj okno"
+                      title="Minimalizuj"
+                    >
+                      _
+                    </TactileKey>
 
-                <TactileKey
-                  type="button"
-                  variant="danger"
-                  onClick={() => void handleWindowClose()}
-                  style={{
-                    minHeight: 24,
-                    minWidth: 24,
-                    padding: "0 6px",
-                    fontSize: 12,
-                    lineHeight: 1,
-                  }}
-                  aria-label="Zamknij okno"
-                  title="Zamknij"
-                >
-                  ×
-                </TactileKey>
+                    <TactileKey
+                      type="button"
+                      variant="danger"
+                      onClick={() => void handleWindowClose()}
+                      style={{
+                        minHeight: 24,
+                        minWidth: 24,
+                        padding: "0 6px",
+                        fontSize: 12,
+                        lineHeight: 1,
+                      }}
+                      aria-label="Zamknij okno"
+                      title="Zamknij"
+                    >
+                      ×
+                    </TactileKey>
+                  </>
+                )}
               </div>
             </header>
           </div>
@@ -915,7 +995,10 @@ export function WalkieTalkieShell({
             className={`hw-wt-dnd${
               presence === "afk" ? " hw-wt-dnd--active" : ""
             }`}
-            onClick={onTogglePresence}
+            onClick={() => {
+              void nativeBridge.triggerHaptic("click");
+              onTogglePresence();
+            }}
             aria-label={presence === "online" ? "Dostępny" : "Nie przeszkadzać (DND)"}
             aria-pressed={presence === "afk"}
             title={`${

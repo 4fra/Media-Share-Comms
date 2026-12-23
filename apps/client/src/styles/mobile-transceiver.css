@@ -1,0 +1,155 @@
+/* ============================================================================
+ * Android Mobile Transceiver Overrides (strictly scoped to html.msc-android)
+ * Desktop Tauri (Windows/Linux) is unaffected.
+ * ========================================================================== */
+
+html.msc-android,
+html.msc-android body,
+html.msc-android #root {
+  width: 100vw;
+  width: 100dvw;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #15181b;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Edge-to-edge transceiver shell with safe-area padding */
+html.msc-android .hw-wt-root {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding:
+    max(6px, env(safe-area-inset-top))
+    max(4px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom))
+    max(4px, env(safe-area-inset-left));
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+html.msc-android .hw-wt-assembly {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+html.msc-android .hw-wt-chassis {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 10px;
+}
+
+/* Hide desktop window resize grips on touch devices */
+html.msc-android .hw-wt-resize-grip {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* Keep antenna contained inside top safe-area instead of overflowing viewport */
+html.msc-android .hw-wt-antenna-bay {
+  max-height: 40px;
+}
+
+/* Thumb-first tactile targets (>= 44px touch area) */
+html.msc-android .hw-key,
+html.msc-android .hw-wt-header-key {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+
+html.msc-android .hw-wt-rotary-knob {
+  touch-action: none;
+  min-height: 44px;
+}
+
+html.msc-android .hw-wt-dnd {
+  touch-action: manipulation;
+  min-height: 64px;
+  min-width: 34px;
+}
+
+html.msc-android .hw-wt-hud-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 9px;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+}
+
+/* Compact header action spacing for narrow portrait screens */
+html.msc-android header[data-tauri-drag-region] {
+  cursor: default !important;
+  height: auto !important;
+  min-height: 38px;
+}
+
+/* Smooth touch scrolling inside LCD bays and modals */
+html.msc-android .hw-lcd-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* Keep modals within mobile viewport */
+html.msc-android .hw-modal-backdrop {
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+html.msc-android .hw-modal-card {
+  width: 100%;
+  max-width: 100%;
+  max-height: 90dvh;
+}
+
+/* Prevent accidental zoom/selection on long-press PTT & controls */
+html.msc-android button,
+html.msc-android .hw-silkscreen {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.msc-android input,
+html.msc-android textarea {
+  font-size: 16px;
+}
+
+/* Android floating overlay adjustments (Media, Chat, Toast, Subscribe) */
+html.msc-android body.overlay-mode,
+html.msc-android body.chat-overlay-mode,
+html.msc-android body.toast-overlay-mode,
+html.msc-android body.subscribe-overlay-mode,
+html.msc-android body.subscribe-overlay-mode #root {
+  background: transparent !important;
+}
+
+html.msc-android .hud-media-dragbar {
+  touch-action: none;
+  min-height: 36px;
+}
+
+html.msc-android .hud-preview-close-btn {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+}
+
+html.msc-android .hud-chat-stack {
+  max-width: 96vw;
+  gap: 6px;
+}
+
+html.msc-android .hw-toast-stack {
+  max-width: 94vw;
+}

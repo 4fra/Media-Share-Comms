@@ -3,6 +3,7 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent }
 import type { PlaybackPayload } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
+import { isAndroidOverlayWebview } from "../services/platform";
 import {
   loadAudioSettings,
   loadAudioTone,
@@ -151,7 +152,10 @@ export function OverlayWindow() {
   const [syncLockState, setSyncLockState] = useState<SyncLockState>("none");
   const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
   const [commandListenerReady, setCommandListenerReady] = useState<boolean>(false);
-  const [layerShellDrag, setLayerShellDrag] = useState<boolean>(false);
+  const [layerShellDrag, setLayerShellDrag] = useState<boolean>(() =>
+    isAndroidOverlayWebview(),
+  );
+  const isAndroidOverlay = isAndroidOverlayWebview();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const liveFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1235,13 +1239,13 @@ export function OverlayWindow() {
                       : formatCountdownMs(remainingMs)
                   : "--:--"}
               </span>
-              {isLocalPreview && (
+              {(isLocalPreview || isAndroidOverlay) && (
                 <button
                   type="button"
                   className="hud-preview-close-btn"
                   onClick={() => stopAndReset(true)}
-                  aria-label="Zamknij podgląd"
-                  title="Zamknij podgląd"
+                  aria-label={isLocalPreview ? "Zamknij podgląd" : "Ukryj nakładkę"}
+                  title={isLocalPreview ? "Zamknij podgląd" : "Ukryj nakładkę"}
                 >
                   ×
                 </button>

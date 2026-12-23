@@ -23,6 +23,7 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { AccountModal } from "./components/AccountModal";
+import { AndroidSettingsSection } from "./components/AndroidSettingsSection";
 import { AuthScreen } from "./components/AuthScreen";
 import type { StartupAuthState } from "./components/AuthScreen";
 import {
@@ -83,6 +84,7 @@ import {
 import type {
   HandheldLcdTab,
   IncomingDropFile,
+  IncomingShareLink,
   LcdNotice,
   SubmitFilePayload,
   SubmitLinkPayload,
@@ -98,6 +100,13 @@ import {
 } from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
+import { computeAndroidRadioMode } from "./services/androidBridge";
+import { playBackgroundVoiceNote } from "./services/androidBackgroundAudio";
+import {
+  extractShareUrl,
+  sharedFileToBrowserFile,
+} from "./services/androidShareHelper";
+import { isAndroidMobile } from "./services/platform";
 import { retroSounds } from "./services/retroSounds";
 import { ServerWaiter } from "./services/serverWaiter";
 import { ttsPlayer } from "./services/ttsPlayer";
@@ -108,6 +117,8 @@ import {
   clearLastRoomId,
   loadAudioSettings,
   loadAudioTone,
+  loadAndroidOverlayEnabled,
+  loadAndroidRadioActive,
   loadAuthToken,
   loadDefaultAudioInputId,
   loadDefaultAudioOutputId,
@@ -131,6 +142,8 @@ import {
   MIN_UI_SCALE,
   saveAudioSettings,
   saveAudioTone,
+  saveAndroidOverlayEnabled,
+  saveAndroidRadioActive,
   saveAuthToken,
   saveDefaultAudioInputId,
   saveDefaultAudioOutputId,
@@ -212,6 +225,7 @@ function MainApp() {
   const initialAudio = loadAudioSettings();
   const initialPresence = loadPresenceStatus();
   const isTauri = nativeBridge.isTauriRuntime();
+  const isAndroid = isAndroidMobile();
 
   // --- Auth & connection state ---
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
@@ -316,6 +330,33 @@ function MainApp() {
     null,
   );
   const dropFileSeqRef = useRef(0);
+  const [incomingShareLink, setIncomingShareLink] =
+    useState<IncomingShareLink | null>(null);
+  const shareLinkSeqRef = useRef(0);
+  const [androidOverlayEnabled, setAndroidOverlayEnabled] = useState<boolean>(() =>
+    loadAndroidOverlayEnabled(),
+  );
+  const [androidOverlayPermitted, setAndroidOverlayPermitted] =
+    useState<boolean>(false);
+  const [androidRadioActive, setAndroidRadioActive] = useState<boolean>(() =>
+    loadAndroidRadioActive(),
+  );
+  const androidOverlayEnabledRef = useRef(androidOverlayEnabled);
+  const androidOverlayPermittedRef = useRef(androidOverlayPermitted);
+  const androidRadioActiveRef = useRef(androidRadioActive);
+  androidOverlayEnabledRef.current = androidOverlayEnabled;
+  androidOverlayPermittedRef.current = androidOverlayPermitted;
+  androidRadioActiveRef.current = androidRadioActive;
+  const androidRadioMode = computeAndroidRadioMode({
+    active: androidRadioActive,
+    presence,
+    overlayEnabled: androidOverlayEnabled,
+    overlayPermitted: androidOverlayPermitted,
+  });
+  const canRenderAndroidOverlay = () =>
+    androidRadioActiveRef.current &&
+    androidOverlayEnabledRef.current &&
+    androidOverlayPermittedRef.current;
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
@@ -759,15 +800,18 @@ function MainApp() {
           ...(params.variant ? { variant: params.variant } : {}),
         },
       };
-      if (isTauri) {
+      if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
         void nativeBridge.pushChatOverlayMessage(message).catch((err) => {
           console.error("[chat-overlay] Failed to push signal packet:", err);
         });
         return;
       }
+      if (isAndroid) {
+        return;
+      }
       pushBrowserChatOverlay(message);
     },
-    [isTauri, pushBrowserChatOverlay],
+    [isAndroid, isTauri, pushBrowserChatOverlay],
   );
 
   const stopSingleOverlay = useCallback(
@@ -948,6 +992,10 @@ function MainApp() {
         return;
       }
 
+      if (isAndroid && !canRenderAndroidOverlay()) {
+        return;
+      }
+
       clearOverlayTimersForEntry(entryId);
       const authedPayload = buildAuthenticatedPayload(payload);
       const isNewOverlayClip = !activeOverlayEntryIdsRef.current.has(entryId);
@@ -1005,6 +1053,7 @@ function MainApp() {
       buildAuthenticatedPayload,
       clearOverlayTimersForEntry,
       enqueueOverlayTask,
+      isAndroid,
       isTauri,
       playHologramInOnce,
       playHologramOutOnce,
@@ -1024,6 +1073,15 @@ function MainApp() {
       const alreadyPrepared = activeOverlayEntryIdsRef.current.has(entryId);
       scheduleOverlayCompletionCleanup(payload, canPlayOverlay);
       if (!canPlayOverlay) {
+        return;
+      }
+      if (isAndroid && !canRenderAndroidOverlay()) {
+        void nativeBridge.postMobileNotification({
+          id: `media:${entryId}`,
+          channel: "media",
+          title: `${payload.sender.username}${payload.roomName ? ` · #${payload.roomName}` : ""}`,
+          body: payload.title,
+        });
         return;
       }
       if (!alreadyPrepared) {
@@ -1057,6 +1115,7 @@ function MainApp() {
     [
       buildAuthenticatedPayload,
       enqueueOverlayTask,
+      isAndroid,
       isTauri,
       playHologramInOnce,
       scheduleOverlayCompletionCleanup,
@@ -1067,10 +1126,21 @@ function MainApp() {
     (username: string, subtitle: string, tone: PresenceToastTone = "online") => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const toast: PresenceToastItem = { id, username, subtitle, tone };
-      if (isTauri) {
+      if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
         void nativeBridge.pushPresenceToast(toast).catch((err) => {
           console.error("[toast-overlay] pushPresenceToast failed:", err);
         });
+        return;
+      }
+      if (isAndroid) {
+        if (presenceRef.current !== "afk" && tone === "nudge") {
+          void nativeBridge.postMobileNotification({
+            id: `nudge:${id}`,
+            channel: "presence",
+            title: username,
+            body: subtitle,
+          });
+        }
         return;
       }
       setToasts((prev) => [...prev.slice(-3), toast]);
@@ -1078,7 +1148,7 @@ function MainApp() {
         setToasts((prev) => prev.filter((item) => item.id !== id));
       }, 5200);
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const triggerNudgeShake = useCallback(() => {
@@ -1389,12 +1459,12 @@ function MainApp() {
   const handleLiveStop = useCallback(
     (streamId: string) => {
       if (ownLiveVoiceStreamIdsRef.current.delete(streamId)) {
-        if (isTauri) {
+        if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
           void nativeBridge.pushChatOverlayLiveVoice({
             action: "stop",
             streamId,
           });
-        } else {
+        } else if (!isAndroid) {
           setBrowserLiveVoices((prev) =>
             prev.filter((item) => item.streamId !== streamId),
           );
@@ -2060,7 +2130,7 @@ function MainApp() {
 
   // --- Realtime WebSocket connection lifecycle ---
   useEffect(() => {
-    if (!user || !token) {
+    if (!user || !token || (isAndroid && !androidRadioActive)) {
       wsClientRef.current?.disconnect();
       wsClientRef.current = null;
       return;
@@ -2431,8 +2501,26 @@ function MainApp() {
                 msg.message.id,
                 computeChatOverlayTtlMs(msg.message),
               );
-              if (isTauri) {
+              if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
                 void nativeBridge.pushChatOverlayMessage(msg.message);
+              } else if (isAndroid) {
+                void nativeBridge.postMobileNotification({
+                  id: `chat:${msg.message.id}`,
+                  channel: "chat",
+                  title: msg.message.sender.username,
+                  body: msg.message.audio
+                    ? `Głosówka: ${msg.message.audio.title || "wiadomość głosowa"}`
+                    : msg.message.text,
+                });
+                if (msg.message.audio?.mediaUrl) {
+                  playBackgroundVoiceNote({
+                    serverBaseUrl: serverBaseUrlRef.current,
+                    mediaUrl: msg.message.audio.mediaUrl,
+                    token: tokenRef.current ?? "",
+                    volume: audioRef.current.volume,
+                    muted: audioRef.current.muted,
+                  });
+                }
               } else {
                 pushBrowserChatOverlay(msg.message);
               }
@@ -2450,6 +2538,15 @@ function MainApp() {
           }
           const isOwnStream = msg.sender.id === userRef.current?.id;
           if (msg.kind === "video") {
+            if (isAndroid && !canRenderAndroidOverlay()) {
+              void nativeBridge.postMobileNotification({
+                id: `live-video:${msg.streamId}`,
+                channel: "media",
+                title: msg.sender.username,
+                body: msg.title ?? "Transmisja wideo na żywo",
+              });
+              break;
+            }
             const roomName =
               joinedRoomIdsRef.current.size > 1
                 ? resolveRoomNameById(msg.roomId)
@@ -2521,7 +2618,7 @@ function MainApp() {
                 attached?.setNoiseActive(true);
               },
             );
-            if (isTauri) {
+            if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "start",
                 streamId: msg.streamId,
@@ -2530,6 +2627,13 @@ function MainApp() {
                 senderAvatarOpenUrl: msg.sender.avatarOpenUrl ?? null,
                 startedAtMs: msg.startedAtMs,
                 micLevel: 0,
+              });
+            } else if (isAndroid) {
+              void nativeBridge.postMobileNotification({
+                id: `live-voice:${msg.streamId}`,
+                channel: "chat",
+                title: msg.sender.username,
+                body: "Nadaje na żywo (PTT)...",
               });
             } else {
               setBrowserLiveVoices((prev) => [
@@ -2556,13 +2660,13 @@ function MainApp() {
           if (audioEntry) {
             audioEntry.player.appendBase64Chunk(msg.seq, msg.data);
             if (msg.micLevel !== undefined) {
-              if (isTauri) {
+              if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
                 void nativeBridge.pushChatOverlayLiveVoice({
                   action: "level",
                   streamId: msg.streamId,
                   micLevel: msg.micLevel,
                 });
-              } else {
+              } else if (!isAndroid) {
                 setBrowserLiveVoices((prev) =>
                   prev.map((item) =>
                     item.streamId === msg.streamId
@@ -2600,12 +2704,12 @@ function MainApp() {
               audioEntry.player.destroy();
               audioEntry.audioEl.remove();
             }, 600);
-            if (isTauri) {
+            if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "stop",
                 streamId: msg.streamId,
               });
-            } else {
+            } else if (!isAndroid) {
               setBrowserLiveVoices((prev) =>
                 prev.filter((item) => item.streamId !== msg.streamId),
               );
@@ -2811,9 +2915,11 @@ function MainApp() {
       clearAllOverlayTimers();
     };
   }, [
+    androidRadioActive,
     user?.id,
     token,
     serverBaseUrl,
+    isAndroid,
     isTauri,
     clearAllChatOverlays,
     clearAllLiveReceivers,
@@ -3252,7 +3358,7 @@ function MainApp() {
   ): void {
     const nextId = (subscribeTriggerSeqRef.current += 1);
     void retroSounds.playSubscribe();
-    if (isTauri) {
+    if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
       void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch((err: unknown) => {
         const message =
           err instanceof Error ? err.message : typeof err === "string" ? err : "";
@@ -3286,6 +3392,9 @@ function MainApp() {
         // Fallback to the in-window effect if the native window cannot open.
         setSubscribeEffects((prev) => [...prev, nextId]);
       });
+      return;
+    }
+    if (isAndroid) {
       return;
     }
     setSubscribeEffects((prev) => [...prev, nextId]);
@@ -3505,6 +3614,182 @@ function MainApp() {
       transientNoticeTimerRef.current = null;
     }, effectiveMs);
   }, []);
+
+  const handleToggleAndroidOverlay = useCallback(() => {
+    if (!isAndroid) {
+      return;
+    }
+    const next = !androidOverlayEnabledRef.current;
+    if (next && !androidOverlayPermittedRef.current) {
+      setAndroidOverlayEnabled(true);
+      androidOverlayEnabledRef.current = true;
+      saveAndroidOverlayEnabled(true);
+      showTransientNotice(
+        "Przyznaj zgodę „Wyświetlanie nad innymi aplikacjami”, aby włączyć HUD.",
+        4000,
+      );
+      void nativeBridge.requestAndroidOverlayPermission();
+      return;
+    }
+    setAndroidOverlayEnabled(next);
+    androidOverlayEnabledRef.current = next;
+    saveAndroidOverlayEnabled(next);
+    if (!next) {
+      stopOverlayNow();
+      clearAllChatOverlays();
+      showTransientNotice("Tryb TŁO (Zello): powiadomienia + audio PTT.", 2600);
+    } else {
+      showTransientNotice("Tryb HUD: nakładki nad innymi aplikacjami ON.", 2400);
+    }
+  }, [clearAllChatOverlays, isAndroid, showTransientNotice, stopOverlayNow]);
+
+  const handleToggleAndroidRadioPower = useCallback(() => {
+    if (!isAndroid) {
+      return;
+    }
+    const nextActive = !androidRadioActiveRef.current;
+    setAndroidRadioActive(nextActive);
+    androidRadioActiveRef.current = nextActive;
+    saveAndroidRadioActive(nextActive);
+    if (!nextActive) {
+      stopOverlayNow();
+      clearAllChatOverlays();
+      clearAllLiveReceivers();
+      wsClientRef.current?.disconnect();
+      wsClientRef.current = null;
+      void nativeBridge.stopAndroidRadioService();
+      showTransientNotice("Radio wyłączone (oszczędzanie baterii).", 2600);
+    } else {
+      showTransientNotice("Radio włączone — łączenie z serwerem...", 2200);
+    }
+  }, [
+    clearAllChatOverlays,
+    clearAllLiveReceivers,
+    isAndroid,
+    showTransientNotice,
+    stopOverlayNow,
+  ]);
+
+  // Poll Android overlay permission and request runtime perms after login
+  useEffect(() => {
+    if (!isAndroid) {
+      return;
+    }
+    let cancelled = false;
+    const refreshPermission = () => {
+      void nativeBridge.getAndroidOverlayPermission().then((granted) => {
+        if (!cancelled) {
+          setAndroidOverlayPermitted(granted);
+        }
+      });
+    };
+    refreshPermission();
+    const onVisibility = () => {
+      if (!document.hidden) {
+        refreshPermission();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (user) {
+      void nativeBridge.requestAndroidRuntimePermissions();
+    }
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isAndroid, user]);
+
+  // Sync Zello-style persistent foreground service state
+  useEffect(() => {
+    if (!isAndroid || !user || !token) {
+      return;
+    }
+    if (!androidRadioActive) {
+      void nativeBridge.stopAndroidRadioService();
+      return;
+    }
+    void nativeBridge.setAndroidRadioServiceState({
+      active: true,
+      roomName: activeRoom?.name ?? "Media Share",
+      presence,
+      overlayEnabled: androidOverlayEnabled && androidOverlayPermitted,
+      mode: androidRadioMode,
+    });
+  }, [
+    activeRoom?.name,
+    androidOverlayEnabled,
+    androidOverlayPermitted,
+    androidRadioActive,
+    androidRadioMode,
+    isAndroid,
+    presence,
+    token,
+    user,
+  ]);
+
+  // Handle Zello notification buttons (HUD / DND / POWER OFF)
+  useEffect(() => {
+    if (!isAndroid) {
+      return;
+    }
+    return nativeBridge.onAndroidRadioAction((action) => {
+      switch (action.type) {
+        case "toggle_overlay":
+          handleToggleAndroidOverlay();
+          break;
+        case "toggle_dnd":
+          applyPresence(presenceRef.current === "online" ? "afk" : "online");
+          break;
+        case "power_off":
+          if (androidRadioActiveRef.current) {
+            handleToggleAndroidRadioPower();
+          }
+          break;
+        case "overlay_dismissed":
+          if (action.queueEntryId) {
+            activeOverlayEntryIdsRef.current.delete(action.queueEntryId);
+          }
+          break;
+        case "focus_main":
+          break;
+      }
+    });
+  }, [
+    applyPresence,
+    handleToggleAndroidOverlay,
+    handleToggleAndroidRadioPower,
+    isAndroid,
+  ]);
+
+  // Handle Android Share Sheet (ACTION_SEND links & media files)
+  useEffect(() => {
+    if (!isAndroid || !user) {
+      return;
+    }
+    return nativeBridge.onIncomingAndroidShare((share) => {
+      setActiveTab("media");
+      setChannelsModeOpen(false);
+      if (share.kind === "text") {
+        const extractedUrl = extractShareUrl(share.text) ?? share.text.trim();
+        if (!extractedUrl) {
+          return;
+        }
+        shareLinkSeqRef.current += 1;
+        setIncomingShareLink({ id: shareLinkSeqRef.current, url: extractedUrl });
+        showTransientNotice("Wstawiono link z Udostępnij.", 2600);
+        return;
+      }
+      try {
+        const file = sharedFileToBrowserFile(share);
+        dropFileSeqRef.current += 1;
+        setIncomingDropFile({ id: dropFileSeqRef.current, file });
+        showTransientNotice(`Wstawiono plik: ${file.name}`, 2600);
+      } catch {
+        retroSounds.playErrorBonk();
+        setBannerError("Nie udało się odczytać udostępnionego pliku.");
+      }
+    });
+  }, [isAndroid, showTransientNotice, user]);
 
   const handlePreviewLink = useCallback(
     async (rawUrl: string): Promise<LinkPreviewResponse> => {
@@ -3796,6 +4081,11 @@ function MainApp() {
           retroSounds.playClick();
           applyPresence(presence === "online" ? "afk" : "online");
         }}
+        androidOverlayEnabled={androidOverlayEnabled}
+        androidOverlayPermitted={androidOverlayPermitted}
+        androidRadioActive={androidRadioActive}
+        onToggleAndroidOverlay={handleToggleAndroidOverlay}
+        onToggleAndroidRadioPower={handleToggleAndroidRadioPower}
         onKnobOsd={(text) => showTransientNotice(text, 1200)}
         modalOverlay={
           <>
@@ -4442,12 +4732,29 @@ function MainApp() {
                       <span>Status: {wsStatus}</span>
                       <span>Ping: {clockRttMs}ms</span>
                       <span>Offset: {clockOffsetMs}ms</span>
-                      <span>Tryb: {isTauri ? "Desktop" : "Web"}</span>
+                      <span>Tryb: {isTauri ? "Desktop" : isAndroid ? "Android" : "Web"}</span>
                       <span style={{ gridColumn: "1 / -1", color: "#8b939c" }}>
                         Serwer: {serverBaseUrl}
                       </span>
                     </div>
                   </div>
+
+                  {isAndroid && (
+                    <AndroidSettingsSection
+                      radioMode={androidRadioMode}
+                      radioActive={androidRadioActive}
+                      overlayEnabled={androidOverlayEnabled}
+                      overlayPermitted={androidOverlayPermitted}
+                      onToggleOverlay={handleToggleAndroidOverlay}
+                      onToggleRadioPower={handleToggleAndroidRadioPower}
+                      onRequestOverlayPermission={() => {
+                        void nativeBridge.requestAndroidOverlayPermission();
+                      }}
+                      onOpenBatterySettings={() => {
+                        void nativeBridge.openAndroidBatterySettings();
+                      }}
+                    />
+                  )}
 
                   {canModerate && activeRoom && (
                     <>
@@ -4637,6 +4944,7 @@ function MainApp() {
           voiceSubmitting={voiceSubmitting}
           notice={lcdNotice}
           incomingDropFile={incomingDropFile}
+          incomingShareLink={incomingShareLink}
           batchItems={batchItems}
           onRemoveBatchItem={removeBatchItem}
           onRetryBatchItem={retryBatchItem}

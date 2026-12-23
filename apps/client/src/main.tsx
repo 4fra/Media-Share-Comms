@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { applyDocumentTheme, loadTheme } from "./services/storage";
+import { isAndroidRuntime } from "./services/platform";
 import "./styles/linux-performance.css";
 
 const rootEl = document.getElementById("root");
@@ -18,6 +19,9 @@ if (!rootEl) {
     /Linux/i.test(ua) && !/Android/i.test(ua) && !/CrOS/i.test(ua);
   if (isLinuxDesktop) {
     document.documentElement.classList.add("msc-linux");
+  }
+  if (isAndroidRuntime()) {
+    document.documentElement.classList.add("msc-android");
   }
 }
 
@@ -91,10 +95,24 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "subscribe-overlay") {
+    document.body.classList.add("subscribe-overlay-mode");
+    const { SubscribeEffectWindow } = await import(
+      "./components/SubscribeEffectOverlay"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <SubscribeEffectWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
   void setupMainWindowVisibilityClass();
 
-  const [, { App }] = await Promise.all([
+  const [, , { App }] = await Promise.all([
     import("./styles/aero.css"),
+    import("./styles/mobile-transceiver.css"),
     import("./App"),
   ]);
   createRoot(rootEl!).render(

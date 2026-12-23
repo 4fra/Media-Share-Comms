@@ -92,6 +92,11 @@ export interface IncomingDropFile {
   file: File;
 }
 
+export interface IncomingShareLink {
+  id: number;
+  url: string;
+}
+
 export interface MediaDeckProps {
   activeTab: HandheldLcdTab;
   onChangeTab: (tab: HandheldLcdTab) => void;
@@ -129,6 +134,7 @@ export interface MediaDeckProps {
   voiceSubmitting: boolean;
   notice: LcdNotice | null;
   incomingDropFile: IncomingDropFile | null;
+  incomingShareLink?: IncomingShareLink | null;
   batchItems: readonly UploadBatchItem[];
   onRemoveBatchItem: (id: string) => void;
   onRetryBatchItem: (id: string) => void;
@@ -316,6 +322,7 @@ export function MediaDeck({
   voiceSubmitting,
   notice,
   incomingDropFile,
+  incomingShareLink,
   batchItems,
   onRemoveBatchItem,
   onRetryBatchItem,
@@ -381,6 +388,7 @@ export function MediaDeck({
   const previewReqSeqRef = useRef(0);
   const copiedToastTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
+  const lastShareLinkIdRef = useRef<number | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
     chatMessages.length > 0 ? chatMessages[chatMessages.length - 1]!.id : null,
@@ -950,6 +958,18 @@ export function MediaDeck({
     lastDropIdRef.current = incomingDropFile.id;
     stageLocalFile(incomingDropFile.file);
   }, [incomingDropFile, stageLocalFile]);
+
+  // Stage incoming shared URLs from Android Share Sheet
+  useEffect(() => {
+    if (!incomingShareLink || incomingShareLink.id === lastShareLinkIdRef.current) {
+      return;
+    }
+    lastShareLinkIdRef.current = incomingShareLink.id;
+    setLinkInput(incomingShareLink.url);
+    if (activeRoom) {
+      void stageLinkUrl(incomingShareLink.url);
+    }
+  }, [activeRoom, incomingShareLink, stageLinkUrl]);
 
   // Track unread chat messages arriving while on MED view
   useEffect(() => {
