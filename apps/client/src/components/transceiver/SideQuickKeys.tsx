@@ -217,7 +217,14 @@ export function SideQuickKeys({
         type="button"
         className="hw-side-key hw-side-key--red"
         aria-label="Subskrybuj (efekt wideo + dzwonek)"
-        title="Subskrybuj — efekt na ekranie i dzwonek"
+        disabled={!activeRoom || wsStatus !== "connected"}
+        title={
+          !activeRoom
+            ? "Dołącz do kanału, aby wysłać SUBSCRIBE"
+            : wsStatus !== "connected"
+              ? "Brak połączenia z kanałem"
+              : "Subskrybuj — efekt na ekranie i dzwonek u wszystkich w pokoju"
+        }
         onClick={() => {
           retroSounds.playClick();
           onTriggerSubscribe();

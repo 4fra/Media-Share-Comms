@@ -100,7 +100,14 @@ export const wsClientRoomNudgeSchema = z.object({
   roomId: uuidSchema,
 });
 
-export const roomSignalKindSchema = z.enum(["ack", "call", "call1", "call2", "call3"]);
+export const roomSignalKindSchema = z.enum([
+  "ack",
+  "call",
+  "call1",
+  "call2",
+  "call3",
+  "subscribe",
+]);
 export type RoomSignalKind = z.infer<typeof roomSignalKindSchema>;
 
 export const wsClientRoomSignalSchema = z.object({

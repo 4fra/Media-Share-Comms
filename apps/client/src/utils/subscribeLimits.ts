@@ -1,6 +1,11 @@
+import {
+  ROOM_SUBSCRIBE_MAX_PER_WINDOW,
+  ROOM_SUBSCRIBE_RATE_WINDOW_MS,
+} from "@media-share/shared";
+
 export const SUBSCRIBE_MAX_CONCURRENT = 6;
-export const SUBSCRIBE_MAX_PER_WINDOW = 6;
-export const SUBSCRIBE_RATE_WINDOW_MS = 60_000;
+export const SUBSCRIBE_MAX_PER_WINDOW = ROOM_SUBSCRIBE_MAX_PER_WINDOW;
+export const SUBSCRIBE_RATE_WINDOW_MS = ROOM_SUBSCRIBE_RATE_WINDOW_MS;
 
 export type SubscribeLimitCheck =
   | { allowed: true; recent: number[] }

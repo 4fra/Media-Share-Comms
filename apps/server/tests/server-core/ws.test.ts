@@ -8,6 +8,8 @@ import {
   PREBUFFER_LEAD_MS,
   ROOM_ACK_COOLDOWN_MS,
   ROOM_CALL_COOLDOWN_MS,
+  ROOM_SUBSCRIBE_MAX_PER_WINDOW,
+  ROOM_SUBSCRIBE_RATE_WINDOW_MS,
   serverWsMessageSchema,
 } from "@media-share/shared";
 import Fastify from "fastify";
@@ -1010,6 +1012,45 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     await flushMicrotasks(8);
     expect(
       s2.messages().some((m) => m.type === "room:signal" && m.kind === "call3"),
+    ).toBe(true);
+
+    // SUBSCRIBE signal broadcasts to peers (excluding sender/AFK) with sliding window limit
+    for (let i = 0; i < ROOM_SUBSCRIBE_MAX_PER_WINDOW; i += 1) {
+      s1.clearMessages();
+      s2.clearMessages();
+      s3.clearMessages();
+      s4Afk.clearMessages();
+      s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "subscribe" });
+      await flushMicrotasks(8);
+      expect(
+        s2
+          .messages()
+          .some((m) => m.type === "room:signal" && m.kind === "subscribe" && m.from.id === u1.id),
+      ).toBe(true);
+      expect(
+        s3.messages().some((m) => m.type === "room:signal" && m.kind === "subscribe"),
+      ).toBe(true);
+      expect(s1.messages().some((m) => m.type === "room:signal")).toBe(false);
+      expect(s4Afk.messages().some((m) => m.type === "room:signal")).toBe(false);
+    }
+
+    s1.clearMessages();
+    s2.clearMessages();
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "subscribe" });
+    await flushMicrotasks(8);
+    expect(
+      s1
+        .messages()
+        .some((m) => m.type === "error" && m.code === "SIGNAL_COOLDOWN"),
+    ).toBe(true);
+    expect(s2.messages().some((m) => m.type === "room:signal")).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(ROOM_SUBSCRIBE_RATE_WINDOW_MS);
+    s2.clearMessages();
+    s1.receive({ type: "room:signal", roomId: defaultRoom.id, kind: "subscribe" });
+    await flushMicrotasks(8);
+    expect(
+      s2.messages().some((m) => m.type === "room:signal" && m.kind === "subscribe"),
     ).toBe(true);
   });
 
