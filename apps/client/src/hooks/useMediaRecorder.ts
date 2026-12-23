@@ -269,6 +269,20 @@ async function acquireMediaStream(
       primaryErr,
     );
     await delayMs(180);
+    if (isAndroid) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: MIC_AUDIO_CONSTRAINTS,
+        });
+      } catch (relaxedAudioErr) {
+        console.warn(
+          "[useMediaRecorder] Android explicit mic constraints failed, retrying default audio:",
+          relaxedAudioErr,
+        );
+        await delayMs(180);
+      }
+    }
     return await navigator.mediaDevices.getUserMedia({
       video: false,
       audio: true,
@@ -893,7 +907,13 @@ export function useMediaRecorder({
         if (cancelledRef.current) {
           return;
         }
-        console.error("[useMediaRecorder] prepare getUserMedia failed:", err);
+        console.error(
+          "[useMediaRecorder] prepare getUserMedia failed:",
+          err instanceof DOMException
+            ? { name: err.name, message: err.message }
+            : err,
+          err,
+        );
         setError(mapMediaDeviceError(err, mode));
         setStatusSynced("error");
         return;
