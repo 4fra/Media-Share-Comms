@@ -264,6 +264,7 @@ export interface NativeBridge {
   postMobileNotification(payload: MobileNotificationPayload): Promise<void>;
   onAndroidRadioAction(handler: (event: AndroidRadioActionEvent) => void): Unsubscribe;
   onIncomingAndroidShare(handler: (share: IncomingAndroidShare) => void): Unsubscribe;
+  onAndroidPreviewRequest(handler: (payload: PlaybackPayload) => void): Unsubscribe;
   setAndroidHudScale(scale: number): Promise<void>;
   onAndroidHudScaleChange(handler: (scale: number) => void): Unsubscribe;
   triggerHaptic(style: HapticStyle): Promise<void>;
@@ -1501,6 +1502,19 @@ export const nativeBridge: NativeBridge = {
     }
     const unsub = subscribeAndroidEvent<IncomingAndroidShare>("share:incoming", handler);
     void androidBridge.consumePendingShare().then((pending) => {
+      if (pending) {
+        handler(pending);
+      }
+    });
+    return unsub;
+  },
+
+  onAndroidPreviewRequest(handler) {
+    if (!isAndroidRuntime()) {
+      return () => {};
+    }
+    const unsub = subscribeAndroidEvent<PlaybackPayload>("preview:open", handler);
+    void androidBridge.consumePendingPreview().then((pending) => {
       if (pending) {
         handler(pending);
       }

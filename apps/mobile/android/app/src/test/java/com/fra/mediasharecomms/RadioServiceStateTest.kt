@@ -74,4 +74,12 @@ class RadioServiceStateTest {
         assertEquals(48, MediaOverlayPool.cascadeOffsetDp(2))
         assertEquals(0, MediaOverlayPool.cascadeOffsetDp(3))
     }
+
+    @Test
+    fun computesThumbnailSampleSizeAndUsesSilentEventsChannel() {
+        assertEquals("radio_events_silent_v2", RadioNotificationBuilder.CHANNEL_EVENTS)
+        assertEquals(1, NotificationThumbnailLoader.computeInSampleSize(640, 360, 720, 480))
+        assertEquals(2, NotificationThumbnailLoader.computeInSampleSize(1920, 1080, 720, 480))
+        assertEquals(4, NotificationThumbnailLoader.computeInSampleSize(3840, 2160, 720, 480))
+    }
 }

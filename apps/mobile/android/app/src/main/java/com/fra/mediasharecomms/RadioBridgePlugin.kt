@@ -77,13 +77,25 @@ class RadioBridgePlugin : Plugin() {
     @PluginMethod
     fun postNotification(call: PluginCall) {
         RadioNotificationBuilder.postEventNotification(
-            context,
-            call.getString("id") ?: System.currentTimeMillis().toString(),
-            call.getString("title") ?: "Media Share Comms",
-            call.getString("body") ?: "",
-            call.getBoolean("silent", false) ?: false,
+            context = context,
+            id = call.getString("id") ?: System.currentTimeMillis().toString(),
+            title = call.getString("title") ?: "Media Share Comms",
+            body = call.getString("body") ?: "",
+            silent = call.getBoolean("silent", true) ?: true,
+            mediaUrl = call.getString("mediaUrl"),
+            mediaType = call.getString("mediaType"),
+            previewPayloadJson = call.getObject("previewPayload")?.toString(),
         )
         call.resolve()
+    }
+
+    @PluginMethod
+    fun consumePendingPreview(call: PluginCall) {
+        val pending = pendingPreviewJson
+        pendingPreviewJson = null
+        val result = JSObject()
+        result.put("payload", if (pending != null) JSObject(pending) else JSONObject.NULL)
+        call.resolve(result)
     }
 
     @PluginMethod
@@ -237,6 +249,9 @@ class RadioBridgePlugin : Plugin() {
         @Volatile
         private var pendingShareJson: JSONObject? = null
 
+        @Volatile
+        private var pendingPreviewJson: String? = null
+
         fun emitRadioAction(type: String) {
             emitRawEvent("radio:action", JSONObject().put("type", type).toString())
         }
@@ -247,6 +262,15 @@ class RadioBridgePlugin : Plugin() {
                 OverlayWebViewFactory.dispatchEvent(wv, "share:incoming", shareJson.toString())
             } else {
                 pendingShareJson = shareJson
+            }
+        }
+
+        fun emitPreviewIntent(payloadJson: String) {
+            val wv = activeInstance?.bridge?.webView
+            if (wv != null) {
+                OverlayWebViewFactory.dispatchEvent(wv, "preview:open", payloadJson)
+            } else {
+                pendingPreviewJson = payloadJson
             }
         }
 

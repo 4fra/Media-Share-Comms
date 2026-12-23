@@ -22,6 +22,9 @@ export interface MobileNotificationPayload {
   title: string;
   body: string;
   silent?: boolean;
+  mediaUrl?: string;
+  mediaType?: "image" | "gif" | "video";
+  previewPayload?: PlaybackPayload;
 }
 
 export type IncomingAndroidShare =
@@ -34,7 +37,8 @@ export type AndroidRadioActionEvent =
   | { type: "power_off" }
   | { type: "focus_main" }
   | { type: "overlay_dismissed"; queueEntryId?: string }
-  | { type: "overlay_permission_changed"; granted: boolean };
+  | { type: "overlay_permission_changed"; granted: boolean }
+  | { type: "screen_state_changed"; interactive: boolean };
 
 export interface AndroidPlayUpdateStatus {
   channel: "play_store";
@@ -55,6 +59,7 @@ export interface RadioBridgeNativePlugin {
   postNotification(payload: MobileNotificationPayload): Promise<void>;
   triggerHaptic(options: { style: HapticStyle }): Promise<void>;
   consumePendingShare(): Promise<{ share: IncomingAndroidShare | null }>;
+  consumePendingPreview?(): Promise<{ payload: PlaybackPayload | null }>;
   showOverlay(options: { payload: PlaybackPayload }): Promise<void>;
   hideOverlay(options: { expectedQueueEntryId?: string | null }): Promise<void>;
   moveOverlayBy(options: { deltaX: number; deltaY: number }): Promise<void>;

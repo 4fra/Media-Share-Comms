@@ -2,15 +2,19 @@ package com.fra.mediasharecomms
 
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import org.json.JSONObject
 
 class RadioForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
+    private var screenReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -18,6 +22,8 @@ class RadioForegroundService : Service() {
         instance = this
         overlays = OverlayWindowManager(applicationContext)
         acquireLocks()
+        registerScreenReceiver()
+        emitScreenState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,11 +67,48 @@ class RadioForegroundService : Service() {
     override fun onDestroy() {
         isRunning = false
         currentState = RadioServiceState(active = false, mode = RadioMode.OFF)
+        unregisterScreenReceiver()
         overlays?.destroyAll()
         overlays = null
         releaseLocks()
         instance = null
         super.onDestroy()
+    }
+
+    private fun registerScreenReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                emitScreenState()
+            }
+        }
+        screenReceiver = receiver
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        val receiver = screenReceiver ?: return
+        screenReceiver = null
+        runCatching { unregisterReceiver(receiver) }
+    }
+
+    private fun emitScreenState() {
+        val interactive = DeviceHelpers.isScreenUnlockedAndInteractive(applicationContext)
+        val payload = JSONObject()
+            .put("type", "screen_state_changed")
+            .put("interactive", interactive)
+            .toString()
+        RadioBridgePlugin.emitRawEvent("radio:action", payload)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

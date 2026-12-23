@@ -6,13 +6,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.app.NotificationCompat
 
 object RadioNotificationBuilder {
     const val CHANNEL_FOREGROUND = "radio_foreground"
-    const val CHANNEL_EVENTS = "radio_events"
+    private const val LEGACY_CHANNEL_EVENTS = "radio_events"
+    const val CHANNEL_EVENTS = "radio_events_silent_v2"
     const val FOREGROUND_NOTIFICATION_ID = 4101
+    const val EXTRA_PREVIEW_PAYLOAD = "com.fra.mediasharecomms.EXTRA_PREVIEW_PAYLOAD"
 
     const val ACTION_TOGGLE_OVERLAY = "com.fra.mediasharecomms.ACTION_TOGGLE_OVERLAY"
     const val ACTION_TOGGLE_DND = "com.fra.mediasharecomms.ACTION_TOGGLE_DND"
@@ -21,6 +24,8 @@ object RadioNotificationBuilder {
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        nm.deleteNotificationChannel(LEGACY_CHANNEL_EVENTS)
 
         val fgChannel = NotificationChannel(
             CHANNEL_FOREGROUND,
@@ -35,11 +40,13 @@ object RadioNotificationBuilder {
 
         val eventsChannel = NotificationChannel(
             CHANNEL_EVENTS,
-            "Wiadomości i media",
-            NotificationManager.IMPORTANCE_DEFAULT,
+            "Wiadomości i media (ciche)",
+            NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Powiadomienia o czacie, klipach i sygnałach w trybie tła."
+            description = "Ciche powiadomienia o czacie, zdjęciach i klipach bez domyślnego dźwięku telefonu."
             setShowBadge(true)
+            enableVibration(false)
+            setSound(null, null)
         }
 
         nm.createNotificationChannel(fgChannel)
@@ -97,11 +104,49 @@ object RadioNotificationBuilder {
         id: String,
         title: String,
         body: String,
-        silent: Boolean,
+        silent: Boolean = true,
+        mediaUrl: String? = null,
+        mediaType: String? = null,
+        previewPayloadJson: String? = null,
     ) {
+        if (RadioForegroundService.currentState.mode == RadioMode.HUD &&
+            DeviceHelpers.isScreenUnlockedAndInteractive(context)
+        ) {
+            return
+        }
+
         ensureChannels(context)
+        val wantsThumb = !mediaUrl.isNullOrBlank() &&
+            (mediaType == "image" || mediaType == "gif" || mediaType == "video")
+        if (wantsThumb) {
+            val appCtx = context.applicationContext
+            Thread {
+                val thumb = NotificationThumbnailLoader.loadThumbnail(mediaUrl!!, mediaType!!)
+                notifyNow(appCtx, id, title, body, silent, previewPayloadJson, thumb)
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            return
+        }
+        notifyNow(context, id, title, body, silent, previewPayloadJson, null)
+    }
+
+    private fun notifyNow(
+        context: Context,
+        id: String,
+        title: String,
+        body: String,
+        @Suppress("UNUSED_PARAMETER") silent: Boolean,
+        previewPayloadJson: String?,
+        thumbnail: Bitmap?,
+    ) {
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!previewPayloadJson.isNullOrBlank()) {
+                action = "com.fra.mediasharecomms.OPEN_PREVIEW_${id.hashCode()}"
+                putExtra(EXTRA_PREVIEW_PAYLOAD, previewPayloadJson)
+            }
         }
         val contentPi = PendingIntent.getActivity(
             context,
@@ -110,18 +155,31 @@ object RadioNotificationBuilder {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_EVENTS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-            .setSilent(silent)
+            .setSilent(true)
+            .setDefaults(0)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(contentPi)
-            .build()
+
+        if (thumbnail != null) {
+            builder
+                .setLargeIcon(thumbnail)
+                .setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(thumbnail)
+                        .bigLargeIcon(null as Bitmap?)
+                        .setSummaryText(body),
+                )
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(id.hashCode(), notification)
+        nm.notify(id.hashCode(), builder.build())
     }
 
     private fun actionPendingIntent(

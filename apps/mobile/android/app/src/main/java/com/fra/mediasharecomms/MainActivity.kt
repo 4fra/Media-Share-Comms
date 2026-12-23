@@ -46,12 +46,14 @@ class MainActivity : BridgeActivity() {
         super.onCreate(savedInstanceState)
         configureWebView()
         handleShareIntent(intent)
+        handlePreviewIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        handlePreviewIntent(intent)
     }
 
     override fun onResume() {
@@ -62,6 +64,11 @@ class MainActivity : BridgeActivity() {
             .put("granted", granted)
             .toString()
         RadioBridgePlugin.emitRawEvent("radio:action", payload)
+        val screenPayload = JSONObject()
+            .put("type", "screen_state_changed")
+            .put("interactive", DeviceHelpers.isScreenUnlockedAndInteractive(this))
+            .toString()
+        RadioBridgePlugin.emitRawEvent("radio:action", screenPayload)
     }
 
     override fun onPause() {
@@ -154,5 +161,12 @@ class MainActivity : BridgeActivity() {
                 RadioBridgePlugin.emitShareIntent(shareJson)
             }
         }.start()
+    }
+
+    private fun handlePreviewIntent(intent: Intent?) {
+        val raw = intent?.getStringExtra(RadioNotificationBuilder.EXTRA_PREVIEW_PAYLOAD)
+        if (raw.isNullOrBlank()) return
+        intent.removeExtra(RadioNotificationBuilder.EXTRA_PREVIEW_PAYLOAD)
+        RadioBridgePlugin.emitPreviewIntent(raw)
     }
 }

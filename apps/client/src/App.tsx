@@ -355,6 +355,7 @@ function MainApp() {
   const androidOverlayPermittedRef = useRef(androidOverlayPermitted);
   const androidRadioActiveRef = useRef(androidRadioActive);
   const androidShareAutoSendRef = useRef(androidShareAutoSend);
+  const androidScreenVisibleRef = useRef<boolean>(true);
   androidOverlayEnabledRef.current = androidOverlayEnabled;
   androidOverlayPermittedRef.current = androidOverlayPermitted;
   androidRadioActiveRef.current = androidRadioActive;
@@ -368,7 +369,8 @@ function MainApp() {
   const canRenderAndroidOverlay = () =>
     androidRadioActiveRef.current &&
     androidOverlayEnabledRef.current &&
-    androidOverlayPermittedRef.current;
+    androidOverlayPermittedRef.current &&
+    androidScreenVisibleRef.current;
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
@@ -1097,11 +1099,17 @@ function MainApp() {
         return;
       }
       if (isAndroid && !canRenderAndroidOverlay()) {
+        const authedPayload = buildAuthenticatedPayload(payload);
         void nativeBridge.postMobileNotification({
           id: `media:${entryId}`,
           channel: "media",
           title: `${payload.sender.username}${payload.roomName ? ` · #${payload.roomName}` : ""}`,
           body: payload.title,
+          silent: true,
+          ...(payload.mediaType !== "audio"
+            ? { mediaUrl: authedPayload.mediaUrl, mediaType: payload.mediaType }
+            : {}),
+          previewPayload: authedPayload,
         });
         return;
       }
@@ -1160,6 +1168,7 @@ function MainApp() {
             channel: "presence",
             title: username,
             body: subtitle,
+            silent: true,
           });
         }
         return;
@@ -2554,6 +2563,7 @@ function MainApp() {
                   body: msg.message.audio
                     ? `Głosówka: ${msg.message.audio.title || "wiadomość głosowa"}`
                     : msg.message.text,
+                  silent: true,
                 });
                 if (msg.message.audio?.mediaUrl) {
                   playBackgroundVoiceNote({
@@ -2592,6 +2602,7 @@ function MainApp() {
                 channel: "media",
                 title: msg.sender.username,
                 body: msg.title ?? "Transmisja wideo na żywo",
+                silent: true,
               });
               break;
             }
@@ -2682,6 +2693,7 @@ function MainApp() {
                 channel: "chat",
                 title: msg.sender.username,
                 body: "Nadaje na żywo (PTT)...",
+                silent: true,
               });
             } else {
               setBrowserLiveVoices((prev) => [
@@ -3805,6 +3817,9 @@ function MainApp() {
           setAndroidOverlayPermitted(action.granted);
           androidOverlayPermittedRef.current = action.granted;
           break;
+        case "screen_state_changed":
+          androidScreenVisibleRef.current = action.interactive;
+          break;
         case "focus_main":
           break;
       }
@@ -3814,6 +3829,62 @@ function MainApp() {
     handleToggleAndroidOverlay,
     handleToggleAndroidRadioPower,
     isAndroid,
+  ]);
+
+  // Handle tapping a rich media notification → open clip preview
+  useEffect(() => {
+    if (!isAndroid || !user) {
+      return;
+    }
+    return nativeBridge.onAndroidPreviewRequest((payload) => {
+      setActiveTab("media");
+      setChannelsModeOpen(false);
+      if (androidOverlayPermittedRef.current) {
+        const previewEntryId = `preview:${payload.clipId}:${Date.now()}`;
+        activeLocalPreviewEntryIdsRef.current.add(previewEntryId);
+        const nowMs = Date.now();
+        const authedPayload = buildAuthenticatedPayload({
+          ...payload,
+          queueEntryId: previewEntryId,
+          roomName: "PODGLĄD",
+          startAtMs: nowMs,
+          serverTimeMs: nowMs,
+        });
+        playHologramInOnce(previewEntryId);
+        enqueueOverlayTask(async () => {
+          await nativeBridge.showOverlay(authedPayload);
+          await nativeBridge.sendOverlayCommand({
+            type: "set_audio",
+            volume: audioRef.current.volume,
+            muted: audioRef.current.muted,
+            videoVolume: videoVolumeRef.current,
+            mutedClipIds: Array.from(mutedClipIdsRef.current),
+            tone: audioToneRef.current,
+          });
+          await nativeBridge.sendOverlayCommand({
+            type: "start",
+            payload: authedPayload,
+            clockOffsetMs: 0,
+          });
+        });
+        return;
+      }
+      if (payload.roomId) {
+        void fetchRoomHistory(payload.roomId);
+      }
+      showTransientNotice(
+        `Otwarto: ${payload.title} (znajdziesz w historii kanału).`,
+        3000,
+      );
+    });
+  }, [
+    buildAuthenticatedPayload,
+    enqueueOverlayTask,
+    fetchRoomHistory,
+    isAndroid,
+    playHologramInOnce,
+    showTransientNotice,
+    user,
   ]);
 
   const handleToggleAndroidShareAutoSend = useCallback(() => {
