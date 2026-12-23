@@ -1,0 +1,17 @@
+{
+  "name": "media-share-comms-server",
+  "healthchecks": {
+    "web": [
+      {
+        "type": "startup",
+        "name": "server-health",
+        "description": "Verify Fastify HTTP server and PostgreSQL connectivity",
+        "path": "/health",
+        "attempts": 5,
+        "timeout": 5,
+        "wait": 5,
+        "initialDelay": 10
+      }
+    ]
+  }
+}
