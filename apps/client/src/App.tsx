@@ -2380,7 +2380,9 @@ function MainApp() {
             joinedRoomIdsRef.current.has(msg.roomId) &&
             presenceRef.current !== "afk"
           ) {
-            if (msg.kind === "ack") {
+            if (msg.kind === "subscribe") {
+              triggerSubscribeEffect(false);
+            } else if (msg.kind === "ack") {
               void retroSounds.playAck();
               pushChatOverlaySignal({
                 tone: "ack",
@@ -3244,7 +3246,65 @@ function MainApp() {
     return true;
   }
 
+  function triggerSubscribeEffect(
+    isLocal: boolean,
+    previousTimes?: number[],
+  ): void {
+    const nextId = (subscribeTriggerSeqRef.current += 1);
+    void retroSounds.playSubscribe();
+    if (isTauri) {
+      void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch((err: unknown) => {
+        const message =
+          err instanceof Error ? err.message : typeof err === "string" ? err : "";
+        if (message.includes("SUBSCRIBE_LIMIT_ACTIVE")) {
+          if (isLocal) {
+            if (previousTimes) {
+              subscribeSendTimesRef.current = previousTimes;
+            }
+            retroSounds.playErrorBonk();
+            showTransientNotice(
+              `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
+              3000,
+            );
+          }
+          return;
+        }
+        if (message.includes("SUBSCRIBE_RATE_LIMIT")) {
+          if (isLocal) {
+            if (previousTimes) {
+              subscribeSendTimesRef.current = previousTimes;
+            }
+            const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
+            retroSounds.playErrorBonk();
+            showTransientNotice(
+              `Limit SUBSCRIBE: odczekaj ${Number.isFinite(retrySec) ? retrySec : 60}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
+              3000,
+            );
+          }
+          return;
+        }
+        // Fallback to the in-window effect if the native window cannot open.
+        setSubscribeEffects((prev) => [...prev, nextId]);
+      });
+      return;
+    }
+    setSubscribeEffects((prev) => [...prev, nextId]);
+  }
+
   function handleTriggerSubscribe(): void {
+    const roomId = activeRoomIdRef.current;
+    const client = wsClientRef.current;
+    if (!roomId || !client) {
+      retroSounds.playErrorBonk();
+      showTransientNotice(
+        !roomId
+          ? "Dołącz do kanału, aby wysłać SUBSCRIBE."
+          : "Brak połączenia z kanałem — SUBSCRIBE nie został wysłany.",
+        3000,
+      );
+      return;
+    }
+
     const nowMs = Date.now();
     const activeCount = isTauri ? 0 : subscribeEffects.length;
     const check = evaluateSubscribeLimit(
@@ -3269,40 +3329,18 @@ function MainApp() {
       return;
     }
 
-    const nextId = (subscribeTriggerSeqRef.current += 1);
-    const previousTimes = subscribeSendTimesRef.current;
-    const nextTimes = [...previousTimes, nowMs];
-    subscribeSendTimesRef.current = nextTimes;
-    void retroSounds.playSubscribe();
-    if (isTauri) {
-      void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch((err: unknown) => {
-        const message =
-          err instanceof Error ? err.message : typeof err === "string" ? err : "";
-        if (message.includes("SUBSCRIBE_LIMIT_ACTIVE")) {
-          subscribeSendTimesRef.current = previousTimes;
-          retroSounds.playErrorBonk();
-          showTransientNotice(
-            `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
-            3000,
-          );
-          return;
-        }
-        if (message.includes("SUBSCRIBE_RATE_LIMIT")) {
-          subscribeSendTimesRef.current = previousTimes;
-          const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
-          retroSounds.playErrorBonk();
-          showTransientNotice(
-            `Limit SUBSCRIBE: odczekaj ${Number.isFinite(retrySec) ? retrySec : 60}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
-            3000,
-          );
-          return;
-        }
-        // Fallback to the in-window effect if the native window cannot open.
-        setSubscribeEffects((prev) => [...prev, nextId]);
-      });
+    if (!client.send({ type: "room:signal", roomId, kind: "subscribe" })) {
+      retroSounds.playErrorBonk();
+      showTransientNotice(
+        "Brak połączenia z kanałem — SUBSCRIBE nie został wysłany.",
+        3000,
+      );
       return;
     }
-    setSubscribeEffects((prev) => [...prev, nextId]);
+
+    const previousTimes = subscribeSendTimesRef.current;
+    subscribeSendTimesRef.current = [...previousTimes, nowMs];
+    triggerSubscribeEffect(true, previousTimes);
   }
 
   async function handleToggleAutostart(enabled: boolean) {
