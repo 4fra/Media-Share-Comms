@@ -43,13 +43,16 @@ describe("MobileHardwareSwitches", () => {
 });
 
 describe("LiveModeSwitch", () => {
-  it("toggles aria-checked and is-live class accurately", () => {
+  it("renders a vertical toggle switch and reflects is-on / is-live state", () => {
     const offHtml = renderToStaticMarkup(
       createElement(LiveModeSwitch, {
         liveBroadcastMode: false,
         onToggle: () => undefined,
       }),
     );
+    expect(offHtml).toContain('class="hw-vtoggle-single"');
+    expect(offHtml).toContain('class="hw-vtoggle hw-vtoggle--live"');
+    expect(offHtml).toContain('class="hw-vtoggle-bat"');
     expect(offHtml).toContain('role="switch"');
     expect(offHtml).toContain('aria-checked="false"');
     expect(offHtml).not.toContain("is-live");
@@ -61,7 +64,7 @@ describe("LiveModeSwitch", () => {
       }),
     );
     expect(onHtml).toContain('aria-checked="true"');
-    expect(onHtml).toContain("hw-live-switch is-live");
+    expect(onHtml).toContain("hw-vtoggle hw-vtoggle--live is-on is-live");
     expect(onHtml).toContain(">LIVE<");
   });
 });

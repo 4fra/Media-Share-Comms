@@ -148,9 +148,10 @@ async function bootstrap() {
 
   void setupMainWindowVisibilityClass();
 
-  const [, , , , { App }] = await Promise.all([
+  const [, , , , , { App }] = await Promise.all([
     import("./styles/aero.css"),
     import("./styles/mobile-transceiver.css"),
+    import("./styles/hardware-toggles.css"),
     import("./styles/uplink-deck.css"),
     import("./styles/mobile-hardware-controls.css"),
     import("./App"),

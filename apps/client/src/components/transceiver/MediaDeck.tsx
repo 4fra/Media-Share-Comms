@@ -2928,14 +2928,17 @@ export function MediaDeck({
                       aria-label={liveBroadcastMode ? "Nadaj wideo na żywo" : "Nagraj wideo"}
                     >
                       <span className="hw-uplink-rec-dot" aria-hidden="true" />
+                      <span className="hw-uplink-rec-label">
+                        {liveBroadcastMode ? "LIVE" : "REC"}
+                      </span>
                     </button>
-
-                    <LiveModeSwitch
-                      liveBroadcastMode={liveBroadcastMode}
-                      disabled={!activeRoom || mediaSubmitting}
-                      onToggle={handleToggleLiveBroadcastMode}
-                    />
                   </div>
+
+                  <LiveModeSwitch
+                    liveBroadcastMode={liveBroadcastMode}
+                    disabled={!activeRoom || mediaSubmitting}
+                    onToggle={handleToggleLiveBroadcastMode}
+                  />
 
                   <DebouncedTextInput
                     type="text"

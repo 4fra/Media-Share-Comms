@@ -106,8 +106,8 @@ export interface LiveModeSwitchProps {
 }
 
 /**
- * Shared physical LIVE mode toggle switch (PC + Android), replacing the hidden
- * right-click-only gesture on camera / microphone record buttons.
+ * Shared vertical metallic LIVE mode toggle switch (PC + Android), matching the
+ * twin HUD / PWR header toggles and replacing the hidden right-click gesture.
  */
 export function LiveModeSwitch({
   liveBroadcastMode,
@@ -115,32 +115,48 @@ export function LiveModeSwitch({
   onToggle,
 }: LiveModeSwitchProps) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={liveBroadcastMode}
-      aria-label={
-        liveBroadcastMode
-          ? "Tryb transmisji NA ŻYWO włączony"
-          : "Włącz tryb transmisji NA ŻYWO"
-      }
-      title={
-        liveBroadcastMode
-          ? "Tryb LIVE włączony — kliknij, aby wrócić do zwykłego nagrywania"
-          : "Włącz tryb LIVE (transmisja na żywo dla kamery i głosówek)"
-      }
-      disabled={disabled}
-      className={`hw-live-switch${liveBroadcastMode ? " is-live" : ""}`}
-      onClick={(e) => {
-        if (isAndroidMobile()) {
-          void nativeBridge.triggerHaptic("click");
+    <span className="hw-vtoggle-single">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={liveBroadcastMode}
+        aria-label={
+          liveBroadcastMode
+            ? "Tryb transmisji NA ŻYWO włączony"
+            : "Włącz tryb transmisji NA ŻYWO"
         }
-        retroSounds.playClick();
-        onToggle(e);
-      }}
-    >
-      <LedPip state={liveBroadcastMode ? "red" : "off"} pulse={liveBroadcastMode} />
-      <span>LIVE</span>
-    </button>
+        title={
+          liveBroadcastMode
+            ? "Tryb LIVE włączony — kliknij, aby wrócić do zwykłego nagrywania"
+            : "Włącz tryb LIVE (transmisja na żywo dla kamery i głosówek)"
+        }
+        disabled={disabled}
+        className={`hw-vtoggle hw-vtoggle--live${
+          liveBroadcastMode ? " is-on is-live" : ""
+        }`}
+        onClick={(e) => {
+          if (isAndroidMobile()) {
+            void nativeBridge.triggerHaptic("click");
+          }
+          retroSounds.playClick();
+          onToggle(e);
+        }}
+      >
+        <span className="hw-vtoggle-well" aria-hidden="true">
+          <span className="hw-vtoggle-mark">I</span>
+          <span className="hw-vtoggle-slot hw-vtoggle-slot--top" />
+          <span className="hw-vtoggle-slot hw-vtoggle-slot--bottom" />
+          <span className="hw-vtoggle-bat" />
+          <span className="hw-vtoggle-mark">O</span>
+        </span>
+        <span className="hw-vtoggle-meta">
+          <LedPip
+            state={liveBroadcastMode ? "red" : "off"}
+            pulse={liveBroadcastMode}
+          />
+          <span className="hw-vtoggle-label">LIVE</span>
+        </span>
+      </button>
+    </span>
   );
 }

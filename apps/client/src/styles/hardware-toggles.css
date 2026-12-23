@@ -1,0 +1,175 @@
+/* ============================================================================
+ * Shared Vertical Metallic Toggle Switches (HUD / PWR on Android, LIVE on
+ * both Desktop & Android). Matches the engraved MASTER / SFX faceplate style.
+ * ========================================================================== */
+
+.hw-vtoggle-group,
+.hw-vtoggle-single {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px 3px;
+  border-radius: 5px;
+  background: #0c0f12;
+  border: 1px solid #06080a;
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+.hw-vtoggle-single {
+  padding: 2px 4px 2px;
+}
+
+.hw-vtoggle {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  background: none;
+  border: none;
+  padding: 1px 2px 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.hw-vtoggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hw-vtoggle-well {
+  position: relative;
+  width: 20px;
+  height: 28px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #07090b 0%, #15191e 100%);
+  border: 1px solid #040507;
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.92),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 0;
+  overflow: hidden;
+}
+
+.hw-vtoggle-mark {
+  font-family: var(--hw-font-mono);
+  font-size: 6px;
+  font-weight: 800;
+  line-height: 1;
+  color: rgba(200, 208, 216, 0.45);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.hw-vtoggle-slot {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  height: 5px;
+  border-radius: 2px;
+  opacity: 0.25;
+  transition: opacity 150ms ease, box-shadow 150ms ease;
+}
+
+.hw-vtoggle-slot--top {
+  top: 2px;
+  background: #2bd576;
+}
+
+.hw-vtoggle-slot--bottom {
+  bottom: 2px;
+  background: #f5a623;
+}
+
+.hw-vtoggle--pwr .hw-vtoggle-slot--bottom {
+  background: #d43f35;
+}
+
+.hw-vtoggle--live .hw-vtoggle-slot--top {
+  background: #e55248;
+}
+
+.hw-vtoggle--live .hw-vtoggle-slot--bottom {
+  background: #6c737c;
+  opacity: 0.2;
+}
+
+.hw-vtoggle.is-on:not(.is-dim) .hw-vtoggle-slot--top {
+  opacity: 0.9;
+  box-shadow: 0 0 6px rgba(43, 213, 118, 0.85);
+}
+
+.hw-vtoggle--live.is-on .hw-vtoggle-slot--top {
+  opacity: 0.95;
+  box-shadow: 0 0 7px rgba(229, 82, 72, 0.95);
+}
+
+.hw-vtoggle:not(.is-on):not(.is-dim) .hw-vtoggle-slot--bottom {
+  opacity: 0.85;
+  box-shadow: 0 0 5px rgba(245, 166, 35, 0.75);
+}
+
+.hw-vtoggle--pwr:not(.is-on) .hw-vtoggle-slot--bottom {
+  opacity: 0.9;
+  box-shadow: 0 0 6px rgba(212, 63, 53, 0.8);
+}
+
+.hw-vtoggle--live:not(.is-on) .hw-vtoggle-slot--bottom {
+  opacity: 0.2;
+  box-shadow: none;
+}
+
+.hw-vtoggle-bat {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  right: 2px;
+  height: 12px;
+  border-radius: 2.5px;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.22) 0px,
+      rgba(255, 255, 255, 0.22) 1px,
+      rgba(0, 0, 0, 0.35) 1px,
+      rgba(0, 0, 0, 0.35) 3px
+    ),
+    linear-gradient(180deg, #7e8894 0%, #4b535d 52%, #2e343b 100%);
+  border: 1px solid #0b0e11;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 3px rgba(0, 0, 0, 0.85);
+  transform: translateY(12px);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 2;
+}
+
+.hw-vtoggle.is-on .hw-vtoggle-bat {
+  transform: translateY(0);
+}
+
+.hw-vtoggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+}
+
+.hw-vtoggle-label {
+  font-family: var(--hw-font-mono);
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #a6b0ba;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.hw-vtoggle--live.is-on .hw-vtoggle-label {
+  color: #ffb1aa;
+}
