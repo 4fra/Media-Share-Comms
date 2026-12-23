@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { archiveLiveFramesToWebm } from "./liveFrameArchiver.js";
 import {
   CHAT_RATE_LIMIT_MAX_MESSAGES,
   CHAT_RATE_LIMIT_WINDOW_MS,
@@ -128,6 +129,7 @@ interface ActiveLiveStream {
   maxDurationMs: number;
   chunksRelayed: number;
   recordedChunks: Buffer[];
+  recordedChunkTimestampsMs: number[];
   recordedBytes: number;
   micLevels: number[];
   initChunk: { seq: number; data: string; micLevel?: number } | null;
@@ -2763,6 +2765,7 @@ export class WsHub implements WsHubCoordinator {
       maxDurationMs,
       chunksRelayed: 0,
       recordedChunks: [],
+      recordedChunkTimestampsMs: [],
       recordedBytes: 0,
       micLevels: [],
       initChunk: null,
@@ -2833,6 +2836,7 @@ export class WsHub implements WsHubCoordinator {
           active.recordedBytes + buf.byteLength <= MAX_LIVE_RECORDING_BYTES
         ) {
           active.recordedChunks.push(buf);
+          active.recordedChunkTimestampsMs.push(this.now());
           active.recordedBytes += buf.byteLength;
         }
       } catch {
@@ -2932,11 +2936,6 @@ export class WsHub implements WsHubCoordinator {
     endedAtMs: number,
     durationMs: number,
   ): Promise<void> {
-    // Frame-transported live video (JPEG frames + PCM packets) is not a
-    // concatenable WebM stream — skip archiving it as a malformed .webm file.
-    if (active.mimeType === "video/x-msc-frames") {
-      return;
-    }
     const clampedDurationMs = Math.max(1_000, Math.round(durationMs));
     const canPersist =
       Boolean(this.mediaStorageDir) &&
@@ -2947,9 +2946,29 @@ export class WsHub implements WsHubCoordinator {
       try {
         const mediaId = randomUUID();
         const fileName = `live-${mediaId}.webm`;
-        const fullBuffer = Buffer.concat(active.recordedChunks);
+        const outputPath = join(this.mediaStorageDir, fileName);
         await mkdir(this.mediaStorageDir, { recursive: true });
-        await writeFile(join(this.mediaStorageDir, fileName), fullBuffer);
+
+        let sizeBytes: number;
+        if (active.mimeType === "video/x-msc-frames") {
+          const packets = active.recordedChunks.map((buf, idx) => ({
+            buf,
+            receivedAtMs: active.recordedChunkTimestampsMs[idx] ?? active.startedAtMs,
+          }));
+          const archived = await archiveLiveFramesToWebm({
+            packets,
+            outputPath,
+            totalDurationMs: clampedDurationMs,
+          });
+          if (!archived) {
+            return;
+          }
+          sizeBytes = archived.sizeBytes;
+        } else {
+          const fullBuffer = Buffer.concat(active.recordedChunks);
+          await writeFile(outputPath, fullBuffer);
+          sizeBytes = fullBuffer.byteLength;
+        }
 
         const baseMime = active.kind === "video" ? "video/webm" : "audio/webm";
         const endedAt = new Date(endedAtMs);
@@ -2970,7 +2989,7 @@ export class WsHub implements WsHubCoordinator {
           title,
           filePath: fileName,
           mimeType: baseMime,
-          sizeBytes: fullBuffer.byteLength,
+          sizeBytes,
           durationMs: clampedDurationMs,
           startedAt,
           endedAt,
