@@ -4,6 +4,7 @@ import { CHAT_MESSAGE_MAX_LENGTH } from "@media-share/shared";
 import type { RoomSummary } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { TactileKey } from "../hardware/TactileKey";
+import { LiveModeSwitch } from "../hardware/MobileHardwareSwitches";
 
 export function MicGlyph({ size = 13 }: { size?: number }) {
   return (
@@ -186,6 +187,12 @@ export function ChatComposer({
         >
           <MicGlyph size={14} />
         </TactileKey>
+
+        <LiveModeSwitch
+          liveBroadcastMode={liveBroadcastMode}
+          disabled={!activeRoom || wsStatus !== "connected" || voiceSubmitting}
+          onToggle={onToggleLiveBroadcastMode}
+        />
 
         <TactileKey
           type="submit"

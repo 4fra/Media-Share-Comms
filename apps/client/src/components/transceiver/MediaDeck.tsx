@@ -44,6 +44,7 @@ import type { UploadBatchItem } from "../../utils/uploadBatch";
 import { AvatarImage } from "../AvatarImage";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
+import { LiveModeSwitch } from "../hardware/MobileHardwareSwitches";
 import { TactileKey } from "../hardware/TactileKey";
 import {
   ChannelListLcdPanel,
@@ -1472,8 +1473,19 @@ export function MediaDeck({
         }}
       />
 
-      {/* Rigid Dual Equal-Height Amber LCDs (50% / 50% fixed across MED and MSG) */}
-      <div className="hw-dual-lcd-grid">
+      {/* Rigid Dual Equal-Height Amber LCDs (compact lower MED bay when idle) */}
+      <div
+        className={
+          activeTab === "media" &&
+          !channelsModeOpen &&
+          !stagedClip &&
+          !isVideoRecordingActive &&
+          videoRecorder.status !== "error" &&
+          batchItems.length === 0
+            ? "hw-dual-lcd-grid hw-dual-lcd-grid--compact-lower"
+            : "hw-dual-lcd-grid"
+        }
+      >
         {/* TOP LCD — MED: Preview (when staged) or Queue+History | MSG: Message History */}
         <LcdBay flush>
           <div
@@ -2829,109 +2841,115 @@ export function MediaDeck({
                 overflow: "hidden",
               }}
             >
-              {/* Row 1: Plik (left) + Link Input (right) | Row 2: Nagraj (left, under Plik) + Source Status Pill (right) */}
+              {/* Skeuomorphic source key tray + compact link/status row */}
               <form
                 onSubmit={handleUplinkBarSubmit}
                 style={{
-                  display: "grid",
-                  gridTemplateColumns: "82px 1fr",
-                  gap: "5px 6px",
-                  alignItems: "center",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
                   minWidth: 0,
                   flexShrink: 0,
                 }}
               >
-                {isAndroidMobile() ? (
-                  <div style={{ display: "flex", gap: 3, width: "100%", minWidth: 0 }}>
-                    <TactileKey
+                <div className="hw-uplink-tray" role="group" aria-label="Źródła mediów">
+                  {isAndroidMobile() && (
+                    <button
                       type="button"
+                      className="hw-uplink-key hw-uplink-key--amber"
                       disabled={!activeRoom || mediaSubmitting}
                       onClick={() => galleryInputRef.current?.click()}
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        minHeight: 30,
-                        padding: "2px 4px",
-                        fontSize: 9,
-                        whiteSpace: "nowrap",
-                      }}
+                      aria-label="Wybierz z galerii"
                     >
-                      Galeria
-                    </TactileKey>
-                    <TactileKey
-                      type="button"
-                      disabled={!activeRoom || mediaSubmitting}
-                      onClick={() => fileInputRef.current?.click()}
-                      title="Wybierz plik (audio / inny)"
-                      aria-label="Wybierz plik"
-                      style={{
-                        minHeight: 30,
-                        padding: "2px 6px",
-                        fontSize: 9,
-                        whiteSpace: "nowrap",
-                        flexShrink: 0,
-                      }}
-                    >
-                      Plik
-                    </TactileKey>
-                  </div>
-                ) : (
-                  <TactileKey
+                      <svg
+                        className="hw-uplink-icon"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                        <circle cx="5.5" cy="6" r="1.2" />
+                        <path d="M2.5 11.5l3.2-3 2.4 2.2 2.2-2 3.2 2.8" />
+                      </svg>
+                      <span>Galeria</span>
+                    </button>
+                  )}
+
+                  <button
                     type="button"
+                    className={`hw-uplink-key${
+                      isAndroidMobile() ? "" : " hw-uplink-key--amber"
+                    }`}
                     disabled={!activeRoom || mediaSubmitting}
                     onClick={() => fileInputRef.current?.click()}
-                    style={{
-                      width: "100%",
-                      minHeight: 30,
-                      padding: "2px 8px",
-                      fontSize: 9.5,
-                      whiteSpace: "nowrap",
-                    }}
+                    title="Wybierz plik (wideo / obraz / audio)"
+                    aria-label="Wybierz plik"
                   >
-                    Plik
-                  </TactileKey>
-                )}
+                    <svg
+                      className="hw-uplink-icon"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+                    </svg>
+                    <span>Plik</span>
+                  </button>
 
-                <DebouncedTextInput
-                  type="text"
-                  value={linkInput}
-                  delayMs={280}
-                  onValueChange={setLinkInput}
-                  onImmediateValueChange={(next) => {
-                    linkInputLatestRef.current = next;
-                  }}
-                  onPaste={handleLinkInputPaste}
-                  placeholder="Wklej link lub Ctrl+V..."
-                  aria-label="Link do mediów"
-                  disabled={!activeRoom || mediaSubmitting}
-                  className="hw-lcd-input"
-                  style={{ width: "100%", minWidth: 0 }}
-                />
+                  <button
+                    type="button"
+                    className={`hw-uplink-key hw-uplink-key--rec${
+                      liveBroadcastMode ? " is-live" : ""
+                    }`}
+                    disabled={!activeRoom || mediaSubmitting}
+                    onClick={handleStartVideoRecording}
+                    onContextMenu={handleToggleLiveBroadcastMode}
+                    title={
+                      liveBroadcastMode
+                        ? "Rozpocznij transmisję wideo NA ŻYWO"
+                        : "Otwórz kamerę i nagraj wiadomość wideo"
+                    }
+                    aria-label={liveBroadcastMode ? "Nadaj wideo na żywo" : "Nagraj wideo"}
+                  >
+                    <span className="hw-uplink-rec-dot" aria-hidden="true" />
+                    <span>Nagraj</span>
+                  </button>
 
-                <TactileKey
-                  type="button"
-                  className={liveBroadcastMode ? "hw-key--danger" : undefined}
-                  disabled={!activeRoom || mediaSubmitting}
-                  onClick={handleStartVideoRecording}
-                  onContextMenu={handleToggleLiveBroadcastMode}
-                  title={
-                    liveBroadcastMode
-                      ? "Rozpocznij transmisję wideo NA ŻYWO (PPM: przełącz tryb Live)"
-                      : "Otwórz kamerę i nagraj wiadomość wideo (PPM: przełącz tryb Live)"
-                  }
-                  style={{
-                    width: "100%",
-                    minHeight: 28,
-                    padding: "2px 8px",
-                    fontSize: 9.5,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  ● Nagraj
-                </TactileKey>
+                  <LiveModeSwitch
+                    liveBroadcastMode={liveBroadcastMode}
+                    disabled={!activeRoom || mediaSubmitting}
+                    onToggle={handleToggleLiveBroadcastMode}
+                  />
+                </div>
 
-                {/* Service / Source Indicator (directly to the right of Nagraj) */}
-                <div style={{ minWidth: 0, overflow: "hidden" }}>
+                <div className="hw-uplink-link-row">
+                  <DebouncedTextInput
+                    type="text"
+                    value={linkInput}
+                    delayMs={280}
+                    onValueChange={setLinkInput}
+                    onImmediateValueChange={(next) => {
+                      linkInputLatestRef.current = next;
+                    }}
+                    onPaste={handleLinkInputPaste}
+                    placeholder={
+                      isAndroidMobile() ? "Wklej link..." : "Wklej link lub Ctrl+V..."
+                    }
+                    aria-label="Link do mediów"
+                    disabled={!activeRoom || mediaSubmitting}
+                    className="hw-lcd-input hw-uplink-link-input"
+                  />
+
+                  {/* Service / Source Indicator */}
+                  <div className="hw-uplink-status-wrap">
                   {stagedClip?.kind === "file" ? (
                     <div className="hw-provider-pill hw-provider-pill--file" role="status">
                       <div
@@ -3043,24 +3061,26 @@ export function MediaDeck({
                     </div>
                   )}
                 </div>
+                </div>
               </form>
 
-              {/* Middle Scrollable Zone: Trim/Title Controls when Staged, or Idle Hint */}
-              <div
-                className="hw-lcd-scroll"
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: stagedClip ? "flex-start" : "center",
-                  gap: 6,
-                  paddingRight: 2,
-                }}
-              >
-                {stagedClip ? (
-                  <>
+              {/* Middle Scrollable Zone & Bottom Action Bar (rendered only when a clip is staged) */}
+              {stagedClip && (
+                <>
+                  <div
+                    className="hw-lcd-scroll"
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: "auto",
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "flex-start",
+                      gap: 6,
+                      paddingRight: 2,
+                    }}
+                  >
+                    <>
                     {/* Compact Inline Nazwa Input */}
                     <div
                       style={{
@@ -3233,63 +3253,49 @@ export function MediaDeck({
                       </div>
                     )}
                   </>
-                ) : (
-                  <div
-                    className="hw-lcd-dim"
-                    style={{
-                      fontSize: 10.5,
-                      lineHeight: 1.4,
-                      textAlign: "center",
-                      padding: "4px 8px",
-                    }}
-                  >
-                    Wklej link z obsługiwanego serwisu lub wybierz plik, aby
-                    zobaczyć podgląd na górnym ekranie i przyciąć klip.
                   </div>
-                )}
-              </div>
 
-              {/* Bottom Action Bar inside Bottom LCD: Anuluj + Wyślij */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  flexShrink: 0,
-                }}
-              >
-                {stagedClip && (
-                  <TactileKey
-                    type="button"
-                    disabled={mediaSubmitting}
-                    onClick={handleCancelStaged}
+                  {/* Bottom Action Bar inside Bottom LCD: Anuluj + Wyślij */}
+                  <div
                     style={{
-                      minHeight: 30,
-                      padding: "2px 10px",
-                      fontSize: 9.5,
-                      whiteSpace: "nowrap",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
                       flexShrink: 0,
                     }}
                   >
-                    Anuluj
-                  </TactileKey>
-                )}
+                    <TactileKey
+                      type="button"
+                      disabled={mediaSubmitting}
+                      onClick={handleCancelStaged}
+                      style={{
+                        minHeight: 30,
+                        padding: "2px 10px",
+                        fontSize: 9.5,
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Anuluj
+                    </TactileKey>
 
-                <TactileKey
-                  type="button"
-                  disabled={!activeRoom || mediaSubmitting || !stagedClip}
-                  onClick={() => void handleConfirmStagedSend()}
-                  className="hw-key--amber"
-                  style={{
-                    flex: 1,
-                    minHeight: 30,
-                    fontSize: 10,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
-                </TactileKey>
-              </div>
+                    <TactileKey
+                      type="button"
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={() => void handleConfirmStagedSend()}
+                      className="hw-key--amber"
+                      style={{
+                        flex: 1,
+                        minHeight: 30,
+                        fontSize: 10,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
+                    </TactileKey>
+                  </div>
+                </>
+              )}
             </div>
             )
           ) : isVoiceRecordingActive || voiceRecorder.status === "error" ? (
