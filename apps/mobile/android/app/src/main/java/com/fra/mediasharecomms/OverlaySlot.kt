@@ -37,11 +37,11 @@ class OverlaySlot(
             }
 
             override fun onMoveOverlayBy(deltaX: Float, deltaY: Float) {
-                hostCallbacks?.onMoveOverlayBy(deltaX, deltaY)
+                mainHandler.post { hostCallbacks?.onMoveOverlayBy(deltaX, deltaY) }
             }
 
             override fun onHideOverlay(queueEntryId: String) {
-                hostCallbacks?.onHideOverlay(queueEntryId)
+                mainHandler.post { hostCallbacks?.onHideOverlay(queueEntryId) }
             }
 
             override fun onOverlayPresented(queueEntryId: String) {
@@ -53,7 +53,7 @@ class OverlaySlot(
             }
 
             override fun onResizeOverlay(width: Int, height: Int) {
-                hostCallbacks?.onResizeOverlay(width, height)
+                mainHandler.post { hostCallbacks?.onResizeOverlay(width, height) }
             }
         }
 

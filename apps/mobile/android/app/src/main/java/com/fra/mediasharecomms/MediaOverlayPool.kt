@@ -3,6 +3,8 @@ package com.fra.mediasharecomms
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
@@ -22,7 +24,12 @@ class MediaOverlayPool(
         val slotIndex: Int,
     )
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val entries = LinkedHashMap<String, MediaEntry>()
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
 
     private fun canDraw(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
@@ -44,8 +51,8 @@ class MediaOverlayPool(
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
-    fun show(payloadJson: String, hudScale: Float) {
-        if (!canDraw()) return
+    fun show(payloadJson: String, hudScale: Float) = runOnMain {
+        if (!canDraw()) return@runOnMain
         val parsed = runCatching { JSONObject(payloadJson) }.getOrNull()
         val entryId = parsed?.optString("queueEntryId").orEmpty().ifBlank { "default" }
         val entry = ensureEntry(entryId, hudScale)
@@ -58,15 +65,15 @@ class MediaOverlayPool(
         entry.slot.webView?.visibility = View.VISIBLE
     }
 
-    fun sendCommand(commandJson: String) {
-        if (entries.isEmpty()) return
+    fun sendCommand(commandJson: String) = runOnMain {
+        if (entries.isEmpty()) return@runOnMain
         val parsed = runCatching { JSONObject(commandJson) }.getOrNull()
         val type = parsed?.optString("type").orEmpty()
         if (type == "set_audio") {
             for (entry in entries.values) {
                 entry.slot.dispatch("overlay:command", commandJson)
             }
-            return
+            return@runOnMain
         }
         val targetId = when (type) {
             "start" -> parsed?.optJSONObject("payload")?.optString("queueEntryId").orEmpty()
@@ -77,10 +84,10 @@ class MediaOverlayPool(
         target?.slot?.dispatch("overlay:command", commandJson)
     }
 
-    fun hide(expectedQueueEntryId: String?) {
+    fun hide(expectedQueueEntryId: String?) = runOnMain {
         if (expectedQueueEntryId.isNullOrBlank()) {
             destroyAll()
-            return
+            return@runOnMain
         }
         val removed = entries.remove(expectedQueueEntryId)
         if (removed != null) {
@@ -95,11 +102,11 @@ class MediaOverlayPool(
         RadioBridgePlugin.emitRawEvent("radio:action", eventJson)
     }
 
-    fun moveBy(deltaX: Float, deltaY: Float, entryId: String? = null) {
+    fun moveBy(deltaX: Float, deltaY: Float, entryId: String? = null) = runOnMain {
         val entry = if (!entryId.isNullOrBlank()) entries[entryId] else entries.values.lastOrNull()
-        entry ?: return
-        val view = entry.slot.webView ?: return
-        val params = entry.slot.layoutParams ?: return
+        entry ?: return@runOnMain
+        val view = entry.slot.webView ?: return@runOnMain
+        val params = entry.slot.layoutParams ?: return@runOnMain
         val (screenW, screenH) = screenSize()
         val nextX = OverlayBounds.clampCoordinate(params.x + deltaX.toInt(), params.width, screenW, 8)
         val nextY = OverlayBounds.clampCoordinate(params.y + deltaY.toInt(), params.height, screenH, 24)
@@ -113,15 +120,15 @@ class MediaOverlayPool(
         OverlayPrefs.saveMediaPosition(context, nextX, nextY)
     }
 
-    fun resize(width: Int, height: Int, hudScale: Float, entryId: String? = null) {
+    fun resize(width: Int, height: Int, hudScale: Float, entryId: String? = null) = runOnMain {
         val entry = if (!entryId.isNullOrBlank()) entries[entryId] else entries.values.lastOrNull()
-        entry ?: return
+        entry ?: return@runOnMain
         entry.lastAspect = width.coerceAtLeast(1) to height.coerceAtLeast(1)
         val (screenW, screenH) = screenSize()
         applySize(entry, screenW, screenH, hudScale)
     }
 
-    fun setHudScale(hudScale: Float) {
+    fun setHudScale(hudScale: Float) = runOnMain {
         val (screenW, screenH) = screenSize()
         val scaleJson = JSONObject().put("scale", hudScale.toDouble()).toString()
         for (entry in entries.values) {
@@ -130,7 +137,7 @@ class MediaOverlayPool(
         }
     }
 
-    fun destroyAll() {
+    fun destroyAll() = runOnMain {
         for (entry in entries.values) {
             entry.slot.destroy()
         }
