@@ -5,6 +5,7 @@ import type {
   UserPublic,
 } from "@media-share/shared";
 import { retroSounds } from "../services/retroSounds";
+import { DevicePresenceIcons } from "./hardware/DevicePresenceIcons";
 import {
   BuddyFishMascot,
   CrownIcon,
@@ -199,6 +200,9 @@ export function RoomSidebar({
                         {member.username}
                         {isSelf ? " (Ty)" : ""}
                       </span>
+                      {member.status !== "offline" && (
+                        <DevicePresenceIcons devices={member.devices} size={13} />
+                      )}
                       {(member.role === "admin" || member.isRoomOwner) && (
                         <span
                           title={
