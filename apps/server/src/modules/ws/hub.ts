@@ -13,6 +13,8 @@ import {
   PREBUFFER_LEAD_MS,
   ROOM_ACK_COOLDOWN_MS,
   ROOM_CALL_COOLDOWN_MS,
+  ROOM_SUBSCRIBE_MAX_PER_WINDOW,
+  ROOM_SUBSCRIBE_RATE_WINDOW_MS,
   clientWsMessageSchema,
 } from "@media-share/shared";
 import type {
@@ -232,6 +234,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
   private readonly userLastNudgeAtMs = new Map<string, number>();
   private readonly userLastSignalAtMs = new Map<string, number>();
+  private readonly userSubscribeSendTimes = new Map<string, number[]>();
   private readonly presenceFlapGuard: PresenceFlapGuard;
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
   private readonly roomPlayback = new Map<
@@ -1200,6 +1203,7 @@ export class WsHub implements WsHubCoordinator {
     this.userPresence.clear();
     this.userLastNudgeAtMs.clear();
     this.userLastSignalAtMs.clear();
+    this.userSubscribeSendTimes.clear();
     this.roomConnections.clear();
     this.roomLocks.clear();
     this.roomChatHistory.clear();
@@ -1928,20 +1932,42 @@ export class WsHub implements WsHubCoordinator {
     }
 
     const nowMs = this.now();
-    const isAck = kind === "ack";
-    const cooldownMs = isAck ? ROOM_ACK_COOLDOWN_MS : ROOM_CALL_COOLDOWN_MS;
-    const cooldownKey = `${actor.id}:${isAck ? "ack" : "call"}`;
-    const lastAt = this.userLastSignalAtMs.get(cooldownKey);
-    if (lastAt !== undefined && nowMs - lastAt < cooldownMs) {
-      const retryAfterSec = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastAt)) / 1000));
-      this.send(conn, {
-        type: "error",
-        code: "SIGNAL_COOLDOWN",
-        message: `Odczekaj ${retryAfterSec}s przed kolejnym sygnałem.`,
-      });
-      return;
+    if (kind === "subscribe") {
+      const recent = (this.userSubscribeSendTimes.get(actor.id) ?? []).filter(
+        (ts) => nowMs - ts >= 0 && nowMs - ts < ROOM_SUBSCRIBE_RATE_WINDOW_MS,
+      );
+      if (recent.length >= ROOM_SUBSCRIBE_MAX_PER_WINDOW) {
+        const oldest = recent[0] ?? nowMs;
+        const retryAfterSec = Math.max(
+          1,
+          Math.ceil((oldest + ROOM_SUBSCRIBE_RATE_WINDOW_MS - nowMs) / 1000),
+        );
+        this.userSubscribeSendTimes.set(actor.id, recent);
+        this.send(conn, {
+          type: "error",
+          code: "SIGNAL_COOLDOWN",
+          message: `Odczekaj ${retryAfterSec}s przed kolejnym SUBSCRIBE (maks. ${ROOM_SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
+        });
+        return;
+      }
+      recent.push(nowMs);
+      this.userSubscribeSendTimes.set(actor.id, recent);
+    } else {
+      const isAck = kind === "ack";
+      const cooldownMs = isAck ? ROOM_ACK_COOLDOWN_MS : ROOM_CALL_COOLDOWN_MS;
+      const cooldownKey = `${actor.id}:${isAck ? "ack" : "call"}`;
+      const lastAt = this.userLastSignalAtMs.get(cooldownKey);
+      if (lastAt !== undefined && nowMs - lastAt < cooldownMs) {
+        const retryAfterSec = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastAt)) / 1000));
+        this.send(conn, {
+          type: "error",
+          code: "SIGNAL_COOLDOWN",
+          message: `Odczekaj ${retryAfterSec}s przed kolejnym sygnałem.`,
+        });
+        return;
+      }
+      this.userLastSignalAtMs.set(cooldownKey, nowMs);
     }
-    this.userLastSignalAtMs.set(cooldownKey, nowMs);
 
     const conns = this.roomConnections.get(roomId);
     if (conns && conns.size > 0) {
