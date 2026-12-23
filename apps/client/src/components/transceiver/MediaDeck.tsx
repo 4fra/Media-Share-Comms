@@ -27,6 +27,7 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { useMediaRecorder } from "../../hooks/useMediaRecorder";
+import { isAndroidMobile } from "../../services/platform";
 import { blobToBase64 } from "../../utils/liveStreamPlayer";
 import type { LiveStreamKind } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
@@ -1628,6 +1629,23 @@ export function MediaDeck({
                     {formatTimerSec(videoRecorder.elapsedSec)} /{" "}
                     {formatTimerSec(roomMaxClipSec)}
                   </div>
+
+                  {isAndroidMobile() && videoRecorder.status === "ready" && (
+                    <button
+                      type="button"
+                      className="hw-wt-mobile-cam-flip"
+                      onClick={() => {
+                        videoRecorder.toggleFacingMode();
+                        videoRecorder.cancel();
+                        window.setTimeout(() => {
+                          void videoRecorder.prepare({ autoStart: false });
+                        }, 120);
+                      }}
+                      aria-label="Przełącz kamerę przód/tył"
+                    >
+                      ↺ CAM
+                    </button>
+                  )}
                 </div>
               </div>
             ) : stagedClip ? (

@@ -1,6 +1,7 @@
 /* ============================================================================
- * Android Mobile Transceiver Overrides (strictly scoped to html.msc-android)
- * Desktop Tauri (Windows/Linux) is unaffected.
+ * Android Mobile Transceiver Layout (strictly scoped to html.msc-android)
+ * Converts the floating desktop walkie-talkie into a full-screen, thumb-first
+ * skeuomorphic smartphone transceiver while keeping desktop 100% unchanged.
  * ========================================================================== */
 
 html.msc-android,
@@ -13,95 +14,225 @@ html.msc-android #root {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background: #15181b;
+  background: #121518;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Edge-to-edge transceiver shell with safe-area padding */
-html.msc-android .hw-wt-root {
+/* Full-screen shell anchored under Android status bar & above gesture bar */
+html.msc-android .hw-wt-shell {
+  --hw-wt-left-rail: 0px;
+  --hw-wt-right-rail: 0px;
   width: 100%;
   height: 100%;
-  min-width: 0;
-  min-height: 0;
   padding:
-    max(6px, env(safe-area-inset-top))
-    max(4px, env(safe-area-inset-right))
-    max(8px, env(safe-area-inset-bottom))
-    max(4px, env(safe-area-inset-left));
+    max(4px, env(safe-area-inset-top))
+    max(2px, env(safe-area-inset-right))
+    max(6px, env(safe-area-inset-bottom))
+    max(2px, env(safe-area-inset-left));
   box-sizing: border-box;
-  overflow: hidden;
+  background: linear-gradient(180deg, #101316 0%, #15181b 14%, #101316 100%);
 }
 
-html.msc-android .hw-wt-assembly {
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  min-width: 0;
-  min-height: 0;
+/* Replace the 208px desktop sky/antenna gap with a sleek 54px hardware crown */
+html.msc-android .hw-wt-top-zone {
+  height: 54px;
+  min-height: 54px;
+  margin-left: 0;
+  margin-right: 0;
+  padding: 0 10px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-shrink: 0;
 }
 
-html.msc-android .hw-wt-chassis {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  border-radius: 10px;
+/* Compact stub antenna (keeps LED status + skeuomorphic silhouette, zero wasted height) */
+html.msc-android .hw-wt-antenna {
+  left: 16px;
+  bottom: -2px;
+  transform: scale(0.76);
+  transform-origin: bottom center;
+  cursor: default;
 }
 
-/* Hide desktop window resize grips on touch devices */
-html.msc-android .hw-wt-resize-grip {
-  display: none !important;
-  pointer-events: none !important;
+html.msc-android .hw-wt-antenna-mast {
+  max-height: 18px !important;
+  height: 18px !important;
 }
 
-/* Keep antenna contained inside top safe-area instead of overflowing viewport */
-html.msc-android .hw-wt-antenna-bay {
-  max-height: 40px;
+html.msc-android .hw-wt-antenna-socket {
+  left: 16px;
+  transform: scale(0.8);
+  transform-origin: bottom center;
 }
 
-/* Thumb-first tactile targets (>= 44px touch area) */
-html.msc-android .hw-key,
-html.msc-android .hw-wt-header-key {
-  min-height: 44px;
-  min-width: 44px;
-  touch-action: manipulation;
+html.msc-android .hw-wt-knobs-group {
+  right: 8px;
+  bottom: -2px;
+  transform: scale(0.88);
+  transform-origin: bottom right;
+  gap: 12px;
 }
 
 html.msc-android .hw-wt-rotary-knob {
   touch-action: none;
-  min-height: 44px;
 }
 
-html.msc-android .hw-wt-dnd {
+/* Full-width gunmetal body without protruding desktop rails */
+html.msc-android .hw-wt-body-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+
+html.msc-android .hw-wt-left-rail,
+html.msc-android .hw-wt-right-rail,
+html.msc-android .hw-wt-resize-grip,
+html.msc-android .hw-wt-bumper,
+html.msc-android .hw-wt-chassis > .hw-wt-dnd-silkscreen {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+html.msc-android .hw-wt-chassis {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 10px;
+  padding: 6px 8px 8px;
+  box-sizing: border-box;
+  gap: 6px;
+}
+
+html.msc-android header[data-tauri-drag-region] {
+  cursor: default !important;
+  height: auto !important;
+  min-height: 36px;
+}
+
+/* Inside-chassis horizontal tactile strip: PTT + Replay/ACK/CALL/SUB + DND */
+html.msc-android .hw-wt-mobile-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  border-radius: 5px;
+  background: #101316;
+  border: 1px solid #07090b;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.75);
+  flex-shrink: 0;
+}
+
+html.msc-android .hw-wt-mobile-ptt {
+  min-height: 38px;
+  min-width: 52px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid #5f4100;
+  background: linear-gradient(180deg, #ffca3a 0%, #e09f00 100%);
+  color: #14110a;
+  font-family: var(--hw-font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 3px rgba(0, 0, 0, 0.55);
   touch-action: manipulation;
-  min-height: 64px;
-  min-width: 34px;
+}
+
+html.msc-android .hw-wt-mobile-ptt:disabled {
+  opacity: 0.55;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+/* Reflow vertical desktop SideQuickKeys into a clean horizontal row */
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-keys {
+  position: static;
+  top: auto;
+  right: auto;
+  width: 100%;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 4px;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  height: 38px;
+  padding: 0 4px;
+  flex-direction: row;
+  gap: 4px;
+  border-radius: 4px;
+  border: 1px solid #07090b;
+  background: linear-gradient(180deg, #323840 0%, #1d2126 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key-label {
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+}
+
+html.msc-android .hw-wt-mobile-dnd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 38px;
+  min-width: 50px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid #07090b;
+  background: linear-gradient(180deg, #2b3138 0%, #1a1e23 100%);
+  color: #cfd6dd;
+  font-family: var(--hw-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  touch-action: manipulation;
+}
+
+html.msc-android .hw-wt-mobile-dnd.is-active {
+  border-color: #d43f35;
+  color: #ff9c95;
+  background: linear-gradient(180deg, #4b1d1a 0%, #2b110f 100%);
 }
 
 html.msc-android .hw-wt-hud-badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 36px;
-  padding: 0 9px;
+  min-height: 34px;
+  padding: 0 8px;
   font-size: 9.5px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
 }
 
-/* Compact header action spacing for narrow portrait screens */
-html.msc-android header[data-tauri-drag-region] {
-  cursor: default !important;
-  height: auto !important;
-  min-height: 38px;
+html.msc-android .hw-key {
+  touch-action: manipulation;
 }
 
-/* Smooth touch scrolling inside LCD bays and modals */
 html.msc-android .hw-lcd-scroll {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }
 
-/* Keep modals within mobile viewport */
 html.msc-android .hw-modal-backdrop {
   padding: 10px;
   box-sizing: border-box;
@@ -113,19 +244,27 @@ html.msc-android .hw-modal-card {
   max-height: 90dvh;
 }
 
-/* Prevent accidental zoom/selection on long-press PTT & controls */
-html.msc-android button,
-html.msc-android .hw-silkscreen {
-  user-select: none;
-  -webkit-user-select: none;
-}
-
 html.msc-android input,
 html.msc-android textarea {
   font-size: 16px;
 }
 
-/* Android floating overlay adjustments (Media, Chat, Toast, Subscribe) */
+html.msc-android .hw-wt-mobile-cam-flip {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid rgba(245, 166, 35, 0.55);
+  background: rgba(8, 11, 9, 0.85);
+  color: #ffd27d;
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* Transparent overlay windows */
 html.msc-android body.overlay-mode,
 html.msc-android body.chat-overlay-mode,
 html.msc-android body.toast-overlay-mode,

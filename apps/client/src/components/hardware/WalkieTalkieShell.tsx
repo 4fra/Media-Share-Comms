@@ -973,6 +973,36 @@ export function WalkieTalkieShell({
               position: "relative",
             }}
           >
+            {isAndroid && (
+              <div className="hw-wt-mobile-action-bar" role="toolbar" aria-label="Szybkie klawisze radia">
+                <button
+                  type="button"
+                  className="hw-wt-mobile-ptt"
+                  disabled={pttDisabled}
+                  onClick={() => {
+                    void nativeBridge.triggerHaptic("heavy");
+                    onSendNudge();
+                  }}
+                  aria-label="Szturchnij"
+                >
+                  <span>{nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}</span>
+                </button>
+                <div className="hw-wt-mobile-side-wrap">{sideActions}</div>
+                <button
+                  type="button"
+                  className={`hw-wt-mobile-dnd${presence === "afk" ? " is-active" : ""}`}
+                  onClick={() => {
+                    void nativeBridge.triggerHaptic("click");
+                    onTogglePresence();
+                  }}
+                  aria-label={presence === "online" ? "Dostępny" : "Nie przeszkadzać (DND)"}
+                  aria-pressed={presence === "afk"}
+                >
+                  <LedPip state={presence === "afk" ? "red" : "green"} />
+                  <span>DND</span>
+                </button>
+              </div>
+            )}
             {children}
           </div>
 
