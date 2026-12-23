@@ -4,6 +4,7 @@ import {
   loadDefaultVideoInputId,
   loadMicGain,
 } from "../services/storage";
+import { isAndroidMobile } from "../services/platform";
 import { micGainToLinear } from "../utils/knobs";
 import { LIVE_FRAME_MIME, LiveFrameSender } from "../utils/liveFrameStream";
 
@@ -182,21 +183,32 @@ function mapMediaDeviceError(err: unknown, mode: RecorderMode): string {
   return "Nie udało się rozpocząć nagrywania.";
 }
 
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
 async function acquireMediaStream(
   mode: RecorderMode,
   opts: { live: boolean; facingMode: "user" | "environment" },
 ): Promise<MediaStream> {
-  const audioDeviceId = loadDefaultAudioInputId();
-  const videoDeviceId = loadDefaultVideoInputId();
-  const audioConstraints: MediaTrackConstraints = audioDeviceId
-    ? { ...MIC_AUDIO_CONSTRAINTS, deviceId: { ideal: audioDeviceId } }
-    : MIC_AUDIO_CONSTRAINTS;
+  const isAndroid = isAndroidMobile();
+  const audioDeviceId = isAndroid ? null : loadDefaultAudioInputId();
+  const videoDeviceId = isAndroid ? null : loadDefaultVideoInputId();
+  const audioConstraints: MediaTrackConstraints | boolean = isAndroid
+    ? true
+    : audioDeviceId
+      ? { ...MIC_AUDIO_CONSTRAINTS, deviceId: { ideal: audioDeviceId } }
+      : MIC_AUDIO_CONSTRAINTS;
   const baseVideoConstraints = opts.live
     ? LIVE_VIDEO_CONSTRAINTS
     : RECORDED_VIDEO_CONSTRAINTS;
-  const videoConstraints: MediaTrackConstraints = videoDeviceId
-    ? { ...baseVideoConstraints, deviceId: { ideal: videoDeviceId } }
-    : baseVideoConstraints;
+  const videoConstraints: MediaTrackConstraints = isAndroid
+    ? { ...baseVideoConstraints, facingMode: { exact: opts.facingMode } }
+    : videoDeviceId
+      ? { ...baseVideoConstraints, deviceId: { ideal: videoDeviceId } }
+      : baseVideoConstraints;
 
   try {
     return await navigator.mediaDevices.getUserMedia(
@@ -217,9 +229,12 @@ async function acquireMediaStream(
 
     if (mode === "video") {
       console.warn(
-        "[useMediaRecorder] Primary video getUserMedia failed, retrying relaxed mobile constraints:",
+        "[useMediaRecorder] Primary video getUserMedia failed, retrying relaxed constraints:",
         primaryErr,
       );
+      if (isAndroid && (errName === "NotReadableError" || errName === "TrackStartError")) {
+        await delayMs(220);
+      }
       try {
         return await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: opts.facingMode } },
@@ -227,13 +242,25 @@ async function acquireMediaStream(
         });
       } catch (relaxedErr) {
         console.warn(
-          "[useMediaRecorder] Relaxed video+audio failed, retrying video-only:",
+          "[useMediaRecorder] Relaxed video+audio failed, retrying after short delay:",
           relaxedErr,
         );
-        return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: opts.facingMode } },
-          audio: false,
-        });
+        await delayMs(220);
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: opts.facingMode } },
+            audio: true,
+          });
+        } catch (secondErr) {
+          console.warn(
+            "[useMediaRecorder] Second video+audio retry failed, falling back to video-only:",
+            secondErr,
+          );
+          return await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: opts.facingMode } },
+            audio: false,
+          });
+        }
       }
     }
 
@@ -241,6 +268,7 @@ async function acquireMediaStream(
       "[useMediaRecorder] Primary audio getUserMedia failed, retrying relaxed constraints:",
       primaryErr,
     );
+    await delayMs(180);
     return await navigator.mediaDevices.getUserMedia({
       video: false,
       audio: true,
@@ -380,7 +408,7 @@ export function useMediaRecorder({
         return mediaStream;
       }
       const ctx = new AudioCtx();
-      void ctx.resume().catch(() => {});
+      await ctx.resume().catch(() => {});
       const source = ctx.createMediaStreamSource(mediaStream);
       const gainNode = ctx.createGain();
       gainNode.gain.value = linearGain;
@@ -915,7 +943,7 @@ export function useMediaRecorder({
       return;
     }
 
-    if (mode === "video") {
+    if (mode === "video" && !isAndroidMobile()) {
       runMicGainCleanup();
       for (const track of existingStream.getTracks()) {
         track.stop();
@@ -1060,6 +1088,94 @@ export function useMediaRecorder({
     });
   }, []);
 
+  const switchCamera = useCallback(async () => {
+    if (mode !== "video") {
+      return;
+    }
+    const nextFacing: "user" | "environment" =
+      facingModeRef.current === "user" ? "environment" : "user";
+    facingModeRef.current = nextFacing;
+    setFacingMode(nextFacing);
+
+    const currentStatus = statusRef.current;
+    const currentStream = streamRef.current;
+
+    if (currentStatus === "ready" && currentStream) {
+      runMicGainCleanup();
+      for (const track of currentStream.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+      await delayMs(180);
+      if (cancelledRef.current) {
+        return;
+      }
+      try {
+        const fresh = await acquireMediaStream("video", {
+          live: liveStreamingRef.current,
+          facingMode: nextFacing,
+        });
+        const processed = await applyMicGain(fresh);
+        if (cancelledRef.current) {
+          for (const track of processed.getTracks()) {
+            track.stop();
+          }
+          return;
+        }
+        streamRef.current = processed;
+        setStream(processed);
+        setHasAudioTrack(processed.getAudioTracks().length > 0);
+        attachMicMeter(processed);
+      } catch (err) {
+        console.error("[useMediaRecorder] switchCamera (ready) failed:", err);
+        setError(mapMediaDeviceError(err, "video"));
+        setStatusSynced("error");
+      }
+      return;
+    }
+
+    if (
+      currentStatus === "recording" &&
+      liveFrameSenderRef.current &&
+      currentStream
+    ) {
+      for (const track of currentStream.getVideoTracks()) {
+        track.stop();
+      }
+      await delayMs(180);
+      if (cancelledRef.current || statusRef.current !== "recording") {
+        return;
+      }
+      try {
+        let nextVideoStream: MediaStream;
+        try {
+          nextVideoStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { exact: nextFacing } },
+            audio: false,
+          });
+        } catch {
+          nextVideoStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: nextFacing } },
+            audio: false,
+          });
+        }
+        const nextVideoTrack = nextVideoStream.getVideoTracks()[0];
+        if (!nextVideoTrack) {
+          return;
+        }
+        const combined = new MediaStream([
+          nextVideoTrack,
+          ...currentStream.getAudioTracks(),
+        ]);
+        streamRef.current = combined;
+        setStream(combined);
+        liveFrameSenderRef.current?.replaceVideoStream(combined);
+      } catch (err) {
+        console.error("[useMediaRecorder] switchCamera (live) failed:", err);
+      }
+    }
+  }, [applyMicGain, attachMicMeter, mode, runMicGainCleanup, setStatusSynced]);
+
   return {
     status,
     stream,
@@ -1076,5 +1192,6 @@ export function useMediaRecorder({
     stop,
     cancel,
     toggleFacingMode,
+    switchCamera,
   };
 }

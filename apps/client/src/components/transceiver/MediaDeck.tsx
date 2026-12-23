@@ -1630,22 +1630,41 @@ export function MediaDeck({
                     {formatTimerSec(roomMaxClipSec)}
                   </div>
 
-                  {isAndroidMobile() && videoRecorder.status === "ready" && (
-                    <button
-                      type="button"
-                      className="hw-wt-mobile-cam-flip"
-                      onClick={() => {
-                        videoRecorder.toggleFacingMode();
-                        videoRecorder.cancel();
-                        window.setTimeout(() => {
-                          void videoRecorder.prepare({ autoStart: false });
-                        }, 120);
-                      }}
-                      aria-label="Przełącz kamerę przód/tył"
-                    >
-                      ↺ CAM
-                    </button>
-                  )}
+                  {isVideoRecordingActive &&
+                    !videoRecorder.hasAudioTrack &&
+                    videoRecorder.status !== "requesting" && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: 30,
+                          left: 6,
+                          padding: "2px 6px",
+                          borderRadius: 3,
+                          backgroundColor: "rgba(92, 28, 24, 0.9)",
+                          border: "1px solid rgba(229, 82, 72, 0.7)",
+                          fontSize: 9,
+                          fontWeight: 700,
+                          color: "#ff9c95",
+                        }}
+                      >
+                        [BRAK AUDIO]
+                      </div>
+                    )}
+
+                  {isAndroidMobile() &&
+                    (videoRecorder.status === "ready" ||
+                      (videoRecorder.status === "recording" && liveBroadcastMode)) && (
+                      <button
+                        type="button"
+                        className="hw-wt-mobile-cam-flip"
+                        onClick={() => {
+                          void videoRecorder.switchCamera();
+                        }}
+                        aria-label="Przełącz kamerę przód/tył"
+                      >
+                        {videoRecorder.facingMode === "user" ? "↺ TYŁ" : "↺ PRZÓD"}
+                      </button>
+                    )}
                 </div>
               </div>
             ) : stagedClip ? (

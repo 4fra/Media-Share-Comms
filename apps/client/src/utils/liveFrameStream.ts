@@ -134,6 +134,17 @@ export class LiveFrameSender {
     this.paused = false;
   }
 
+  replaceVideoStream(nextStream: MediaStream): void {
+    const video = this.video;
+    if (!video || !this.running) {
+      return;
+    }
+    video.srcObject = nextStream;
+    void video.play().catch(() => {
+      // Ignore autoplay quirks while switching cameras.
+    });
+  }
+
   stop(): void {
     if (!this.running) {
       return;
