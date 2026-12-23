@@ -4,6 +4,7 @@ import {
   normalizeAntennaState,
   type AntennaState,
 } from "../utils/antenna";
+import { isAndroidRuntime } from "./platform";
 
 const STORAGE_KEYS = {
   serverUrl: "msc:serverUrl",
@@ -34,6 +35,7 @@ const STORAGE_KEYS = {
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
+export const DEFAULT_MOBILE_SERVER_URL = "https://media-share-comms.404fra.pl";
 export const DEFAULT_SFX_VOLUME = 0.75;
 export const DEFAULT_UI_SCALE = 1.0;
 export const MIN_UI_SCALE = 0.6;
@@ -127,14 +129,21 @@ export function buildWebSocketUrl(serverBaseUrl: string): string {
 }
 
 export function loadServerUrl(): string {
+  const defaultUrl = isAndroidRuntime()
+    ? DEFAULT_MOBILE_SERVER_URL
+    : DEFAULT_SERVER_URL;
   const stored = safeGetItem(STORAGE_KEYS.serverUrl);
   if (!stored) {
-    return DEFAULT_SERVER_URL;
+    return defaultUrl;
   }
   try {
-    return normalizeServerBaseUrl(stored);
+    const normalized = normalizeServerBaseUrl(stored);
+    if (isAndroidRuntime() && normalized === DEFAULT_SERVER_URL) {
+      return DEFAULT_MOBILE_SERVER_URL;
+    }
+    return normalized;
   } catch {
-    return DEFAULT_SERVER_URL;
+    return defaultUrl;
   }
 }
 
