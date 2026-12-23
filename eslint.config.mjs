@@ -12,6 +12,7 @@ export default tseslint.config(
       "apps/server/drizzle/**",
       "apps/server/storage/**",
       "apps/client/src-tauri/**",
+      "apps/mobile/android/**",
     ],
   },
   js.configs.recommended,
