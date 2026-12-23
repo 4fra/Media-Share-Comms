@@ -86,7 +86,7 @@ jobs:
             IS_RELEASE="false"
           fi
 
-          SAFE_TAG="$(echo "${APP_VERSION}" | tr -c '[:alnum:]._-' '-')"
+          SAFE_TAG="$(printf '%s' "${APP_VERSION}" | tr -c '[:alnum:]._-' '-')"
           PRIMARY_IMAGE="${IMAGE_NAME}:${SAFE_TAG}"
 
           {
