@@ -19,6 +19,7 @@ describe("release version bump script", () => {
     const files = [
       "package.json",
       "apps/client/package.json",
+      "apps/server/package.json",
       "apps/client/src-tauri/tauri.conf.json",
     ];
 
