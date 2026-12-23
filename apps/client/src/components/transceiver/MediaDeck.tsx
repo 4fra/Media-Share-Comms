@@ -2547,7 +2547,15 @@ export function MediaDeck({
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
-            padding: "8px 9px",
+            padding:
+              activeTab === "media" &&
+              !channelsModeOpen &&
+              !stagedClip &&
+              !isVideoRecordingActive &&
+              videoRecorder.status !== "error" &&
+              batchItems.length === 0
+                ? "6px 7px"
+                : "8px 9px",
           }}
         >
           <BatchUploadPanel
@@ -2841,7 +2849,7 @@ export function MediaDeck({
                 overflow: "hidden",
               }}
             >
-              {/* Skeuomorphic source key tray + compact link/status row */}
+              {/* Compact single-row uplink bar: icon keys + LIVE + link input */}
               <form
                 onSubmit={handleUplinkBarSubmit}
                 style={{
@@ -2852,14 +2860,43 @@ export function MediaDeck({
                   flexShrink: 0,
                 }}
               >
-                <div className="hw-uplink-tray" role="group" aria-label="Źródła mediów">
-                  {isAndroidMobile() && (
+                <div className="hw-uplink-bar">
+                  <div className="hw-uplink-tray" role="group" aria-label="Źródła mediów">
+                    {isAndroidMobile() && (
+                      <button
+                        type="button"
+                        className="hw-uplink-key hw-uplink-key--amber"
+                        disabled={!activeRoom || mediaSubmitting}
+                        onClick={() => galleryInputRef.current?.click()}
+                        title="Galeria"
+                        aria-label="Wybierz z galerii"
+                      >
+                        <svg
+                          className="hw-uplink-icon"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                          <circle cx="5.5" cy="6" r="1.2" />
+                          <path d="M2.5 11.5l3.2-3 2.4 2.2 2.2-2 3.2 2.8" />
+                        </svg>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      className="hw-uplink-key hw-uplink-key--amber"
+                      className={`hw-uplink-key${
+                        isAndroidMobile() ? "" : " hw-uplink-key--amber"
+                      }`}
                       disabled={!activeRoom || mediaSubmitting}
-                      onClick={() => galleryInputRef.current?.click()}
-                      aria-label="Wybierz z galerii"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Wybierz plik (wideo / obraz / audio)"
+                      aria-label="Wybierz plik"
                     >
                       <svg
                         className="hw-uplink-icon"
@@ -2871,66 +2908,35 @@ export function MediaDeck({
                         strokeLinejoin="round"
                         aria-hidden="true"
                       >
-                        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-                        <circle cx="5.5" cy="6" r="1.2" />
-                        <path d="M2.5 11.5l3.2-3 2.4 2.2 2.2-2 3.2 2.8" />
+                        <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
                       </svg>
-                      <span>Galeria</span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    className={`hw-uplink-key${
-                      isAndroidMobile() ? "" : " hw-uplink-key--amber"
-                    }`}
-                    disabled={!activeRoom || mediaSubmitting}
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Wybierz plik (wideo / obraz / audio)"
-                    aria-label="Wybierz plik"
-                  >
-                    <svg
-                      className="hw-uplink-icon"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
+                    <button
+                      type="button"
+                      className={`hw-uplink-key hw-uplink-key--rec${
+                        liveBroadcastMode ? " is-live" : ""
+                      }`}
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={handleStartVideoRecording}
+                      onContextMenu={handleToggleLiveBroadcastMode}
+                      title={
+                        liveBroadcastMode
+                          ? "Rozpocznij transmisję wideo NA ŻYWO"
+                          : "Otwórz kamerę i nagraj wiadomość wideo"
+                      }
+                      aria-label={liveBroadcastMode ? "Nadaj wideo na żywo" : "Nagraj wideo"}
                     >
-                      <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-                    </svg>
-                    <span>Plik</span>
-                  </button>
+                      <span className="hw-uplink-rec-dot" aria-hidden="true" />
+                    </button>
 
-                  <button
-                    type="button"
-                    className={`hw-uplink-key hw-uplink-key--rec${
-                      liveBroadcastMode ? " is-live" : ""
-                    }`}
-                    disabled={!activeRoom || mediaSubmitting}
-                    onClick={handleStartVideoRecording}
-                    onContextMenu={handleToggleLiveBroadcastMode}
-                    title={
-                      liveBroadcastMode
-                        ? "Rozpocznij transmisję wideo NA ŻYWO"
-                        : "Otwórz kamerę i nagraj wiadomość wideo"
-                    }
-                    aria-label={liveBroadcastMode ? "Nadaj wideo na żywo" : "Nagraj wideo"}
-                  >
-                    <span className="hw-uplink-rec-dot" aria-hidden="true" />
-                    <span>Nagraj</span>
-                  </button>
+                    <LiveModeSwitch
+                      liveBroadcastMode={liveBroadcastMode}
+                      disabled={!activeRoom || mediaSubmitting}
+                      onToggle={handleToggleLiveBroadcastMode}
+                    />
+                  </div>
 
-                  <LiveModeSwitch
-                    liveBroadcastMode={liveBroadcastMode}
-                    disabled={!activeRoom || mediaSubmitting}
-                    onToggle={handleToggleLiveBroadcastMode}
-                  />
-                </div>
-
-                <div className="hw-uplink-link-row">
                   <DebouncedTextInput
                     type="text"
                     value={linkInput}
@@ -2947,9 +2953,13 @@ export function MediaDeck({
                     disabled={!activeRoom || mediaSubmitting}
                     className="hw-lcd-input hw-uplink-link-input"
                   />
+                </div>
 
-                  {/* Service / Source Indicator */}
-                  <div className="hw-uplink-status-wrap">
+                {/* Service / Source Indicator (only when a file/link is active) */}
+                {(stagedClip !== null ||
+                  linkDetection.status === "detected" ||
+                  linkDetection.status === "unsupported") && (
+                  <div className="hw-uplink-status-row">
                   {stagedClip?.kind === "file" ? (
                     <div className="hw-provider-pill hw-provider-pill--file" role="status">
                       <div
@@ -3047,21 +3057,9 @@ export function MediaDeck({
                         </span>
                       </div>
                     </div>
-                  ) : (
-                    <div className="hw-provider-pill" role="status">
-                      <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                        <span
-                          className="hw-provider-dot"
-                          style={{ backgroundColor: "rgba(245, 166, 35, 0.28)" }}
-                        />
-                        <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          Oczekuje na link
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                </div>
+                  ) : null}
+                  </div>
+                )}
               </form>
 
               {/* Middle Scrollable Zone & Bottom Action Bar (rendered only when a clip is staged) */}

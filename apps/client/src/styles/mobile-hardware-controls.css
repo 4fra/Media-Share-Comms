@@ -147,22 +147,24 @@ html.msc-android .hw-wt-title-brand {
 }
 
 html.msc-android .hw-uplink-key {
-  font-size: 9px;
-  padding: 0 5px;
-  gap: 4px;
-  min-height: 36px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
 }
 
 html.msc-android .hw-live-switch {
-  min-height: 36px;
-  padding: 0 7px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 6px;
   font-size: 8.5px;
 }
 
 html.msc-android .hw-uplink-link-input {
   font-size: 12.5px;
-  min-height: 32px;
-  height: 32px;
+  height: 38px;
+  min-height: 38px;
   padding: 4px 8px;
 }
 
