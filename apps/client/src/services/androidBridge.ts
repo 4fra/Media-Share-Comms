@@ -1,5 +1,6 @@
 import type { ChatMessage, PlaybackPayload } from "@media-share/shared";
 import type {
+  AndroidPlayUpdateStatus,
   AndroidRadioActionEvent,
   AndroidRadioMode,
   AndroidRadioServiceState,
@@ -11,6 +12,7 @@ import type {
 import { computeAndroidRadioMode } from "./androidTypes";
 
 export type {
+  AndroidPlayUpdateStatus,
   AndroidRadioActionEvent,
   AndroidRadioMode,
   AndroidRadioServiceState,
@@ -237,6 +239,51 @@ export const androidBridge = {
   },
 
   async setOverlayScale(scale: number): Promise<void> {
-    await getPlugin()?.setOverlayScale({ scale });
+    await getPlugin()?.setOverlayScale?.({ scale });
+  },
+
+  async checkPlayUpdate(): Promise<AndroidPlayUpdateStatus> {
+    const plugin = getPlugin();
+    if (!plugin?.checkPlayUpdate) {
+      return {
+        channel: "play_store",
+        status: "not_published",
+        updateAvailable: false,
+      };
+    }
+    try {
+      return await plugin.checkPlayUpdate();
+    } catch {
+      return {
+        channel: "play_store",
+        status: "unsupported",
+        updateAvailable: false,
+      };
+    }
+  },
+
+  async startPlayUpdate(immediate = false): Promise<{ started: boolean; reason?: string }> {
+    const plugin = getPlugin();
+    if (!plugin?.startPlayUpdate) {
+      return { started: false, reason: "unsupported" };
+    }
+    try {
+      return await plugin.startPlayUpdate({ immediate });
+    } catch {
+      return { started: false, reason: "error" };
+    }
+  },
+
+  async openPlayStoreListing(): Promise<boolean> {
+    const plugin = getPlugin();
+    if (!plugin?.openPlayStoreListing) {
+      return false;
+    }
+    try {
+      const result = await plugin.openPlayStoreListing();
+      return Boolean(result?.opened);
+    } catch {
+      return false;
+    }
   },
 };

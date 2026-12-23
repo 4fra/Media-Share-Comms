@@ -1053,6 +1053,9 @@ export class WsHub implements WsHubCoordinator {
       ) {
         continue;
       }
+      if (conn.deviceKind === "mobile") {
+        continue;
+      }
       if (
         conn.clientVersion !== null &&
         !isSemverOlder(conn.clientVersion, input.version)
@@ -1417,6 +1420,7 @@ export class WsHub implements WsHubCoordinator {
     });
 
     if (
+      conn.deviceKind !== "mobile" &&
       clientVersion !== undefined &&
       isSemverOlder(clientVersion, this.latestClientVersion)
     ) {

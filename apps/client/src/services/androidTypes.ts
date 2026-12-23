@@ -36,6 +36,14 @@ export type AndroidRadioActionEvent =
   | { type: "overlay_dismissed"; queueEntryId?: string }
   | { type: "overlay_permission_changed"; granted: boolean };
 
+export interface AndroidPlayUpdateStatus {
+  channel: "play_store";
+  status: "not_published" | "up_to_date" | "available" | "unsupported";
+  updateAvailable: boolean;
+  availableVersionCode?: number;
+  playStoreUrl?: string;
+}
+
 export interface RadioBridgeNativePlugin {
   checkOverlayPermission(): Promise<{ granted: boolean }>;
   requestOverlayPermission(): Promise<void>;
@@ -61,7 +69,10 @@ export interface RadioBridgeNativePlugin {
   hideToastOverlay(): Promise<void>;
   pushSubscribeOverlay(options: { payload: unknown }): Promise<void>;
   hideSubscribeOverlay(): Promise<void>;
-  setOverlayScale(options: { scale: number }): Promise<void>;
+  setOverlayScale?(options: { scale: number }): Promise<void>;
+  checkPlayUpdate?(): Promise<AndroidPlayUpdateStatus>;
+  startPlayUpdate?(options: { immediate?: boolean }): Promise<{ started: boolean; reason?: string }>;
+  openPlayStoreListing?(): Promise<{ opened: boolean }>;
 }
 
 declare global {

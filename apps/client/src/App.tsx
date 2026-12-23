@@ -2882,6 +2882,9 @@ function MainApp() {
         }
 
         case "client:update_available": {
+          if (isAndroid) {
+            break;
+          }
           setPendingUpdate({
             version: msg.version,
             notes: msg.notes,
@@ -4725,19 +4728,44 @@ function MainApp() {
                         gap: 8,
                       }}
                     >
-                      <span style={{ fontSize: 10.5, color: "#8b939c" }}>
-                        {updateFeedback ?? `Wersja: ${appVersion}`}
-                      </span>
-                      <TactileKey
-                        disabled={checkingUpdate}
-                        onClick={() => {
-                          retroSounds.playClick();
-                          void handleCheckForUpdates();
-                        }}
-                        style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5, whiteSpace: "nowrap" }}
-                      >
-                        {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
-                      </TactileKey>
+                      {isAndroid ? (
+                        <>
+                          <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                            Wersja: {appVersion} · Aktualizacje przez Google Play
+                          </span>
+                          <span
+                            style={{
+                              fontFamily: "var(--hw-font-mono)",
+                              fontSize: 9,
+                              fontWeight: 700,
+                              color: "#f5a623",
+                              border: "1px solid rgba(245, 166, 35, 0.35)",
+                              borderRadius: 3,
+                              padding: "1px 6px",
+                              whiteSpace: "nowrap",
+                              flexShrink: 0,
+                            }}
+                          >
+                            Google Play (wkrótce)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                            {updateFeedback ?? `Wersja: ${appVersion}`}
+                          </span>
+                          <TactileKey
+                            disabled={checkingUpdate}
+                            onClick={() => {
+                              retroSounds.playClick();
+                              void handleCheckForUpdates();
+                            }}
+                            style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5, whiteSpace: "nowrap" }}
+                          >
+                            {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
+                          </TactileKey>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -4861,7 +4889,7 @@ function MainApp() {
               />
             )}
 
-            {pendingUpdate && (
+            {!isAndroid && pendingUpdate && (
               <UpdateAvailableModal
                 update={pendingUpdate}
                 onClose={() => setPendingUpdate(null)}

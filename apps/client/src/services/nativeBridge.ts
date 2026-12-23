@@ -69,6 +69,8 @@ export interface UpdateCheckResult {
   available: boolean;
   version?: string;
   notes?: string;
+  channel?: "tauri" | "play_store" | "none";
+  message?: string;
 }
 
 export interface UpdaterProgressEvent {
@@ -1356,13 +1358,38 @@ export const nativeBridge: NativeBridge = {
   },
 
   async checkForUpdates() {
+    if (isAndroidRuntime()) {
+      const status = await androidBridge.checkPlayUpdate();
+      if (status.updateAvailable) {
+        return {
+          available: true,
+          version:
+            status.availableVersionCode !== undefined
+              ? String(status.availableVersionCode)
+              : undefined,
+          channel: "play_store",
+        };
+      }
+      return {
+        available: false,
+        channel: "play_store",
+        message:
+          status.status === "not_published"
+            ? "Aktualizacje będą dostępne przez Google Play po publikacji."
+            : "Masz najnowszą wersję z Google Play.",
+      };
+    }
     if (!isTauriEnvironment()) {
-      return { available: false };
+      return { available: false, channel: "none" };
     }
     return invoke<UpdateCheckResult>("check_update");
   },
 
   async installAvailableUpdate() {
+    if (isAndroidRuntime()) {
+      await androidBridge.startPlayUpdate(true);
+      return;
+    }
     if (!isTauriEnvironment()) {
       return;
     }

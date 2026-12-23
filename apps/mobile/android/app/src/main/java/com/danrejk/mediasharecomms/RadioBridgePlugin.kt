@@ -195,6 +195,25 @@ class RadioBridgePlugin : Plugin() {
         call.resolve()
     }
 
+    @PluginMethod
+    fun checkPlayUpdate(call: PluginCall) {
+        val status = PlayUpdateManager.checkForUpdate(context)
+        call.resolve(JSObject(status.toJson().toString()))
+    }
+
+    @PluginMethod
+    fun startPlayUpdate(call: PluginCall) {
+        val immediate = call.getBoolean("immediate", false) ?: false
+        val result = PlayUpdateManager.startUpdate(activity, immediate)
+        call.resolve(JSObject(result.toString()))
+    }
+
+    @PluginMethod
+    fun openPlayStoreListing(call: PluginCall) {
+        val opened = PlayUpdateManager.openPlayStoreListing(context)
+        call.resolve(JSObject().put("opened", opened))
+    }
+
     private fun ensureOverlayManager(): OverlayWindowManager {
         if (!RadioForegroundService.isRunning) {
             RadioForegroundService.startOrUpdate(
