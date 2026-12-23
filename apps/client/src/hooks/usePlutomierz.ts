@@ -18,13 +18,13 @@ export interface PlutomierzState {
 
 const INITIAL_RECONNECT_MS = 2_000;
 const MAX_RECONNECT_MS = 30_000;
+const CACHE_SAVE_INTERVAL_MS = 5_000;
 
 export function usePlutomierz(): PlutomierzState {
   const cachedRef = useRef(loadPlutomierzCache());
+  const lastCacheSaveMsRef = useRef(0);
   const [value, setValue] = useState<number | null>(cachedRef.current.value);
-  const [activeUsers, setActiveUsers] = useState<number | null>(
-    cachedRef.current.activeUsers,
-  );
+  const [activeUsers] = useState<number | null>(cachedRef.current.activeUsers);
   const [lastUpdatedMs, setLastUpdatedMs] = useState<number | null>(
     cachedRef.current.lastUpdatedMs,
   );
@@ -110,26 +110,28 @@ export function usePlutomierz(): PlutomierzState {
         }
         if (message.kind === "pluta") {
           const nextUpdated = Date.now();
-          setValue(message.value);
-          setLastUpdatedMs(nextUpdated);
-          setStatus("online");
-          savePlutomierzCache({
-            value: message.value,
-            activeUsers: cachedRef.current.activeUsers,
-            lastUpdatedMs: nextUpdated,
-          });
+          const prevValue = cachedRef.current.value;
           cachedRef.current = {
             value: message.value,
             activeUsers: cachedRef.current.activeUsers,
             lastUpdatedMs: nextUpdated,
           };
+          if (message.value !== prevValue) {
+            setValue(message.value);
+          }
+          setLastUpdatedMs(nextUpdated);
+          setStatus((prev) => (prev === "online" ? prev : "online"));
+          if (nextUpdated - lastCacheSaveMsRef.current >= CACHE_SAVE_INTERVAL_MS) {
+            lastCacheSaveMsRef.current = nextUpdated;
+            savePlutomierzCache(cachedRef.current);
+          }
         } else {
-          setActiveUsers(message.count);
+          // Active users count is no longer displayed in PlutometerGauge;
+          // avoid triggering React re-renders and synchronous localStorage writes.
           cachedRef.current = {
             ...cachedRef.current,
             activeUsers: message.count,
           };
-          savePlutomierzCache(cachedRef.current);
         }
       };
 
