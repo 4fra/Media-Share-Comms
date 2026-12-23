@@ -9,6 +9,7 @@ import type {
   MobileNotificationPayload,
   RadioBridgeNativePlugin,
 } from "./androidTypes";
+import { subscribeAndroidEvent } from "./androidEvents";
 import { computeAndroidRadioMode } from "./androidTypes";
 
 export type {
@@ -20,66 +21,7 @@ export type {
   IncomingAndroidShare,
   MobileNotificationPayload,
 };
-export { computeAndroidRadioMode };
-
-type EventListener = (payload: unknown) => void;
-
-const listenersByChannel = new Map<string, Set<EventListener>>();
-
-function ensureEventDispatcher(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.__MSC_ANDROID_EVENT__ = (channel: string, payload: unknown) => {
-    const listeners = listenersByChannel.get(channel);
-    if (!listeners) {
-      return;
-    }
-    for (const listener of listeners) {
-      try {
-        listener(payload);
-      } catch (err) {
-        console.error(`[androidBridge] Listener error on "${channel}":`, err);
-      }
-    }
-  };
-}
-
-export function subscribeAndroidEvent<T>(
-  channel: string,
-  handler: (payload: T) => void,
-  onReady?: () => void,
-): () => void {
-  ensureEventDispatcher();
-  let set = listenersByChannel.get(channel);
-  if (!set) {
-    set = new Set();
-    listenersByChannel.set(channel, set);
-  }
-  const wrapped: EventListener = (payload) => {
-    handler(payload as T);
-  };
-  set.add(wrapped);
-  if (
-    channel === "overlay:command" ||
-    channel === "chat_overlay:message" ||
-    channel === "toast_overlay:push" ||
-    channel === "subscribe_overlay:trigger"
-  ) {
-    window.__MSC_OVERLAY_HOST__?.onOverlayReady?.();
-  }
-  onReady?.();
-  return () => {
-    const current = listenersByChannel.get(channel);
-    if (!current) {
-      return;
-    }
-    current.delete(wrapped);
-    if (current.size === 0) {
-      listenersByChannel.delete(channel);
-    }
-  };
-}
+export { computeAndroidRadioMode, subscribeAndroidEvent };
 
 function getPlugin(): RadioBridgeNativePlugin | null {
   if (typeof window === "undefined") {
@@ -150,6 +92,19 @@ export const androidBridge = {
     try {
       const res = await plugin.consumePendingShare();
       return res?.share ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  async consumePendingPreview(): Promise<PlaybackPayload | null> {
+    const plugin = getPlugin();
+    if (!plugin?.consumePendingPreview) {
+      return null;
+    }
+    try {
+      const res = await plugin.consumePendingPreview();
+      return res?.payload ?? null;
     } catch {
       return null;
     }
