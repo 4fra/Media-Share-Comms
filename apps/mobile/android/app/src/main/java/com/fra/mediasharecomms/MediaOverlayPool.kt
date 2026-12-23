@@ -63,6 +63,7 @@ class MediaOverlayPool(
             .toString()
         entry.slot.dispatch("overlay:command", command)
         entry.slot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        entry.slot.webView?.onResume()
         entry.slot.webView?.visibility = View.VISIBLE
     }
 
@@ -82,6 +83,7 @@ class MediaOverlayPool(
             else -> ""
         }
         val target = if (targetId.isNotBlank()) entries[targetId] else entries.values.lastOrNull()
+        target?.slot?.webView?.onResume()
         target?.slot?.dispatch("overlay:command", commandJson)
     }
 
