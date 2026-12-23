@@ -61,6 +61,7 @@ function updateCargoTomlPackageVersion(relativePath, newVersion) {
 const updatedFiles = [
   updateJsonVersion("package.json", rawVersion),
   updateJsonVersion("apps/client/package.json", rawVersion),
+  updateJsonVersion("apps/server/package.json", rawVersion),
   updateJsonVersion("apps/client/src-tauri/tauri.conf.json", rawVersion),
   updateCargoTomlPackageVersion("apps/client/src-tauri/Cargo.toml", rawVersion),
 ];

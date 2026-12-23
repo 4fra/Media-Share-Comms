@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import websocket from "@fastify/websocket";
@@ -25,11 +28,23 @@ export interface BuildAppOptions {
   rateLimitRules?: readonly RateLimitRule[];
 }
 
+function resolveServerVersion(): string {
+  const fromEnv = process.env.APP_VERSION?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const pkgPath = path.resolve(__dirname, "../package.json");
+  const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+  return pkg.version?.trim() || "0.0.0";
+}
+
 export async function buildApp({
   env,
   dbContext,
   rateLimitRules = DEFAULT_RATE_LIMIT_RULES,
 }: BuildAppOptions): Promise<FastifyInstance> {
+  const serverVersion = resolveServerVersion();
   const app = Fastify({
     logger: createSanitizedLoggerOptions(env.LOG_LEVEL),
     trustProxy: true,
@@ -63,7 +78,7 @@ export async function buildApp({
         status: "ok",
         database: "connected",
         serverTimeMs: Date.now(),
-        version: "0.1.0",
+        version: serverVersion,
       });
     } catch (err) {
       app.log.error({ err }, "Database healthcheck failed");
