@@ -2762,11 +2762,13 @@ function MainApp() {
             }, 250);
             const targetHistoryRoomId = streamRoomId ?? msg.roomId;
             if (targetHistoryRoomId) {
-              window.setTimeout(() => {
-                if (joinedRoomIdsRef.current.has(targetHistoryRoomId)) {
-                  void fetchRoomHistory(targetHistoryRoomId);
-                }
-              }, 450);
+              for (const delayMs of [600, 2800]) {
+                window.setTimeout(() => {
+                  if (joinedRoomIdsRef.current.has(targetHistoryRoomId)) {
+                    void fetchRoomHistory(targetHistoryRoomId);
+                  }
+                }, delayMs);
+              }
             }
           }
           break;
