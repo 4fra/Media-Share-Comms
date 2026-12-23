@@ -1,4 +1,4 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -61,5 +61,17 @@ class RadioServiceStateTest {
             ShareIntentParser.extractFirstUrl("Check this https://vm.tiktok.com/ZM123456/ cool!"),
         )
         assertNull(ShareIntentParser.extractFirstUrl("plain note without link"))
+    }
+
+    @Test
+    fun managesThreeSlotMediaOverlayPoolEvictionAndCascade() {
+        assertEquals(3, MediaOverlayPool.MAX_MEDIA_OVERLAYS)
+        assertEquals(emptyList<String>(), MediaOverlayPool.evictOverflowKeys(listOf("a", "b"), 2))
+        assertEquals(listOf("a"), MediaOverlayPool.evictOverflowKeys(listOf("a", "b", "c"), 2))
+        assertEquals(listOf("a", "b"), MediaOverlayPool.evictOverflowKeys(listOf("a", "b", "c", "d"), 2))
+        assertEquals(0, MediaOverlayPool.cascadeOffsetDp(0))
+        assertEquals(24, MediaOverlayPool.cascadeOffsetDp(1))
+        assertEquals(48, MediaOverlayPool.cascadeOffsetDp(2))
+        assertEquals(0, MediaOverlayPool.cascadeOffsetDp(3))
     }
 }

@@ -1,0 +1,219 @@
+package com.fra.mediasharecomms
+
+import android.content.Context
+import android.graphics.PixelFormat
+import android.os.Build
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import org.json.JSONObject
+
+class MediaOverlayPool(
+    private val context: Context,
+    private val windowManager: WindowManager,
+) {
+    private data class MediaEntry(
+        val entryId: String,
+        val slot: OverlaySlot,
+        var lastAspect: Pair<Int, Int>,
+        val slotIndex: Int,
+    )
+
+    private val entries = LinkedHashMap<String, MediaEntry>()
+
+    private fun canDraw(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+
+    private fun screenSize(): Pair<Int, Int> {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
+    }
+
+    private fun overlayType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+
+    fun show(payloadJson: String, hudScale: Float) {
+        if (!canDraw()) return
+        val parsed = runCatching { JSONObject(payloadJson) }.getOrNull()
+        val entryId = parsed?.optString("queueEntryId").orEmpty().ifBlank { "default" }
+        val entry = ensureEntry(entryId, hudScale)
+        val command = JSONObject()
+            .put("type", "prepare")
+            .put("payload", parsed ?: JSONObject())
+            .toString()
+        entry.slot.dispatch("overlay:command", command)
+        entry.slot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        entry.slot.webView?.visibility = View.VISIBLE
+    }
+
+    fun sendCommand(commandJson: String) {
+        if (entries.isEmpty()) return
+        val parsed = runCatching { JSONObject(commandJson) }.getOrNull()
+        val type = parsed?.optString("type").orEmpty()
+        if (type == "set_audio") {
+            for (entry in entries.values) {
+                entry.slot.dispatch("overlay:command", commandJson)
+            }
+            return
+        }
+        val targetId = when (type) {
+            "start" -> parsed?.optJSONObject("payload")?.optString("queueEntryId").orEmpty()
+            "live_chunk", "live_stop" -> parsed?.optString("streamId").orEmpty()
+            else -> ""
+        }
+        val target = if (targetId.isNotBlank()) entries[targetId] else entries.values.lastOrNull()
+        target?.slot?.dispatch("overlay:command", commandJson)
+    }
+
+    fun hide(expectedQueueEntryId: String?) {
+        if (expectedQueueEntryId.isNullOrBlank()) {
+            destroyAll()
+            return
+        }
+        val removed = entries.remove(expectedQueueEntryId)
+        if (removed != null) {
+            val stopCmd = JSONObject().put("type", "stop").toString()
+            removed.slot.dispatchIfReady("overlay:command", stopCmd)
+            removed.slot.destroy()
+        }
+        val eventJson = JSONObject()
+            .put("type", "overlay_dismissed")
+            .put("queueEntryId", expectedQueueEntryId)
+            .toString()
+        RadioBridgePlugin.emitRawEvent("radio:action", eventJson)
+    }
+
+    fun moveBy(deltaX: Float, deltaY: Float, entryId: String? = null) {
+        val entry = if (!entryId.isNullOrBlank()) entries[entryId] else entries.values.lastOrNull()
+        entry ?: return
+        val view = entry.slot.webView ?: return
+        val params = entry.slot.layoutParams ?: return
+        val (screenW, screenH) = screenSize()
+        val nextX = OverlayBounds.clampCoordinate(params.x + deltaX.toInt(), params.width, screenW, 8)
+        val nextY = OverlayBounds.clampCoordinate(params.y + deltaY.toInt(), params.height, screenH, 24)
+        params.x = nextX
+        params.y = nextY
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (err: Exception) {
+            Log.e("MediaOverlayPool", "Failed to move overlay '$entryId'", err)
+        }
+        OverlayPrefs.saveMediaPosition(context, nextX, nextY)
+    }
+
+    fun resize(width: Int, height: Int, hudScale: Float, entryId: String? = null) {
+        val entry = if (!entryId.isNullOrBlank()) entries[entryId] else entries.values.lastOrNull()
+        entry ?: return
+        entry.lastAspect = width.coerceAtLeast(1) to height.coerceAtLeast(1)
+        val (screenW, screenH) = screenSize()
+        applySize(entry, screenW, screenH, hudScale)
+    }
+
+    fun setHudScale(hudScale: Float) {
+        val (screenW, screenH) = screenSize()
+        val scaleJson = JSONObject().put("scale", hudScale.toDouble()).toString()
+        for (entry in entries.values) {
+            applySize(entry, screenW, screenH, hudScale)
+            entry.slot.dispatchIfReady("ui:hud_scale", scaleJson)
+        }
+    }
+
+    fun destroyAll() {
+        for (entry in entries.values) {
+            entry.slot.destroy()
+        }
+        entries.clear()
+    }
+
+    private fun ensureEntry(entryId: String, hudScale: Float): MediaEntry {
+        entries[entryId]?.let { return it }
+
+        val toEvict = evictOverflowKeys(entries.keys.toList(), MAX_MEDIA_OVERLAYS - 1)
+        for (oldId in toEvict) {
+            entries.remove(oldId)?.slot?.destroy()
+        }
+
+        val usedIndices = entries.values.map { it.slotIndex }.toSet()
+        val slotIndex = (0 until MAX_MEDIA_OVERLAYS).firstOrNull { it !in usedIndices } ?: 0
+        val (screenW, screenH) = screenSize()
+        val aspect = 16 to 9
+        val (fitW, fitH) = OverlayBounds.computeFittedSize(aspect.first, aspect.second, screenW, screenH, hudScale)
+        val totalH = fitH + dp(32)
+        val offset = dp(cascadeOffsetDp(slotIndex))
+        val (savedX, savedY) = OverlayPrefs.loadMediaPosition(context, dp(16), dp(96))
+        val params = WindowManager.LayoutParams(
+            fitW,
+            totalH,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = OverlayBounds.clampCoordinate(savedX + offset, fitW, screenW, 8)
+            y = OverlayBounds.clampCoordinate(savedY + offset, totalH, screenH, 24)
+        }
+
+        val slot = OverlaySlot(context, windowManager, "overlay")
+        val callbacks = object : OverlayHostCallbacks {
+            override fun onMoveOverlayBy(deltaX: Float, deltaY: Float) = moveBy(deltaX, deltaY, entryId)
+            override fun onHideOverlay(queueEntryId: String) = hide(queueEntryId.ifBlank { entryId })
+            override fun onOverlayPresented(queueEntryId: String) {
+                RadioBridgePlugin.emitRawEvent("overlay:presented", JSONObject().put("queueEntryId", queueEntryId).toString())
+            }
+            override fun onClipMuteToggle(mediaId: String) {
+                RadioBridgePlugin.emitRawEvent("overlay:clip_mute_toggle", JSONObject().put("mediaId", mediaId).toString())
+            }
+            override fun onResizeOverlay(width: Int, height: Int) = resize(width, height, hudScale, entryId)
+        }
+        slot.ensureAttached(params, callbacks)
+        val created = MediaEntry(entryId = entryId, slot = slot, lastAspect = aspect, slotIndex = slotIndex)
+        entries[entryId] = created
+        return created
+    }
+
+    private fun applySize(entry: MediaEntry, screenW: Int, screenH: Int, hudScale: Float) {
+        val view = entry.slot.webView ?: return
+        val params = entry.slot.layoutParams ?: return
+        val (fitW, fitH) = OverlayBounds.computeFittedSize(
+            entry.lastAspect.first,
+            entry.lastAspect.second,
+            screenW,
+            screenH,
+            hudScale,
+        )
+        params.width = fitW
+        params.height = fitH + dp(32)
+        params.x = OverlayBounds.clampCoordinate(params.x, params.width, screenW, 8)
+        params.y = OverlayBounds.clampCoordinate(params.y, params.height, screenH, 24)
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (err: Exception) {
+            Log.e("MediaOverlayPool", "Failed to resize overlay '${entry.entryId}'", err)
+        }
+    }
+
+    companion object {
+        const val MAX_MEDIA_OVERLAYS = 3
+        const val CASCADE_STEP_DP = 24
+
+        fun evictOverflowKeys(keys: List<String>, maxRemaining: Int): List<String> {
+            val safeMax = maxRemaining.coerceAtLeast(0)
+            val overflow = keys.size - safeMax
+            return if (overflow > 0) keys.take(overflow) else emptyList()
+        }
+
+        fun cascadeOffsetDp(slotIndex: Int): Int = (slotIndex.coerceAtLeast(0) % MAX_MEDIA_OVERLAYS) * CASCADE_STEP_DP
+    }
+}
