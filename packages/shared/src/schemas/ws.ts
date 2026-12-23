@@ -8,6 +8,7 @@ import { userPublicSchema } from "./auth.js";
 import { chatMessageSchema } from "./chat.js";
 import {
   activePresenceStatusSchema,
+  clientDeviceKindSchema,
   isoDateStringSchema,
   mediaKindSchema,
   mediaProcessingStageSchema,
@@ -35,6 +36,7 @@ export const wsClientAuthSchema = z.object({
   type: z.literal("auth"),
   token: z.string().min(16),
   clientVersion: z.string().min(1).max(32).optional(),
+  deviceKind: clientDeviceKindSchema.optional(),
 });
 
 export const wsClientJoinRoomSchema = z.object({
@@ -220,6 +222,7 @@ export const wsServerPresenceUpdateSchema = z.object({
   userId: uuidSchema,
   username: usernameSchema,
   status: presenceStatusSchema,
+  devices: z.array(clientDeviceKindSchema).optional(),
   roomId: uuidSchema.nullable(),
   roomIds: z.array(uuidSchema).optional(),
   /** True when clients should display the retro MSN/GG online toast notification. */

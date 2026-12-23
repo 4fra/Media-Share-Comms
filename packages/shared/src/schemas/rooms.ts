@@ -6,6 +6,7 @@ import {
   MIN_ROOM_VOICE_LIMIT_SEC,
 } from "../constants.js";
 import {
+  clientDeviceKindSchema,
   isoDateStringSchema,
   presenceStatusSchema,
   roomPasswordSchema,
@@ -64,6 +65,7 @@ export const roomMemberSchema = z.object({
   username: usernameSchema,
   role: userRoleSchema,
   status: presenceStatusSchema,
+  devices: z.array(clientDeviceKindSchema).optional(),
   isRoomOwner: z.boolean(),
   joinedAt: isoDateStringSchema,
   avatarClosedUrl: z.string().min(1).nullable().optional(),

@@ -2333,7 +2333,11 @@ function MainApp() {
                   ...state,
                   members: state.members.map((member) =>
                     member.userId === msg.userId
-                      ? { ...member, status: nextStatus }
+                      ? {
+                          ...member,
+                          status: nextStatus,
+                          devices: isInThisRoom ? (msg.devices ?? member.devices) : [],
+                        }
                       : member,
                   ),
                 };

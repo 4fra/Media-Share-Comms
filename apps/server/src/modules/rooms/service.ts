@@ -1,6 +1,7 @@
 import type {
   BanUserRequest,
   CancelQueueEntryResponse,
+  ClientDeviceKind,
   CreateRoomRequest,
   CreateRoomResponse,
   DeleteRoomResponse,
@@ -161,6 +162,7 @@ export function toRoomMembers(
   rows: RoomMemberWithUserRecord[],
   ownerId: string | null,
   getPresence: (userId: string) => PresenceStatus,
+  getDevices?: (userId: string) => ClientDeviceKind[],
 ): RoomMember[] {
   return rows
     .map((member): RoomMember => {
@@ -170,11 +172,15 @@ export function toRoomMembers(
         avatarOpenPath: member.avatarOpenPath,
         avatarUpdatedAt: member.avatarUpdatedAt,
       });
+      const status = getPresence(member.userId);
+      const devices =
+        status !== "offline" && getDevices ? getDevices(member.userId) : [];
       return {
         userId: member.userId,
         username: member.username,
         role: member.role,
-        status: getPresence(member.userId),
+        status,
+        ...(devices.length > 0 ? { devices } : {}),
         isRoomOwner: ownerId !== null && ownerId === member.userId,
         joinedAt: member.joinedAt.toISOString(),
         avatarClosedUrl,

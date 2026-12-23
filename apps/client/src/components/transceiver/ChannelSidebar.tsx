@@ -147,6 +147,46 @@ export function ChannelMembersLcdPanel({
                     {member.username}
                     {isSelf ? " (Ty)" : ""}
                   </span>
+                  {isOnline && member.devices && member.devices.length > 0 && (
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 3,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {member.devices.map((kind) => (
+                        <span
+                          key={kind}
+                          title={
+                            kind === "mobile"
+                              ? "Aktywny na telefonie"
+                              : kind === "desktop"
+                                ? "Aktywny na komputerze"
+                                : "Aktywny w przeglądarce"
+                          }
+                          style={{
+                            fontSize: 8,
+                            fontWeight: 700,
+                            letterSpacing: "0.04em",
+                            padding: "0 3px",
+                            borderRadius: 2,
+                            lineHeight: 1.4,
+                            color: kind === "mobile" ? "#6be4ff" : "#ffd27d",
+                            border: `1px solid ${
+                              kind === "mobile"
+                                ? "rgba(107, 228, 255, 0.4)"
+                                : "rgba(245, 166, 35, 0.4)"
+                            }`,
+                            backgroundColor: "rgba(0, 0, 0, 0.35)",
+                          }}
+                        >
+                          {kind === "mobile" ? "TEL" : kind === "desktop" ? "PC" : "WEB"}
+                        </span>
+                      ))}
+                    </span>
+                  )}
                 </div>
 
                 {canModerate && !isSelf && (

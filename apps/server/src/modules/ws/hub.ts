@@ -21,6 +21,7 @@ import type {
   ActivePresenceStatus,
   ChatAudioAttachment,
   ChatMessage,
+  ClientDeviceKind,
   ClientWsMessage,
   LiveStreamKind,
   LiveStreamStopReason,
@@ -99,6 +100,7 @@ interface ClientConnection {
   user: UserPublic | null;
   sessionId: string | null;
   clientVersion: string | null;
+  deviceKind: ClientDeviceKind;
   roomIds: Set<string>;
   authTimer: ReturnType<typeof setTimeout> | null;
   closed: boolean;
@@ -302,6 +304,7 @@ export class WsHub implements WsHubCoordinator {
       user: null,
       sessionId: null,
       clientVersion: null,
+      deviceKind: "desktop",
       roomIds: new Set<string>(),
       authTimer: null,
       closed: false,
@@ -482,6 +485,19 @@ export class WsHub implements WsHubCoordinator {
       return "offline";
     }
     return this.userPresence.get(userId) ?? "online";
+  }
+
+  getUserDevices(userId: string): ClientDeviceKind[] {
+    const conns = this.userConnections.get(userId);
+    if (!conns || conns.size === 0) {
+      return [];
+    }
+    const order: ClientDeviceKind[] = ["desktop", "mobile", "web"];
+    const found = new Set<ClientDeviceKind>();
+    for (const conn of conns) {
+      found.add(conn.deviceKind);
+    }
+    return order.filter((kind) => found.has(kind));
   }
 
   getRoomActivePlaybacks(roomId: string): PlaybackPayload[] {
@@ -1220,7 +1236,12 @@ export class WsHub implements WsHubCoordinator {
     }
 
     if (message.type === "auth") {
-      await this.handleAuth(conn, message.token, message.clientVersion);
+      await this.handleAuth(
+        conn,
+        message.token,
+        message.clientVersion,
+        message.deviceKind,
+      );
       return;
     }
 
@@ -1303,6 +1324,7 @@ export class WsHub implements WsHubCoordinator {
     conn: ClientConnection,
     token: string,
     clientVersion?: string,
+    deviceKind?: ClientDeviceKind,
   ): Promise<void> {
     const tokenHash = hashSessionToken(token);
     const session = await this.repo.findSessionWithUser(
@@ -1375,6 +1397,7 @@ export class WsHub implements WsHubCoordinator {
     conn.user = user;
     conn.sessionId = session.sessionId;
     conn.clientVersion = clientVersion ?? null;
+    conn.deviceKind = deviceKind ?? "desktop";
 
     if (existingConns) {
       existingConns.add(conn);
@@ -1446,7 +1469,7 @@ export class WsHub implements WsHubCoordinator {
         notifyToast: wasOffline,
         muteSound,
       },
-      user.id,
+      wasOffline ? user.id : undefined,
     );
   }
 
@@ -2383,10 +2406,15 @@ export class WsHub implements WsHubCoordinator {
     return {
       type: "room:state",
       room: toRoomSummary(room, this.getRoomOnlineCount(room.id)),
-      members: toRoomMembers(memberRows, room.ownerId, (userId) =>
-        this.isUserInRoom(room.id, userId)
-          ? this.getUserPresence(userId)
-          : "offline",
+      members: toRoomMembers(
+        memberRows,
+        room.ownerId,
+        (userId) =>
+          this.isUserInRoom(room.id, userId)
+            ? this.getUserPresence(userId)
+            : "offline",
+        (userId) =>
+          this.isUserInRoom(room.id, userId) ? this.getUserDevices(userId) : [],
       ),
       queue,
       nowPlaying: this.getRoomNowPlaying(room.id),
@@ -2499,6 +2527,7 @@ export class WsHub implements WsHubCoordinator {
 
     const userSet = this.userConnections.get(user.id);
     if (userSet) {
+      const prevDevicesKey = this.getUserDevices(user.id).join(",");
       userSet.delete(conn);
       if (userSet.size === 0) {
         this.userConnections.delete(user.id);
@@ -2559,6 +2588,18 @@ export class WsHub implements WsHubCoordinator {
             },
             user.id,
           );
+        } else if (this.getUserDevices(user.id).join(",") !== prevDevicesKey) {
+          // A secondary device type disconnected (e.g. phone closed while PC stays connected):
+          // refresh device badges for everyone including the user's remaining sessions.
+          const remainingRoomIds = this.getUserJoinedRoomIds(user.id);
+          this.broadcastPresenceUpdate({
+            userId: user.id,
+            username: user.username,
+            status: this.getUserPresence(user.id),
+            roomId: remainingRoomIds[0] ?? null,
+            roomIds: remainingRoomIds,
+            notifyToast: false,
+          });
         }
       }
     }
@@ -2587,11 +2628,14 @@ export class WsHub implements WsHubCoordinator {
     },
     excludeUserId?: string,
   ): void {
+    const devices =
+      payload.status === "offline" ? [] : this.getUserDevices(payload.userId);
     const message: ServerWsMessage = {
       type: "presence:update",
       userId: payload.userId,
       username: payload.username,
       status: payload.status,
+      ...(devices.length > 0 ? { devices } : {}),
       roomId: payload.roomId,
       ...(payload.roomIds !== undefined ? { roomIds: payload.roomIds } : {}),
       notifyToast: payload.notifyToast,
