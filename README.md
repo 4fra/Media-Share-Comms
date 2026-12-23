@@ -283,6 +283,7 @@ pnpm --filter client dev
      ```bash
      docker compose --profile vps up -d --build
      ```
+   - **Dokku + GHCR auto-deploy on release:** see [`docs/DOKKU_DEPLOY.md`](docs/DOKKU_DEPLOY.md).
 
 For a full deployment, Ed25519 auto-updater signing, and Windows / KDE Wayland live test checklist, see [`docs/FIRST_RUN_CHECKLIST.md`](docs/FIRST_RUN_CHECKLIST.md).
 
