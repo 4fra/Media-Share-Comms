@@ -10,10 +10,10 @@ def envKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
 def hasReleaseSigning = keystorePropsFile.exists() || (envKeystorePath != null && file(envKeystorePath).exists())
 
 android {
-    namespace "com.danrejk.mediasharecomms"
+    namespace "com.fra.mediasharecomms"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.danrejk.mediasharecomms"
+        applicationId "com.fra.mediasharecomms"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

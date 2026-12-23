@@ -1,4 +1,4 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
 import android.app.Activity
 import android.content.Context

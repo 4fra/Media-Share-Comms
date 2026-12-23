@@ -1,4 +1,4 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -14,9 +14,9 @@ object RadioNotificationBuilder {
     const val CHANNEL_EVENTS = "radio_events"
     const val FOREGROUND_NOTIFICATION_ID = 4101
 
-    const val ACTION_TOGGLE_OVERLAY = "com.danrejk.mediasharecomms.ACTION_TOGGLE_OVERLAY"
-    const val ACTION_TOGGLE_DND = "com.danrejk.mediasharecomms.ACTION_TOGGLE_DND"
-    const val ACTION_POWER_OFF = "com.danrejk.mediasharecomms.ACTION_POWER_OFF"
+    const val ACTION_TOGGLE_OVERLAY = "com.fra.mediasharecomms.ACTION_TOGGLE_OVERLAY"
+    const val ACTION_TOGGLE_DND = "com.fra.mediasharecomms.ACTION_TOGGLE_DND"
+    const val ACTION_POWER_OFF = "com.fra.mediasharecomms.ACTION_POWER_OFF"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

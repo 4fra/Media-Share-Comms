@@ -1,4 +1,4 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
 import android.app.NotificationManager
 import android.app.Service
@@ -96,8 +96,8 @@ class RadioForegroundService : Service() {
     }
 
     companion object {
-        const val ACTION_UPDATE = "com.danrejk.mediasharecomms.SERVICE_UPDATE"
-        const val ACTION_STOP = "com.danrejk.mediasharecomms.SERVICE_STOP"
+        const val ACTION_UPDATE = "com.fra.mediasharecomms.SERVICE_UPDATE"
+        const val ACTION_STOP = "com.fra.mediasharecomms.SERVICE_STOP"
         const val EXTRA_ROOM_NAME = "roomName"
         const val EXTRA_PRESENCE = "presence"
         const val EXTRA_OVERLAY_ENABLED = "overlayEnabled"

@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
-  appId: "com.danrejk.mediasharecomms",
+  appId: "com.fra.mediasharecomms",
   appName: "Media Share Comms",
   webDir: "../client/dist",
   server: {

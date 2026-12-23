@@ -1,6 +1,6 @@
 # Media Share Comms — Android & Google Play Store Guide
 
-Ten przewodnik opisuje kompilację, podpisywanie paczki `.aab` i wymagane deklaracje w Google Play Console dla `com.danrejk.mediasharecomms`.
+Ten przewodnik opisuje kompilację, podpisywanie paczki `.aab` i wymagane deklaracje w Google Play Console dla `com.fra.mediasharecomms`.
 
 ## 1. Wymagane ustawienie serwera (CORS)
 

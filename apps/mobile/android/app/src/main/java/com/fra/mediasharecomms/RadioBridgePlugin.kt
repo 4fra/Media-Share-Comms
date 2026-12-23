@@ -1,4 +1,4 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin

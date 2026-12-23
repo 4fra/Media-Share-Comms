@@ -1,4 +1,4 @@
-package com.danrejk.mediasharecomms
+package com.fra.mediasharecomms
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,15 +10,15 @@ class PlayUpdateManagerTest {
     @Test
     fun buildPlayStoreUrlFormatsPackageId() {
         assertEquals(
-            "https://play.google.com/store/apps/details?id=com.danrejk.mediasharecomms",
-            PlayUpdateManager.buildPlayStoreUrl("com.danrejk.mediasharecomms"),
+            "https://play.google.com/store/apps/details?id=com.fra.mediasharecomms",
+            PlayUpdateManager.buildPlayStoreUrl("com.fra.mediasharecomms"),
         )
     }
 
     @Test
     fun playUpdateStatusSerializesExpectedFields() {
         val notPublished = PlayUpdateStatus(
-            playStoreUrl = "https://play.google.com/store/apps/details?id=com.danrejk.mediasharecomms",
+            playStoreUrl = "https://play.google.com/store/apps/details?id=com.fra.mediasharecomms",
         ).toMap()
 
         assertEquals("play_store", notPublished["channel"])
@@ -26,7 +26,7 @@ class PlayUpdateManagerTest {
         assertFalse(notPublished["updateAvailable"] as Boolean)
         assertNull(notPublished["availableVersionCode"])
         assertEquals(
-            "https://play.google.com/store/apps/details?id=com.danrejk.mediasharecomms",
+            "https://play.google.com/store/apps/details?id=com.fra.mediasharecomms",
             notPublished["playStoreUrl"],
         )
 
@@ -34,7 +34,7 @@ class PlayUpdateManagerTest {
             status = "available",
             updateAvailable = true,
             availableVersionCode = 42,
-            playStoreUrl = "https://play.google.com/store/apps/details?id=com.danrejk.mediasharecomms",
+            playStoreUrl = "https://play.google.com/store/apps/details?id=com.fra.mediasharecomms",
         ).toMap()
 
         assertEquals("available", available["status"])
