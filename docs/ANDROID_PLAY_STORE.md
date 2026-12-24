@@ -66,7 +66,7 @@ Dodaj w **Repository Settings → Secrets and variables → Actions**:
 - Aplikacja działa **dobrowolnie** (*opt-in*) bez tej zgody (tryb **TŁO / Zello**: powiadomienia + audio PTT).
 - W Play Console wskaż, że użytkownik samodzielnie włącza funkcję „Nakładki HUD” w ustawieniach aplikacji, aby wyświetlać pływające okna czatu, głosówek, powiadomień i klipów wideo nad innymi aplikacjami, a każdą nakładkę wideo można przesuwać i zamknąć przyciskiem `×`.
 
-### B. Foreground Service (`targetSdk = 35`)
+### B. Foreground Service (`targetSdk = 36`)
 Zadeklarowane typy:
 - **`mediaPlayback`**: ciągłe odtwarzanie wiadomości głosowych i transmisji PTT na żywo w tle (styl Zello) wraz z kontrolą głośności/wyciszenia i przyciskiem wyłączenia usługi w powiadomieniu.
 - **`remoteMessaging`**: utrzymywanie połączenia WebSocket pokoju w czasie rzeczywistym, aby powiadomienia i sygnały głosowe docierały natychmiast, gdy użytkownik przełączy się do innej aplikacji.
