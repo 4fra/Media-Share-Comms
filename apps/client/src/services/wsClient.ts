@@ -9,6 +9,7 @@ import {
   updateRollingClockOffset,
 } from "../utils/playbackSync";
 import { computeNextRetryDelayMs } from "./serverWaiter";
+import { isAndroidMobile, isDesktopTauri } from "./platform";
 import { buildWebSocketUrl } from "./storage";
 
 export type WsConnectionStatus =
@@ -155,6 +156,11 @@ export class RealtimeWsClient {
         type: "auth",
         token: this.token,
         clientVersion: CLIENT_VERSION,
+        deviceKind: isAndroidMobile()
+          ? "mobile"
+          : isDesktopTauri()
+            ? "desktop"
+            : "web",
       });
     };
 

@@ -1,0 +1,22 @@
+{
+  "name": "@media-share/mobile",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "lint": "eslint capacitor.config.ts",
+    "sync": "pnpm --filter @media-share/shared build && pnpm --filter client build && cap sync android",
+    "apk:debug": "pnpm sync && cd android && ./gradlew assembleDebug",
+    "aab:release": "pnpm sync && cd android && ./gradlew bundleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.3",
+    "@capacitor/core": "^7.4.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.3"
+  }
+}

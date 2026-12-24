@@ -3,6 +3,7 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent }
 import type { PlaybackPayload } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
+import { isAndroidOverlayWebview } from "../services/platform";
 import {
   loadAudioSettings,
   loadAudioTone,
@@ -147,11 +148,15 @@ export function OverlayWindow() {
     tone: loadAudioTone(),
   }));
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioFocusYielded, setAudioFocusYielded] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
   const [syncLockState, setSyncLockState] = useState<SyncLockState>("none");
   const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
   const [commandListenerReady, setCommandListenerReady] = useState<boolean>(false);
-  const [layerShellDrag, setLayerShellDrag] = useState<boolean>(false);
+  const [layerShellDrag, setLayerShellDrag] = useState<boolean>(() =>
+    isAndroidOverlayWebview(),
+  );
+  const isAndroidOverlay = isAndroidOverlayWebview();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const liveFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -163,6 +168,7 @@ export function OverlayWindow() {
   );
   const audioRef = useRef<OverlayAudioState>(audio);
   const autoplayBlockedRef = useRef(false);
+  const audioFocusYieldedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
   const startedEntryIdRef = useRef<string | null>(null);
   const presentedEntryIdRef = useRef<string | null>(null);
@@ -272,6 +278,11 @@ export function OverlayWindow() {
     if (!video) {
       return;
     }
+    if (audioFocusYieldedRef.current) {
+      radioFilterRef.current?.setVolume(0, true);
+      video.muted = true;
+      return;
+    }
     const clampedVol = Math.max(0, Math.min(1, volume));
     if (radioFilterRef.current) {
       radioFilterRef.current.setVolume(clampedVol, muted);
@@ -281,6 +292,14 @@ export function OverlayWindow() {
     }
     video.volume = clampedVol;
     video.muted = muted;
+  }
+
+  function yieldAudioFocusAndResume(video: HTMLVideoElement) {
+    audioFocusYieldedRef.current = true;
+    setAudioFocusYielded(true);
+    radioFilterRef.current?.setVolume(0, true);
+    video.muted = true;
+    void video.play().catch(() => undefined);
   }
 
   function releaseVideoElement() {
@@ -310,12 +329,14 @@ export function OverlayWindow() {
     presentedEntryIdRef.current = null;
     lastReportedAspectRef.current = null;
     autoplayBlockedRef.current = false;
+    audioFocusYieldedRef.current = false;
     setActiveClip(null);
     setPhase("idle");
     setRemainingMs(0);
     setLiveElapsedMs(0);
     setWaitingToStartMs(0);
     setAutoplayBlocked(false);
+    setAudioFocusYielded(false);
     setPlaybackNotice(null);
     updateSyncLockState("none");
 
@@ -458,6 +479,10 @@ export function OverlayWindow() {
         if (!video || video.readyState < 2 || expectedMs < 0) {
           return;
         }
+        if (isAndroidOverlay && video.paused && !video.ended) {
+          yieldAudioFocusAndResume(video);
+          return;
+        }
 
         const currentMs = video.currentTime * 1000;
         const correction = computeDriftCorrection(currentMs, expectedMs);
@@ -569,7 +594,9 @@ export function OverlayWindow() {
           }
           startedEntryIdRef.current = null;
           autoplayBlockedRef.current = false;
+          audioFocusYieldedRef.current = false;
           setAutoplayBlocked(false);
+          setAudioFocusYielded(false);
 
           const liveInfo = parseLiveUrl(command.payload.mediaUrl);
           if (liveInfo) {
@@ -1235,13 +1262,13 @@ export function OverlayWindow() {
                       : formatCountdownMs(remainingMs)
                   : "--:--"}
               </span>
-              {isLocalPreview && (
+              {(isLocalPreview || isAndroidOverlay) && (
                 <button
                   type="button"
                   className="hud-preview-close-btn"
                   onClick={() => stopAndReset(true)}
-                  aria-label="Zamknij podgląd"
-                  title="Zamknij podgląd"
+                  aria-label={isLocalPreview ? "Zamknij podgląd" : "Ukryj nakładkę"}
+                  title={isLocalPreview ? "Zamknij podgląd" : "Ukryj nakładkę"}
                 >
                   ×
                 </button>
@@ -1317,8 +1344,19 @@ export function OverlayWindow() {
                     activeClipMuted ||
                     phase !== "playing" ||
                     audio.muted ||
-                    autoplayBlocked
+                    autoplayBlocked ||
+                    audioFocusYielded
                   }
+                  onPause={(e) => {
+                    if (
+                      isAndroidOverlay &&
+                      phase === "playing" &&
+                      !activeClip.isLive &&
+                      !e.currentTarget.ended
+                    ) {
+                      yieldAudioFocusAndResume(e.currentTarget);
+                    }
+                  }}
                   onLoadedMetadata={(e) => {
                     notifyAspectRatio(
                       e.currentTarget.videoWidth,

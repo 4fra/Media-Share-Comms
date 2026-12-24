@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -27,6 +26,8 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { useMediaRecorder } from "../../hooks/useMediaRecorder";
+import { useLongPressLiveToggle } from "../../hooks/useLongPressLiveToggle";
+import { isAndroidMobile } from "../../services/platform";
 import { blobToBase64 } from "../../utils/liveStreamPlayer";
 import type { LiveStreamKind } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
@@ -92,6 +93,11 @@ export interface IncomingDropFile {
   file: File;
 }
 
+export interface IncomingShareLink {
+  id: number;
+  url: string;
+}
+
 export interface MediaDeckProps {
   activeTab: HandheldLcdTab;
   onChangeTab: (tab: HandheldLcdTab) => void;
@@ -129,6 +135,7 @@ export interface MediaDeckProps {
   voiceSubmitting: boolean;
   notice: LcdNotice | null;
   incomingDropFile: IncomingDropFile | null;
+  incomingShareLink?: IncomingShareLink | null;
   batchItems: readonly UploadBatchItem[];
   onRemoveBatchItem: (id: string) => void;
   onRetryBatchItem: (id: string) => void;
@@ -316,6 +323,7 @@ export function MediaDeck({
   voiceSubmitting,
   notice,
   incomingDropFile,
+  incomingShareLink,
   batchItems,
   onRemoveBatchItem,
   onRetryBatchItem,
@@ -345,12 +353,13 @@ export function MediaDeck({
   const [stagedVoiceClip, setStagedVoiceClip] = useState<StagedVoiceClip | null>(
     null,
   );
-  const handleToggleLiveBroadcastMode = useCallback(
-    (e: MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      onLiveBroadcastModeChange(!liveBroadcastMode);
-    },
-    [liveBroadcastMode, onLiveBroadcastModeChange],
+  const handleToggleLiveMode = useCallback(() => {
+    onLiveBroadcastModeChange(!liveBroadcastMode);
+  }, [liveBroadcastMode, onLiveBroadcastModeChange]);
+
+  const recLiveToggle = useLongPressLiveToggle(
+    handleToggleLiveMode,
+    !activeRoom || mediaSubmitting,
   );
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -364,6 +373,7 @@ export function MediaDeck({
   videoRecTitleRef.current = videoRecTitle;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const mediaPreviewRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const liveCameraRef = useRef<HTMLVideoElement | null>(null);
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -381,6 +391,7 @@ export function MediaDeck({
   const previewReqSeqRef = useRef(0);
   const copiedToastTimerRef = useRef<number | null>(null);
   const lastDropIdRef = useRef<number | null>(null);
+  const lastShareLinkIdRef = useRef<number | null>(null);
   const lastRoomIdRef = useRef<string | null>(activeRoom?.id ?? null);
   const lastSeenChatIdRef = useRef<string | null>(
     chatMessages.length > 0 ? chatMessages[chatMessages.length - 1]!.id : null,
@@ -951,6 +962,18 @@ export function MediaDeck({
     stageLocalFile(incomingDropFile.file);
   }, [incomingDropFile, stageLocalFile]);
 
+  // Stage incoming shared URLs from Android Share Sheet
+  useEffect(() => {
+    if (!incomingShareLink || incomingShareLink.id === lastShareLinkIdRef.current) {
+      return;
+    }
+    lastShareLinkIdRef.current = incomingShareLink.id;
+    setLinkInput(incomingShareLink.url);
+    if (activeRoom) {
+      void stageLinkUrl(incomingShareLink.url);
+    }
+  }, [activeRoom, incomingShareLink, stageLinkUrl]);
+
   // Track unread chat messages arriving while on MED view
   useEffect(() => {
     const roomId = activeRoom?.id ?? null;
@@ -1404,7 +1427,29 @@ export function MediaDeck({
         gap: 7,
       }}
     >
-      {/* Hidden File Picker (always mounted for media staging) */}
+      {/* Hidden File & Gallery Pickers (always mounted for media staging) */}
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (files.length === 0) {
+            return;
+          }
+          if (files.length === 1) {
+            const firstFile = files[0];
+            if (firstFile) {
+              stageLocalFile(firstFile);
+            }
+          } else {
+            onEnqueueBatch(files);
+          }
+        }}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1428,8 +1473,19 @@ export function MediaDeck({
         }}
       />
 
-      {/* Rigid Dual Equal-Height Amber LCDs (50% / 50% fixed across MED and MSG) */}
-      <div className="hw-dual-lcd-grid">
+      {/* Rigid Dual Equal-Height Amber LCDs (compact lower MED bay when idle) */}
+      <div
+        className={
+          activeTab === "media" &&
+          !channelsModeOpen &&
+          !stagedClip &&
+          !isVideoRecordingActive &&
+          videoRecorder.status !== "error" &&
+          batchItems.length === 0
+            ? "hw-dual-lcd-grid hw-dual-lcd-grid--compact-lower"
+            : "hw-dual-lcd-grid"
+        }
+      >
         {/* TOP LCD — MED: Preview (when staged) or Queue+History | MSG: Message History */}
         <LcdBay flush>
           <div
@@ -1489,7 +1545,9 @@ export function MediaDeck({
                     <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
                       Uruchamianie kamery i mikrofonu...
                     </span>
-                  ) : videoRecorder.status === "recording" && liveBroadcastMode ? (
+                  ) : videoRecorder.status === "recording" &&
+                    liveBroadcastMode &&
+                    !isAndroidMobile() ? (
                     <div
                       style={{
                         display: "flex",
@@ -1608,6 +1666,42 @@ export function MediaDeck({
                     {formatTimerSec(videoRecorder.elapsedSec)} /{" "}
                     {formatTimerSec(roomMaxClipSec)}
                   </div>
+
+                  {isVideoRecordingActive &&
+                    !videoRecorder.hasAudioTrack &&
+                    videoRecorder.status !== "requesting" && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: 30,
+                          left: 6,
+                          padding: "2px 6px",
+                          borderRadius: 3,
+                          backgroundColor: "rgba(92, 28, 24, 0.9)",
+                          border: "1px solid rgba(229, 82, 72, 0.7)",
+                          fontSize: 9,
+                          fontWeight: 700,
+                          color: "#ff9c95",
+                        }}
+                      >
+                        [BRAK AUDIO]
+                      </div>
+                    )}
+
+                  {isAndroidMobile() &&
+                    (videoRecorder.status === "ready" ||
+                      (videoRecorder.status === "recording" && liveBroadcastMode)) && (
+                      <button
+                        type="button"
+                        className="hw-wt-mobile-cam-flip"
+                        onClick={() => {
+                          void videoRecorder.switchCamera();
+                        }}
+                        aria-label="Przełącz kamerę przód/tył"
+                      >
+                        {videoRecorder.facingMode === "user" ? "↺ TYŁ" : "↺ PRZÓD"}
+                      </button>
+                    )}
                 </div>
               </div>
             ) : stagedClip ? (
@@ -2453,7 +2547,15 @@ export function MediaDeck({
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
-            padding: "8px 9px",
+            padding:
+              activeTab === "media" &&
+              !channelsModeOpen &&
+              !stagedClip &&
+              !isVideoRecordingActive &&
+              videoRecorder.status !== "error" &&
+              batchItems.length === 0
+                ? "6px 7px"
+                : "8px 9px",
           }}
         >
           <BatchUploadPanel
@@ -2747,73 +2849,123 @@ export function MediaDeck({
                 overflow: "hidden",
               }}
             >
-              {/* Row 1: Plik (left) + Link Input (right) | Row 2: Nagraj (left, under Plik) + Source Status Pill (right) */}
+              {/* Compact single-row uplink bar: icon keys + LIVE + link input */}
               <form
                 onSubmit={handleUplinkBarSubmit}
                 style={{
-                  display: "grid",
-                  gridTemplateColumns: "82px 1fr",
-                  gap: "5px 6px",
-                  alignItems: "center",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
                   minWidth: 0,
                   flexShrink: 0,
                 }}
               >
-                <TactileKey
-                  type="button"
-                  disabled={!activeRoom || mediaSubmitting}
-                  onClick={() => fileInputRef.current?.click()}
-                  style={{
-                    width: "100%",
-                    minHeight: 30,
-                    padding: "2px 8px",
-                    fontSize: 9.5,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Plik
-                </TactileKey>
+                <div className="hw-uplink-bar">
+                  <div className="hw-uplink-tray" role="group" aria-label="Źródła mediów">
+                    {isAndroidMobile() && (
+                      <button
+                        type="button"
+                        className="hw-uplink-key hw-uplink-key--amber"
+                        disabled={!activeRoom || mediaSubmitting}
+                        onClick={() => galleryInputRef.current?.click()}
+                        title="Galeria"
+                        aria-label="Wybierz z galerii"
+                      >
+                        <svg
+                          className="hw-uplink-icon"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                          <circle cx="5.5" cy="6" r="1.2" />
+                          <path d="M2.5 11.5l3.2-3 2.4 2.2 2.2-2 3.2 2.8" />
+                        </svg>
+                      </button>
+                    )}
 
-                <DebouncedTextInput
-                  type="text"
-                  value={linkInput}
-                  delayMs={280}
-                  onValueChange={setLinkInput}
-                  onImmediateValueChange={(next) => {
-                    linkInputLatestRef.current = next;
-                  }}
-                  onPaste={handleLinkInputPaste}
-                  placeholder="Wklej link lub Ctrl+V..."
-                  aria-label="Link do mediów"
-                  disabled={!activeRoom || mediaSubmitting}
-                  className="hw-lcd-input"
-                  style={{ width: "100%", minWidth: 0 }}
-                />
+                    <button
+                      type="button"
+                      className={`hw-uplink-key${
+                        isAndroidMobile() ? "" : " hw-uplink-key--amber"
+                      }`}
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Wybierz plik (wideo / obraz / audio)"
+                      aria-label="Wybierz plik"
+                    >
+                      <svg
+                        className="hw-uplink-icon"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+                      </svg>
+                    </button>
 
-                <TactileKey
-                  type="button"
-                  className={liveBroadcastMode ? "hw-key--danger" : undefined}
-                  disabled={!activeRoom || mediaSubmitting}
-                  onClick={handleStartVideoRecording}
-                  onContextMenu={handleToggleLiveBroadcastMode}
-                  title={
-                    liveBroadcastMode
-                      ? "Rozpocznij transmisję wideo NA ŻYWO (PPM: przełącz tryb Live)"
-                      : "Otwórz kamerę i nagraj wiadomość wideo (PPM: przełącz tryb Live)"
-                  }
-                  style={{
-                    width: "100%",
-                    minHeight: 28,
-                    padding: "2px 8px",
-                    fontSize: 9.5,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  ● Nagraj
-                </TactileKey>
+                    <button
+                      type="button"
+                      className={`hw-uplink-key hw-uplink-key--rec${
+                        liveBroadcastMode ? " is-live" : ""
+                      }`}
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={() => {
+                        if (recLiveToggle.consumeLongPress()) {
+                          return;
+                        }
+                        handleStartVideoRecording();
+                      }}
+                      onPointerDown={recLiveToggle.onPointerDown}
+                      onPointerUp={recLiveToggle.onPointerUp}
+                      onPointerCancel={recLiveToggle.onPointerCancel}
+                      onPointerLeave={recLiveToggle.onPointerLeave}
+                      onContextMenu={recLiveToggle.onContextMenu}
+                      title={
+                        liveBroadcastMode
+                          ? "Rozpocznij transmisję wideo NA ŻYWO (PPM lub przytrzymaj: przełącz tryb Live)"
+                          : "Otwórz kamerę i nagraj wideo (PPM lub przytrzymaj: przełącz tryb Live)"
+                      }
+                      aria-label={liveBroadcastMode ? "Nadaj wideo na żywo" : "Nagraj wideo"}
+                    >
+                      <span className="hw-uplink-rec-dot" aria-hidden="true" />
+                      <span className="hw-uplink-rec-label">
+                        {liveBroadcastMode ? "LIVE" : "REC"}
+                      </span>
+                    </button>
+                  </div>
 
-                {/* Service / Source Indicator (directly to the right of Nagraj) */}
-                <div style={{ minWidth: 0, overflow: "hidden" }}>
+                  <DebouncedTextInput
+                    type="text"
+                    value={linkInput}
+                    delayMs={280}
+                    onValueChange={setLinkInput}
+                    onImmediateValueChange={(next) => {
+                      linkInputLatestRef.current = next;
+                    }}
+                    onPaste={handleLinkInputPaste}
+                    placeholder={
+                      isAndroidMobile() ? "Wklej link..." : "Wklej link lub Ctrl+V..."
+                    }
+                    aria-label="Link do mediów"
+                    disabled={!activeRoom || mediaSubmitting}
+                    className="hw-lcd-input hw-uplink-link-input"
+                  />
+                </div>
+
+                {/* Service / Source Indicator (only when a file/link is active) */}
+                {(stagedClip !== null ||
+                  linkDetection.status === "detected" ||
+                  linkDetection.status === "unsupported") && (
+                  <div className="hw-uplink-status-row">
                   {stagedClip?.kind === "file" ? (
                     <div className="hw-provider-pill hw-provider-pill--file" role="status">
                       <div
@@ -2911,38 +3063,28 @@ export function MediaDeck({
                         </span>
                       </div>
                     </div>
-                  ) : (
-                    <div className="hw-provider-pill" role="status">
-                      <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                        <span
-                          className="hw-provider-dot"
-                          style={{ backgroundColor: "rgba(245, 166, 35, 0.28)" }}
-                        />
-                        <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          Oczekuje na link
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                  ) : null}
+                  </div>
+                )}
               </form>
 
-              {/* Middle Scrollable Zone: Trim/Title Controls when Staged, or Idle Hint */}
-              <div
-                className="hw-lcd-scroll"
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: stagedClip ? "flex-start" : "center",
-                  gap: 6,
-                  paddingRight: 2,
-                }}
-              >
-                {stagedClip ? (
-                  <>
+              {/* Middle Scrollable Zone & Bottom Action Bar (rendered only when a clip is staged) */}
+              {stagedClip && (
+                <>
+                  <div
+                    className="hw-lcd-scroll"
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: "auto",
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "flex-start",
+                      gap: 6,
+                      paddingRight: 2,
+                    }}
+                  >
+                    <>
                     {/* Compact Inline Nazwa Input */}
                     <div
                       style={{
@@ -3115,63 +3257,49 @@ export function MediaDeck({
                       </div>
                     )}
                   </>
-                ) : (
-                  <div
-                    className="hw-lcd-dim"
-                    style={{
-                      fontSize: 10.5,
-                      lineHeight: 1.4,
-                      textAlign: "center",
-                      padding: "4px 8px",
-                    }}
-                  >
-                    Wklej link z obsługiwanego serwisu lub wybierz plik, aby
-                    zobaczyć podgląd na górnym ekranie i przyciąć klip.
                   </div>
-                )}
-              </div>
 
-              {/* Bottom Action Bar inside Bottom LCD: Anuluj + Wyślij */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  flexShrink: 0,
-                }}
-              >
-                {stagedClip && (
-                  <TactileKey
-                    type="button"
-                    disabled={mediaSubmitting}
-                    onClick={handleCancelStaged}
+                  {/* Bottom Action Bar inside Bottom LCD: Anuluj + Wyślij */}
+                  <div
                     style={{
-                      minHeight: 30,
-                      padding: "2px 10px",
-                      fontSize: 9.5,
-                      whiteSpace: "nowrap",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
                       flexShrink: 0,
                     }}
                   >
-                    Anuluj
-                  </TactileKey>
-                )}
+                    <TactileKey
+                      type="button"
+                      disabled={mediaSubmitting}
+                      onClick={handleCancelStaged}
+                      style={{
+                        minHeight: 30,
+                        padding: "2px 10px",
+                        fontSize: 9.5,
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Anuluj
+                    </TactileKey>
 
-                <TactileKey
-                  type="button"
-                  disabled={!activeRoom || mediaSubmitting || !stagedClip}
-                  onClick={() => void handleConfirmStagedSend()}
-                  className="hw-key--amber"
-                  style={{
-                    flex: 1,
-                    minHeight: 30,
-                    fontSize: 10,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
-                </TactileKey>
-              </div>
+                    <TactileKey
+                      type="button"
+                      disabled={!activeRoom || mediaSubmitting}
+                      onClick={() => void handleConfirmStagedSend()}
+                      className="hw-key--amber"
+                      style={{
+                        flex: 1,
+                        minHeight: 30,
+                        fontSize: 10,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {mediaSubmitting ? "Wysyłanie..." : "Wyślij"}
+                    </TactileKey>
+                  </div>
+                </>
+              )}
             </div>
             )
           ) : isVoiceRecordingActive || voiceRecorder.status === "error" ? (
@@ -3847,7 +3975,7 @@ export function MediaDeck({
               roomMaxVoiceSec={roomMaxVoiceSec}
               onSendChatMessage={onSendChatMessage}
               onStartVoiceRecording={handleStartVoiceRecording}
-              onToggleLiveBroadcastMode={handleToggleLiveBroadcastMode}
+              onToggleLiveMode={handleToggleLiveMode}
             />
           )}
         </div>

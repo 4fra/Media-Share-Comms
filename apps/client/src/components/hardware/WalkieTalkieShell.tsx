@@ -13,7 +13,10 @@ import {
   type AntennaState,
 } from "../../utils/antenna";
 import type { WsConnectionStatus } from "../../services/wsClient";
+import { nativeBridge } from "../../services/nativeBridge";
+import { isAndroidMobile } from "../../services/platform";
 import { LedPip } from "./LedPip";
+import { MobileHardwareSwitches } from "./MobileHardwareSwitches";
 import { PlutometerGauge } from "./PlutometerGauge";
 import { TactileKey } from "./TactileKey";
 
@@ -47,6 +50,11 @@ export interface WalkieTalkieShellProps {
   onSfxVolumeChange: (sfxVolume: number) => void;
   onTogglePresence: () => void;
   onKnobOsd?: (text: string) => void;
+  androidOverlayEnabled?: boolean;
+  androidOverlayPermitted?: boolean;
+  androidRadioActive?: boolean;
+  onToggleAndroidOverlay?: () => void;
+  onToggleAndroidRadioPower?: () => void;
   modalOverlay?: ReactNode;
   sideActions?: ReactNode;
   children: ReactNode;
@@ -154,6 +162,7 @@ function RotaryKnob({
           }
           if (isOff) {
             retroSounds.playDetentClick();
+            void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
         } else {
@@ -164,6 +173,7 @@ function RotaryKnob({
           const next = rawNext <= SNAP_OFF_THRESHOLD ? 0 : rawNext;
           if (next === 0) {
             retroSounds.playDetentClick();
+            void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
         }
@@ -209,6 +219,7 @@ function RotaryKnob({
           drag.lastVal = UNMUTE_LAND_VALUE;
           setTensionPct(0);
           retroSounds.playDetentClick();
+          void nativeBridge.triggerHaptic("click");
           onChange(UNMUTE_LAND_VALUE);
           return;
         }
@@ -223,6 +234,7 @@ function RotaryKnob({
           drag.lastVal = 0;
           setTensionPct(0);
           retroSounds.playDetentClick();
+          void nativeBridge.triggerHaptic("click");
           onChange(0);
           return;
         }
@@ -294,10 +306,16 @@ export function WalkieTalkieShell({
   onSfxVolumeChange,
   onTogglePresence,
   onKnobOsd,
+  androidOverlayEnabled = true,
+  androidOverlayPermitted = false,
+  androidRadioActive = true,
+  onToggleAndroidOverlay,
+  onToggleAndroidRadioPower,
   modalOverlay,
   sideActions,
   children,
 }: WalkieTalkieShellProps) {
+  const isAndroid = isAndroidMobile();
   const lastNonZeroSfxRef = useRef<number>(sfxVolume > 0.01 ? sfxVolume : 0.6);
   if (sfxVolume > 0.01) {
     lastNonZeroSfxRef.current = sfxVolume;
@@ -372,6 +390,9 @@ export function WalkieTalkieShell({
   };
 
   const toggleAntennaDetached = () => {
+    if (isAndroid) {
+      return;
+    }
     const current = antennaRef.current;
     const mount = antennaMountPosition(current.mastHeight);
     const next: AntennaState = current.detached
@@ -388,7 +409,7 @@ export function WalkieTalkieShell({
   };
 
   const handleAntennaPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
+    if (isAndroid || event.button !== 0) {
       return;
     }
     event.preventDefault();
@@ -472,6 +493,9 @@ export function WalkieTalkieShell({
   };
 
   const handleAntennaDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (isAndroid) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const current = antennaRef.current;
@@ -495,6 +519,9 @@ export function WalkieTalkieShell({
   };
 
   const handleAntennaKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isAndroid) {
+      return;
+    }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       toggleAntennaDetached();
@@ -559,18 +586,28 @@ export function WalkieTalkieShell({
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
 
+  const isAntennaDetached = !isAndroid && antenna.detached;
+
   const renderAntenna = (floating: boolean) => (
     <div
       className={`hw-wt-antenna${
         floating ? " hw-wt-antenna--floating" : ""
       }`}
       style={floating ? { left: antenna.x, top: antenna.y } : undefined}
-      role="button"
-      tabIndex={0}
-      aria-label="Antena — przeciągnij w górę lub w dół, aby wysunąć albo schować; PPM, aby odkręcić lub przykręcić"
-      title={`${connectionTelemetry} · Przeciągnij: wysuń/schowaj · 2× klik: maks./domyślna · PPM: ${
-        antenna.detached ? "przykręć" : "odkręć"
-      } antenę`}
+      role={isAndroid ? undefined : "button"}
+      tabIndex={isAndroid ? -1 : 0}
+      aria-label={
+        isAndroid
+          ? "Antena — status połączenia"
+          : "Antena — przeciągnij w górę lub w dół, aby wysunąć albo schować; PPM, aby odkręcić lub przykręcić"
+      }
+      title={
+        isAndroid
+          ? connectionTelemetry
+          : `${connectionTelemetry} · Przeciągnij: wysuń/schowaj · 2× klik: maks./domyślna · PPM: ${
+              antenna.detached ? "przykręć" : "odkręć"
+            } antenę`
+      }
       onPointerDown={handleAntennaPointerDown}
       onPointerMove={handleAntennaPointerMove}
       onPointerUp={handleAntennaPointerEnd}
@@ -578,7 +615,9 @@ export function WalkieTalkieShell({
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        toggleAntennaDetached();
+        if (!isAndroid) {
+          toggleAntennaDetached();
+        }
       }}
       onDoubleClick={handleAntennaDoubleClick}
       onKeyDown={handleAntennaKeyDown}
@@ -604,7 +643,7 @@ export function WalkieTalkieShell({
     <div className="hw-wt-shell" ref={shellRef}>
       {/* Top 180px transparent zone: slim whip antenna + two working rotary knobs (VOL & SFX) */}
       <div className="hw-wt-top-zone">
-        {antenna.detached ? (
+        {isAntennaDetached ? (
           <div className="hw-wt-antenna-socket" aria-hidden="true" />
         ) : (
           renderAntenna(false)
@@ -765,7 +804,7 @@ export function WalkieTalkieShell({
             >
               <span
                 data-tauri-drag-region
-                className="hw-silkscreen"
+                className="hw-silkscreen hw-wt-title-brand"
                 style={{
                   color: "#c8d0d8",
                   fontSize: 10,
@@ -844,39 +883,52 @@ export function WalkieTalkieShell({
                   </svg>
                 </TactileKey>
 
-                <TactileKey
-                  type="button"
-                  variant="default"
-                  onClick={() => void handleWindowMinimize()}
-                  style={{
-                    minHeight: 24,
-                    minWidth: 24,
-                    padding: "0 6px",
-                    fontSize: 11,
-                    lineHeight: 1,
-                  }}
-                  aria-label="Minimalizuj okno"
-                  title="Minimalizuj"
-                >
-                  _
-                </TactileKey>
+                {isAndroid ? (
+                  <MobileHardwareSwitches
+                    androidOverlayEnabled={androidOverlayEnabled}
+                    androidOverlayPermitted={androidOverlayPermitted}
+                    androidRadioActive={androidRadioActive}
+                    presence={presence}
+                    onToggleAndroidOverlay={onToggleAndroidOverlay}
+                    onToggleAndroidRadioPower={onToggleAndroidRadioPower}
+                  />
+                ) : (
+                  <>
+                    <TactileKey
+                      type="button"
+                      variant="default"
+                      onClick={() => void handleWindowMinimize()}
+                      style={{
+                        minHeight: 24,
+                        minWidth: 24,
+                        padding: "0 6px",
+                        fontSize: 11,
+                        lineHeight: 1,
+                      }}
+                      aria-label="Minimalizuj okno"
+                      title="Minimalizuj"
+                    >
+                      _
+                    </TactileKey>
 
-                <TactileKey
-                  type="button"
-                  variant="danger"
-                  onClick={() => void handleWindowClose()}
-                  style={{
-                    minHeight: 24,
-                    minWidth: 24,
-                    padding: "0 6px",
-                    fontSize: 12,
-                    lineHeight: 1,
-                  }}
-                  aria-label="Zamknij okno"
-                  title="Zamknij"
-                >
-                  ×
-                </TactileKey>
+                    <TactileKey
+                      type="button"
+                      variant="danger"
+                      onClick={() => void handleWindowClose()}
+                      style={{
+                        minHeight: 24,
+                        minWidth: 24,
+                        padding: "0 6px",
+                        fontSize: 12,
+                        lineHeight: 1,
+                      }}
+                      aria-label="Zamknij okno"
+                      title="Zamknij"
+                    >
+                      ×
+                    </TactileKey>
+                  </>
+                )}
               </div>
             </header>
           </div>
@@ -893,6 +945,36 @@ export function WalkieTalkieShell({
               position: "relative",
             }}
           >
+            {isAndroid && (
+              <div className="hw-wt-mobile-action-bar" role="toolbar" aria-label="Szybkie klawisze radia">
+                <button
+                  type="button"
+                  className="hw-wt-mobile-ptt"
+                  disabled={pttDisabled}
+                  onClick={() => {
+                    void nativeBridge.triggerHaptic("heavy");
+                    onSendNudge();
+                  }}
+                  aria-label="Szturchnij"
+                >
+                  <span>{nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}</span>
+                </button>
+                <div className="hw-wt-mobile-side-wrap">{sideActions}</div>
+                <button
+                  type="button"
+                  className={`hw-wt-mobile-dnd${presence === "afk" ? " is-active" : ""}`}
+                  onClick={() => {
+                    void nativeBridge.triggerHaptic("click");
+                    onTogglePresence();
+                  }}
+                  aria-label={presence === "online" ? "Dostępny" : "Nie przeszkadzać (DND)"}
+                  aria-pressed={presence === "afk"}
+                >
+                  <LedPip state={presence === "afk" ? "red" : "green"} />
+                  <span>DND</span>
+                </button>
+              </div>
+            )}
             {children}
           </div>
 
@@ -915,7 +997,10 @@ export function WalkieTalkieShell({
             className={`hw-wt-dnd${
               presence === "afk" ? " hw-wt-dnd--active" : ""
             }`}
-            onClick={onTogglePresence}
+            onClick={() => {
+              void nativeBridge.triggerHaptic("click");
+              onTogglePresence();
+            }}
             aria-label={presence === "online" ? "Dostępny" : "Nie przeszkadzać (DND)"}
             aria-pressed={presence === "afk"}
             title={`${
@@ -972,7 +1057,7 @@ export function WalkieTalkieShell({
         />
       </div>
 
-      {antenna.detached && renderAntenna(true)}
+      {isAntennaDetached && renderAntenna(true)}
     </div>
   );
 }

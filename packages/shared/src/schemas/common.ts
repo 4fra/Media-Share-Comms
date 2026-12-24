@@ -41,6 +41,9 @@ export type ActivePresenceStatus = z.infer<typeof activePresenceStatusSchema>;
 export const presenceStatusSchema = z.enum(["online", "afk", "offline"]);
 export type PresenceStatus = z.infer<typeof presenceStatusSchema>;
 
+export const clientDeviceKindSchema = z.enum(["desktop", "mobile", "web"]);
+export type ClientDeviceKind = z.infer<typeof clientDeviceKindSchema>;
+
 export const mediaKindSchema = z.enum(["video", "image", "gif", "audio"]);
 export type MediaKind = z.infer<typeof mediaKindSchema>;
 

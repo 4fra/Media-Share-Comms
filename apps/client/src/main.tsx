@@ -1,6 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { applyDocumentTheme, loadTheme } from "./services/storage";
+import {
+  applyDocumentTheme,
+  clampAndroidHudScale,
+  loadAndroidHudScale,
+  loadTheme,
+} from "./services/storage";
+import { isAndroidMobile, isAndroidOverlayWebview, isAndroidRuntime } from "./services/platform";
 import "./styles/linux-performance.css";
 
 const rootEl = document.getElementById("root");
@@ -18,6 +24,9 @@ if (!rootEl) {
     /Linux/i.test(ua) && !/Android/i.test(ua) && !/CrOS/i.test(ua);
   if (isLinuxDesktop) {
     document.documentElement.classList.add("msc-linux");
+  }
+  if (isAndroidRuntime()) {
+    document.documentElement.classList.add("msc-android");
   }
 }
 
@@ -49,8 +58,41 @@ async function setupMainWindowVisibilityClass() {
   }
 }
 
+async function setupAndroidHudScale(mode: string | null) {
+  if (!isAndroidRuntime()) {
+    return;
+  }
+  const applyScale = (rawScale: number) => {
+    const scale = clampAndroidHudScale(rawScale);
+    document.documentElement.style.setProperty("--android-hud-scale", String(scale));
+    if (
+      mode === "chat-overlay" ||
+      mode === "toast-overlay" ||
+      mode === "subscribe-overlay"
+    ) {
+      document.documentElement.style.zoom = String(scale);
+    } else if (mode === "overlay") {
+      // Native WindowManager resizes the media window itself; keep chrome sharp.
+      document.documentElement.style.zoom = "";
+    }
+  };
+
+  if (isAndroidOverlayWebview() && mode !== null) {
+    applyScale(loadAndroidHudScale());
+    const { nativeBridge } = await import("./services/nativeBridge");
+    nativeBridge.onAndroidHudScaleChange(applyScale);
+    return;
+  }
+
+  if (isAndroidMobile() && mode === null) {
+    // Ensure the main walkie-talkie window is never zoomed by desktop uiScale.
+    document.documentElement.style.zoom = "";
+  }
+}
+
 async function bootstrap() {
   applyDocumentTheme(loadTheme());
+  void setupAndroidHudScale(winMode);
 
   if (winMode === "overlay") {
     document.body.classList.add("overlay-mode");
@@ -91,10 +133,27 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "subscribe-overlay") {
+    document.body.classList.add("subscribe-overlay-mode");
+    const { SubscribeEffectWindow } = await import(
+      "./components/SubscribeEffectOverlay"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <SubscribeEffectWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
   void setupMainWindowVisibilityClass();
 
-  const [, { App }] = await Promise.all([
+  const [, , , , , { App }] = await Promise.all([
     import("./styles/aero.css"),
+    import("./styles/mobile-transceiver.css"),
+    import("./styles/hardware-toggles.css"),
+    import("./styles/uplink-deck.css"),
+    import("./styles/mobile-hardware-controls.css"),
     import("./App"),
   ]);
   createRoot(rootEl!).render(

@@ -1,3 +1,4 @@
+import { isAndroidMobile } from "../services/platform";
 import { base64ToUint8Array } from "./liveStreamPlayer";
 
 /**
@@ -63,10 +64,17 @@ export function parseLivePacket(bytes: Uint8Array): LivePacket | null {
   return null;
 }
 
-const FRAME_WIDTH = 426;
-const FRAME_HEIGHT = 240;
-const FRAME_INTERVAL_MS = 100;
-const JPEG_QUALITY = 0.62;
+const DESKTOP_FRAME_WIDTH = 426;
+const DESKTOP_FRAME_HEIGHT = 240;
+const DESKTOP_FRAME_INTERVAL_MS = 100;
+const DESKTOP_JPEG_QUALITY = 0.62;
+const DESKTOP_AUDIO_BUFFER_SIZE = 4096;
+
+const MOBILE_FRAME_WIDTH = 320;
+const MOBILE_FRAME_HEIGHT = 180;
+const MOBILE_FRAME_INTERVAL_MS = 125;
+const MOBILE_JPEG_QUALITY = 0.55;
+const MOBILE_AUDIO_BUFFER_SIZE = 8192;
 
 export interface LiveFrameSenderOptions {
   onPacket: (packet: Blob, micLevel: number) => void;
@@ -108,16 +116,17 @@ export class LiveFrameSender {
       // The preview video element already has permission; ignore autoplay quirks.
     });
 
+    const mobile = isAndroidMobile();
     const canvas = document.createElement("canvas");
-    canvas.width = FRAME_WIDTH;
-    canvas.height = FRAME_HEIGHT;
+    canvas.width = mobile ? MOBILE_FRAME_WIDTH : DESKTOP_FRAME_WIDTH;
+    canvas.height = mobile ? MOBILE_FRAME_HEIGHT : DESKTOP_FRAME_HEIGHT;
     this.canvas = canvas;
 
     this.frameTimer = window.setInterval(() => {
-      this.captureFrame();
-    }, FRAME_INTERVAL_MS);
+      this.captureFrame(mobile ? MOBILE_JPEG_QUALITY : DESKTOP_JPEG_QUALITY);
+    }, mobile ? MOBILE_FRAME_INTERVAL_MS : DESKTOP_FRAME_INTERVAL_MS);
 
-    this.startAudio();
+    this.startAudio(mobile ? MOBILE_AUDIO_BUFFER_SIZE : DESKTOP_AUDIO_BUFFER_SIZE);
   }
 
   pause(): void {
@@ -132,6 +141,17 @@ export class LiveFrameSender {
       return;
     }
     this.paused = false;
+  }
+
+  replaceVideoStream(nextStream: MediaStream): void {
+    const video = this.video;
+    if (!video || !this.running) {
+      return;
+    }
+    video.srcObject = nextStream;
+    void video.play().catch(() => {
+      // Ignore autoplay quirks while switching cameras.
+    });
   }
 
   stop(): void {
@@ -165,7 +185,7 @@ export class LiveFrameSender {
     this.options.onPacket(blob, this.micLevel);
   }
 
-  private captureFrame(): void {
+  private captureFrame(jpegQuality: number): void {
     if (!this.running || this.paused || this.frameBusy) {
       return;
     }
@@ -196,11 +216,11 @@ export class LiveFrameSender {
         this.emitPacket(packet);
       },
       "image/jpeg",
-      JPEG_QUALITY,
+      jpegQuality,
     );
   }
 
-  private startAudio(): void {
+  private startAudio(bufferSize: number): void {
     if (this.stream.getAudioTracks().length === 0) {
       return;
     }
@@ -216,7 +236,7 @@ export class LiveFrameSender {
       this.audioCtx = ctx;
       void ctx.resume().catch(() => {});
       const source = ctx.createMediaStreamSource(this.stream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const processor = ctx.createScriptProcessor(bufferSize, 1, 1);
       const sink = ctx.createGain();
       sink.gain.value = 0;
       processor.onaudioprocess = (event) => {
@@ -244,8 +264,8 @@ export class LiveFrameSender {
       this.processorSource = source;
       this.processor = processor;
       this.sinkGain = sink;
-    } catch {
-      // Audio capture is optional — video frames still stream.
+    } catch (err) {
+      console.warn("[LiveFrameSender] startAudio failed:", err);
     }
   }
 

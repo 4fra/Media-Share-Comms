@@ -1,0 +1,49 @@
+/* ============================================================================
+ * Android-only Sizing Refinements, Compact Inputs, & Knurled Mobile PTT.
+ * Vertical toggle switches live in hardware-toggles.css (shared PC + Android).
+ * ========================================================================== */
+
+html.msc-android .hw-wt-title-brand {
+  font-size: 9px !important;
+  letter-spacing: 0.05em !important;
+}
+
+html.msc-android .hw-uplink-key {
+  width: 34px;
+  height: 38px;
+  min-width: 34px;
+  min-height: 38px;
+  padding: 0;
+}
+
+html.msc-android .hw-uplink-key--rec {
+  width: auto;
+  min-width: 68px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 10px;
+  gap: 6px;
+}
+
+html.msc-android .hw-uplink-link-input {
+  font-size: 12.5px;
+  height: 42px;
+  min-height: 42px;
+  padding: 4px 8px;
+}
+
+html.msc-android .hw-lcd-textarea {
+  font-size: 13.5px;
+}
+
+html.msc-android .hw-wt-mobile-ptt {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.22) 0px,
+      rgba(255, 255, 255, 0.22) 1px,
+      rgba(120, 78, 0, 0.28) 1px,
+      rgba(120, 78, 0, 0.28) 4px
+    ),
+    linear-gradient(180deg, #ffca3a 0%, #e09f00 100%);
+}

@@ -20,6 +20,7 @@ describe("release version bump script", () => {
       "package.json",
       "apps/client/package.json",
       "apps/server/package.json",
+      "apps/mobile/package.json",
       "apps/client/src-tauri/tauri.conf.json",
     ];
 
@@ -39,6 +40,13 @@ describe("release version bump script", () => {
       const cargoPath = path.join(fixtureRoot, "apps/client/src-tauri/Cargo.toml");
       writeFileSync(cargoPath, '[package]\nname = "client"\nversion = "0.1.1"\n');
 
+      const gradlePath = path.join(fixtureRoot, "apps/mobile/android/app/build.gradle");
+      mkdirSync(path.dirname(gradlePath), { recursive: true });
+      writeFileSync(
+        gradlePath,
+        'defaultConfig {\n  versionCode 1\n  versionName "0.1.1"\n}\n',
+      );
+
       execFileSync(process.execPath, [scriptPath, "v0.2.0"]);
 
       for (const relativePath of files) {
@@ -47,6 +55,9 @@ describe("release version bump script", () => {
         );
       }
       expect(readFileSync(cargoPath, "utf8")).toContain('version = "0.2.0"');
+      const updatedGradle = readFileSync(gradlePath, "utf8");
+      expect(updatedGradle).toContain("versionCode 2");
+      expect(updatedGradle).toContain('versionName "0.2.0"');
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }

@@ -1,10 +1,13 @@
 import { useState } from "react";
 import type {
   ActivePresenceStatus,
+  ClientDeviceKind,
   RoomMember,
   RoomSummary,
   UserPublic,
 } from "@media-share/shared";
+import { isAndroidMobile, isDesktopTauri } from "../../services/platform";
+import { DevicePresenceIcons } from "../hardware/DevicePresenceIcons";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
 
@@ -101,6 +104,19 @@ export function ChannelMembersLcdPanel({
           members.map((member) => {
             const isSelf = member.userId === currentUser.id;
             const isOnline = member.status !== "offline";
+            const localDeviceKind: ClientDeviceKind = isAndroidMobile()
+              ? "mobile"
+              : isDesktopTauri()
+                ? "desktop"
+                : "web";
+            const effectiveDevices: readonly ClientDeviceKind[] | undefined =
+              isOnline
+                ? member.devices && member.devices.length > 0
+                  ? member.devices
+                  : isSelf
+                    ? [localDeviceKind]
+                    : undefined
+                : undefined;
             return (
               <div
                 key={member.userId}
@@ -147,6 +163,7 @@ export function ChannelMembersLcdPanel({
                     {member.username}
                     {isSelf ? " (Ty)" : ""}
                   </span>
+                  <DevicePresenceIcons devices={effectiveDevices} size={13} />
                 </div>
 
                 {canModerate && !isSelf && (

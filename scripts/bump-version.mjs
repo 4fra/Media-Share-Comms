@@ -58,6 +58,32 @@ function updateCargoTomlPackageVersion(relativePath, newVersion) {
   return relativePath;
 }
 
+function updateAndroidGradleVersion(relativePath, newVersion) {
+  const filePath = path.join(repoRoot, relativePath);
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  const raw = fs.readFileSync(filePath, "utf8");
+  let next = raw;
+
+  const codeMatch = next.match(/versionCode\s+(\d+)/);
+  if (codeMatch) {
+    const nextCode = Number.parseInt(codeMatch[1], 10) + 1;
+    next = next.replace(/versionCode\s+\d+/, `versionCode ${nextCode}`);
+  } else {
+    throw new Error(`Could not find versionCode in ${relativePath}`);
+  }
+
+  if (/versionName\s+"[^"]*"/.test(next)) {
+    next = next.replace(/versionName\s+"[^"]*"/, `versionName "${newVersion}"`);
+  } else {
+    throw new Error(`Could not find versionName in ${relativePath}`);
+  }
+
+  fs.writeFileSync(filePath, next, "utf8");
+  return relativePath;
+}
+
 const updatedFiles = [
   updateJsonVersion("package.json", rawVersion),
   updateJsonVersion("apps/client/package.json", rawVersion),
@@ -65,5 +91,17 @@ const updatedFiles = [
   updateJsonVersion("apps/client/src-tauri/tauri.conf.json", rawVersion),
   updateCargoTomlPackageVersion("apps/client/src-tauri/Cargo.toml", rawVersion),
 ];
+
+if (fs.existsSync(path.join(repoRoot, "apps/mobile/package.json"))) {
+  updatedFiles.push(updateJsonVersion("apps/mobile/package.json", rawVersion));
+}
+
+const updatedGradle = updateAndroidGradleVersion(
+  "apps/mobile/android/app/build.gradle",
+  rawVersion,
+);
+if (updatedGradle) {
+  updatedFiles.push(updatedGradle);
+}
 
 console.log(`Updated version to ${rawVersion} in:\n- ${updatedFiles.join("\n- ")}`);

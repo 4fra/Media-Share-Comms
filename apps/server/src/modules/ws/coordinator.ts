@@ -1,6 +1,7 @@
 import type {
   ChatAudioAttachment,
   ChatMessage,
+  ClientDeviceKind,
   PresenceStatus,
   UserPublic,
   UserRole,
@@ -66,6 +67,7 @@ export interface WsHubCoordinator {
   getActiveRoomsCount(): number;
   getOnlineUsersCount(): number;
   getUserPresence(userId: string): PresenceStatus;
+  getUserDevices(userId: string): ClientDeviceKind[];
   skipClip(
     roomId: string,
     actor: ModerationActor,

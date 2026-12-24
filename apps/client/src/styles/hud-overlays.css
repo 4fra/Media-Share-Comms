@@ -134,6 +134,7 @@ body.chat-overlay-mode #root {
   gap: 8px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .hud-dragbar-divider {
@@ -251,6 +252,59 @@ body.chat-overlay-mode #root {
   will-change: clip-path, transform, opacity;
   animation: hud-dragbar-reveal-rtl 320ms cubic-bezier(0.22, 1, 0.36, 1) 120ms
   both;
+}
+
+/* Compact Android media overlay header: prevent timer overlapping sender tag */
+html.msc-android .hud-media-dragbar {
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  padding: 0 3px 0 4px;
+  gap: 3px;
+}
+
+html.msc-android .hud-media-dragbar-left {
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+html.msc-android .hud-dragbar-divider,
+html.msc-android .hud-media-title,
+html.msc-android .hud-preview-tag {
+  display: none;
+}
+
+html.msc-android .hud-sender-tag {
+  padding: 1px 4px;
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.msc-android .hud-media-dragbar-right {
+  gap: 3px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+html.msc-android .hud-timer {
+  font-size: 9.5px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+html.msc-android .hud-preview-close-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
 }
 
 /* Media stage — 100% opaque #0d110e, zero filters or scanlines over media */

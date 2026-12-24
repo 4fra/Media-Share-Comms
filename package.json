@@ -1,6 +1,6 @@
 {
   "name": "media-share-comms",
-  "version": "0.1.1",
+  "version": "1.1.0",
   "private": true,
   "description": "Synchronized retro desktop media share application for friends",
   "packageManager": "pnpm@12.21.0",
@@ -16,7 +16,10 @@
     "db:generate": "pnpm --filter @media-share/server db:generate",
     "db:migrate": "pnpm --filter @media-share/server db:migrate",
     "db:seed": "pnpm --filter @media-share/server db:seed",
-    "release:bump": "node scripts/bump-version.mjs"
+    "release:bump": "node scripts/bump-version.mjs",
+    "mobile:sync": "pnpm --filter @media-share/mobile sync",
+    "mobile:apk": "pnpm --filter @media-share/mobile apk:debug",
+    "mobile:aab": "pnpm --filter @media-share/mobile aab:release"
   },
   "devDependencies": {
     "@eslint/js": "^9.35.0",

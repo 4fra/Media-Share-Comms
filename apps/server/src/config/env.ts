@@ -54,7 +54,9 @@ export const envSchema = z.object({
     .default(MEDIA_RETENTION_HOURS),
   CORS_ORIGIN: z
     .string()
-    .default("tauri://localhost,http://tauri.localhost,http://localhost:1420")
+    .default(
+      "tauri://localhost,http://tauri.localhost,http://localhost:1420,https://localhost",
+    )
     .transform((raw) =>
       raw
         .split(",")

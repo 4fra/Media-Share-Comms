@@ -4,6 +4,7 @@ import {
   normalizeAntennaState,
   type AntennaState,
 } from "../utils/antenna";
+import { isAndroidRuntime } from "./platform";
 
 const STORAGE_KEYS = {
   serverUrl: "msc:serverUrl",
@@ -29,13 +30,21 @@ const STORAGE_KEYS = {
   audioTone: "msc:audioTone",
   lcdLevel: "msc:lcdLevel",
   ttsVolume: "msc:ttsVolume",
+  androidOverlayEnabled: "msc:androidOverlayEnabled",
+  androidRadioActive: "msc:androidRadioActive",
+  androidHudScale: "msc:androidHudScale",
+  androidShareAutoSend: "msc:android-share-auto-send",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
+export const DEFAULT_MOBILE_SERVER_URL = "https://media-share-comms.404fra.pl";
 export const DEFAULT_SFX_VOLUME = 0.75;
 export const DEFAULT_UI_SCALE = 1.0;
 export const MIN_UI_SCALE = 0.6;
 export const MAX_UI_SCALE = 1.2;
+export const DEFAULT_ANDROID_HUD_SCALE = 0.5;
+export const MIN_ANDROID_HUD_SCALE = 0.3;
+export const MAX_ANDROID_HUD_SCALE = 1.1;
 
 export type AeroTheme = "vista" | "dark";
 
@@ -125,14 +134,21 @@ export function buildWebSocketUrl(serverBaseUrl: string): string {
 }
 
 export function loadServerUrl(): string {
+  const defaultUrl = isAndroidRuntime()
+    ? DEFAULT_MOBILE_SERVER_URL
+    : DEFAULT_SERVER_URL;
   const stored = safeGetItem(STORAGE_KEYS.serverUrl);
   if (!stored) {
-    return DEFAULT_SERVER_URL;
+    return defaultUrl;
   }
   try {
-    return normalizeServerBaseUrl(stored);
+    const normalized = normalizeServerBaseUrl(stored);
+    if (isAndroidRuntime() && normalized === DEFAULT_SERVER_URL) {
+      return DEFAULT_MOBILE_SERVER_URL;
+    }
+    return normalized;
   } catch {
-    return DEFAULT_SERVER_URL;
+    return defaultUrl;
   }
 }
 
@@ -575,4 +591,64 @@ export function saveTtsVolume(value: number): void {
     STORAGE_KEYS.ttsVolume,
     String(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.75))),
   );
+}
+
+export function loadAndroidOverlayEnabled(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.androidOverlayEnabled);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveAndroidOverlayEnabled(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.androidOverlayEnabled, enabled ? "1" : "0");
+}
+
+export function loadAndroidRadioActive(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.androidRadioActive);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveAndroidRadioActive(active: boolean): void {
+  safeSetItem(STORAGE_KEYS.androidRadioActive, active ? "1" : "0");
+}
+
+export function clampAndroidHudScale(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_ANDROID_HUD_SCALE;
+  }
+  const clamped = Math.max(
+    MIN_ANDROID_HUD_SCALE,
+    Math.min(MAX_ANDROID_HUD_SCALE, value),
+  );
+  return Math.round(clamped * 100) / 100;
+}
+
+export function loadAndroidHudScale(): number {
+  const raw = safeGetItem(STORAGE_KEYS.androidHudScale);
+  if (raw === null) {
+    return DEFAULT_ANDROID_HUD_SCALE;
+  }
+  const parsed = Number.parseFloat(raw);
+  return clampAndroidHudScale(parsed);
+}
+
+export function saveAndroidHudScale(scale: number): void {
+  safeSetItem(STORAGE_KEYS.androidHudScale, String(clampAndroidHudScale(scale)));
+}
+
+export function loadAndroidShareAutoSend(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.androidShareAutoSend);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveAndroidShareAutoSend(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.androidShareAutoSend, enabled ? "1" : "0");
 }

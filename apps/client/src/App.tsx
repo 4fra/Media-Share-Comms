@@ -23,6 +23,7 @@ import type {
   VoteSkipState,
 } from "@media-share/shared";
 import { AccountModal } from "./components/AccountModal";
+import { AndroidSettingsSection } from "./components/AndroidSettingsSection";
 import { AuthScreen } from "./components/AuthScreen";
 import type { StartupAuthState } from "./components/AuthScreen";
 import {
@@ -83,6 +84,7 @@ import {
 import type {
   HandheldLcdTab,
   IncomingDropFile,
+  IncomingShareLink,
   LcdNotice,
   SubmitFilePayload,
   SubmitLinkPayload,
@@ -98,16 +100,28 @@ import {
 } from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
+import { computeAndroidRadioMode } from "./services/androidBridge";
+import { playBackgroundVoiceNote } from "./services/androidBackgroundAudio";
+import {
+  extractShareUrl,
+  sharedFileToBrowserFile,
+} from "./services/androidShareHelper";
+import { isAndroidMobile } from "./services/platform";
 import { retroSounds } from "./services/retroSounds";
 import { ServerWaiter } from "./services/serverWaiter";
 import { ttsPlayer } from "./services/ttsPlayer";
 import {
   applyDocumentTheme,
+  clampAndroidHudScale,
   clampUiScale,
   clearAuthToken,
   clearLastRoomId,
+  loadAndroidHudScale,
+  loadAndroidShareAutoSend,
   loadAudioSettings,
   loadAudioTone,
+  loadAndroidOverlayEnabled,
+  loadAndroidRadioActive,
   loadAuthToken,
   loadDefaultAudioInputId,
   loadDefaultAudioOutputId,
@@ -131,6 +145,9 @@ import {
   MIN_UI_SCALE,
   saveAudioSettings,
   saveAudioTone,
+  saveAndroidOverlayEnabled,
+  saveAndroidRadioActive,
+  saveAndroidShareAutoSend,
   saveAuthToken,
   saveDefaultAudioInputId,
   saveDefaultAudioOutputId,
@@ -212,6 +229,7 @@ function MainApp() {
   const initialAudio = loadAudioSettings();
   const initialPresence = loadPresenceStatus();
   const isTauri = nativeBridge.isTauriRuntime();
+  const isAndroid = isAndroidMobile();
 
   // --- Auth & connection state ---
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
@@ -316,6 +334,43 @@ function MainApp() {
     null,
   );
   const dropFileSeqRef = useRef(0);
+  const [incomingShareLink, setIncomingShareLink] =
+    useState<IncomingShareLink | null>(null);
+  const shareLinkSeqRef = useRef(0);
+  const [androidOverlayEnabled, setAndroidOverlayEnabled] = useState<boolean>(() =>
+    loadAndroidOverlayEnabled(),
+  );
+  const [androidOverlayPermitted, setAndroidOverlayPermitted] =
+    useState<boolean>(false);
+  const [androidRadioActive, setAndroidRadioActive] = useState<boolean>(() =>
+    loadAndroidRadioActive(),
+  );
+  const [androidHudScale, setAndroidHudScale] = useState<number>(() =>
+    loadAndroidHudScale(),
+  );
+  const [androidShareAutoSend, setAndroidShareAutoSend] = useState<boolean>(() =>
+    loadAndroidShareAutoSend(),
+  );
+  const androidOverlayEnabledRef = useRef(androidOverlayEnabled);
+  const androidOverlayPermittedRef = useRef(androidOverlayPermitted);
+  const androidRadioActiveRef = useRef(androidRadioActive);
+  const androidShareAutoSendRef = useRef(androidShareAutoSend);
+  const androidScreenVisibleRef = useRef<boolean>(true);
+  androidOverlayEnabledRef.current = androidOverlayEnabled;
+  androidOverlayPermittedRef.current = androidOverlayPermitted;
+  androidRadioActiveRef.current = androidRadioActive;
+  androidShareAutoSendRef.current = androidShareAutoSend;
+  const androidRadioMode = computeAndroidRadioMode({
+    active: androidRadioActive,
+    presence,
+    overlayEnabled: androidOverlayEnabled,
+    overlayPermitted: androidOverlayPermitted,
+  });
+  const canRenderAndroidOverlay = () =>
+    androidRadioActiveRef.current &&
+    androidOverlayEnabledRef.current &&
+    androidOverlayPermittedRef.current &&
+    androidScreenVisibleRef.current;
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(null);
@@ -340,7 +395,14 @@ function MainApp() {
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
   const hologramInPlayedEntryIdsRef = useRef<Set<string>>(new Set());
-  const activeLocalPreviewEntryIdRef = useRef<string | null>(null);
+  const activeLocalPreviewEntryIdsRef = useRef<Set<string>>(new Set());
+  const activeRoomRef = useRef<RoomSummary | null>(null);
+  const handleSubmitLinkRef = useRef<
+    ((payload: SubmitLinkPayload) => Promise<boolean>) | null
+  >(null);
+  const handleUploadFileRef = useRef<
+    ((payload: SubmitFilePayload) => Promise<boolean>) | null
+  >(null);
   const hologramOutPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const nudgeShakeTimerRef = useRef<number | null>(null);
   const updateFeedbackTimerRef = useRef<number | null>(null);
@@ -369,6 +431,7 @@ function MainApp() {
     >
   >(new Map());
   const ownLiveVoiceStreamIdsRef = useRef<Set<string>>(new Set());
+  const ownLiveVideoStreamIdsRef = useRef<Set<string>>(new Set());
 
   const activeRoom = useMemo<RoomSummary | null>(() => {
     if (!focusedRoomId) {
@@ -759,15 +822,18 @@ function MainApp() {
           ...(params.variant ? { variant: params.variant } : {}),
         },
       };
-      if (isTauri) {
+      if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
         void nativeBridge.pushChatOverlayMessage(message).catch((err) => {
           console.error("[chat-overlay] Failed to push signal packet:", err);
         });
         return;
       }
+      if (isAndroid) {
+        return;
+      }
       pushBrowserChatOverlay(message);
     },
-    [isTauri, pushBrowserChatOverlay],
+    [isAndroid, isTauri, pushBrowserChatOverlay],
   );
 
   const stopSingleOverlay = useCallback(
@@ -842,6 +908,7 @@ function MainApp() {
       ? activeOverlayEntryIdsRef.current.values().next().value ?? null
       : null;
     activeOverlayEntryIdsRef.current.clear();
+    activeLocalPreviewEntryIdsRef.current.clear();
     activePlaybacksRef.current.clear();
     hologramInPlayedEntryIdsRef.current.clear();
     hologramOutPlayedEntryIdsRef.current.clear();
@@ -948,6 +1015,10 @@ function MainApp() {
         return;
       }
 
+      if (isAndroid && !canRenderAndroidOverlay()) {
+        return;
+      }
+
       clearOverlayTimersForEntry(entryId);
       const authedPayload = buildAuthenticatedPayload(payload);
       const isNewOverlayClip = !activeOverlayEntryIdsRef.current.has(entryId);
@@ -1005,6 +1076,7 @@ function MainApp() {
       buildAuthenticatedPayload,
       clearOverlayTimersForEntry,
       enqueueOverlayTask,
+      isAndroid,
       isTauri,
       playHologramInOnce,
       playHologramOutOnce,
@@ -1024,6 +1096,21 @@ function MainApp() {
       const alreadyPrepared = activeOverlayEntryIdsRef.current.has(entryId);
       scheduleOverlayCompletionCleanup(payload, canPlayOverlay);
       if (!canPlayOverlay) {
+        return;
+      }
+      if (isAndroid && !canRenderAndroidOverlay()) {
+        const authedPayload = buildAuthenticatedPayload(payload);
+        void nativeBridge.postMobileNotification({
+          id: `media:${entryId}`,
+          channel: "media",
+          title: `${payload.sender.username}${payload.roomName ? ` · #${payload.roomName}` : ""}`,
+          body: payload.title,
+          silent: true,
+          ...(payload.mediaType !== "audio"
+            ? { mediaUrl: authedPayload.mediaUrl, mediaType: payload.mediaType }
+            : {}),
+          previewPayload: authedPayload,
+        });
         return;
       }
       if (!alreadyPrepared) {
@@ -1057,6 +1144,7 @@ function MainApp() {
     [
       buildAuthenticatedPayload,
       enqueueOverlayTask,
+      isAndroid,
       isTauri,
       playHologramInOnce,
       scheduleOverlayCompletionCleanup,
@@ -1067,10 +1155,22 @@ function MainApp() {
     (username: string, subtitle: string, tone: PresenceToastTone = "online") => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const toast: PresenceToastItem = { id, username, subtitle, tone };
-      if (isTauri) {
+      if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
         void nativeBridge.pushPresenceToast(toast).catch((err) => {
           console.error("[toast-overlay] pushPresenceToast failed:", err);
         });
+        return;
+      }
+      if (isAndroid) {
+        if (presenceRef.current !== "afk" && tone === "nudge") {
+          void nativeBridge.postMobileNotification({
+            id: `nudge:${id}`,
+            channel: "presence",
+            title: username,
+            body: subtitle,
+            silent: true,
+          });
+        }
         return;
       }
       setToasts((prev) => [...prev.slice(-3), toast]);
@@ -1078,7 +1178,7 @@ function MainApp() {
         setToasts((prev) => prev.filter((item) => item.id !== id));
       }, 5200);
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const triggerNudgeShake = useCallback(() => {
@@ -1108,6 +1208,7 @@ function MainApp() {
       void nativeBridge.pushChatOverlayLiveVoice({ action: "stop", streamId });
     }
     ownLiveVoiceStreamIdsRef.current.clear();
+    ownLiveVideoStreamIdsRef.current.clear();
     setBrowserLiveVoices([]);
 
     for (const streamId of liveVideoReadyIdsRef.current) {
@@ -1300,6 +1401,9 @@ function MainApp() {
         mimeType: payload.mimeType,
         ...(payload.title ? { title: payload.title } : {}),
       });
+      if (sent && payload.kind === "video") {
+        ownLiveVideoStreamIdsRef.current.add(payload.streamId);
+      }
       if (
         sent &&
         payload.kind === "audio" &&
@@ -1318,7 +1422,7 @@ function MainApp() {
             startedAtMs,
             micLevel: 0,
           });
-        } else {
+        } else if (!isAndroid) {
           const username = userRef.current.username;
           const avatarClosedUrl = userRef.current.avatarClosedUrl ?? null;
           const avatarOpenUrl = userRef.current.avatarOpenUrl ?? null;
@@ -1337,7 +1441,7 @@ function MainApp() {
       }
       return sent;
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const handleLiveChunk = useCallback(
@@ -1361,7 +1465,7 @@ function MainApp() {
             streamId: payload.streamId,
             micLevel: payload.micLevel,
           });
-        } else {
+        } else if (!isAndroid) {
           const level = payload.micLevel;
           setBrowserLiveVoices((prev) =>
             prev.map((item) =>
@@ -1383,18 +1487,19 @@ function MainApp() {
           : {}),
       });
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const handleLiveStop = useCallback(
     (streamId: string) => {
+      ownLiveVideoStreamIdsRef.current.delete(streamId);
       if (ownLiveVoiceStreamIdsRef.current.delete(streamId)) {
         if (isTauri) {
           void nativeBridge.pushChatOverlayLiveVoice({
             action: "stop",
             streamId,
           });
-        } else {
+        } else if (!isAndroid) {
           setBrowserLiveVoices((prev) =>
             prev.filter((item) => item.streamId !== streamId),
           );
@@ -1410,7 +1515,7 @@ function MainApp() {
         streamId,
       });
     },
-    [isTauri],
+    [isAndroid, isTauri],
   );
 
   const applyPresence = useCallback(
@@ -1431,6 +1536,19 @@ function MainApp() {
       }
     },
     [clearAllChatOverlays, clearAllLiveReceivers, stopOverlayNow],
+  );
+
+  const handleAndroidHudScaleChange = useCallback(
+    (nextScale: number) => {
+      if (!isAndroid) {
+        return;
+      }
+      const clamped = clampAndroidHudScale(nextScale);
+      setAndroidHudScale(clamped);
+      void nativeBridge.setAndroidHudScale(clamped);
+      void nativeBridge.triggerHaptic("tick");
+    },
+    [isAndroid],
   );
 
   const showUpdateFeedback = useCallback((text: string, durationMs: number) => {
@@ -2060,7 +2178,7 @@ function MainApp() {
 
   // --- Realtime WebSocket connection lifecycle ---
   useEffect(() => {
-    if (!user || !token) {
+    if (!user || !token || (isAndroid && !androidRadioActive)) {
       wsClientRef.current?.disconnect();
       wsClientRef.current = null;
       return;
@@ -2263,7 +2381,11 @@ function MainApp() {
                   ...state,
                   members: state.members.map((member) =>
                     member.userId === msg.userId
-                      ? { ...member, status: nextStatus }
+                      ? {
+                          ...member,
+                          status: nextStatus,
+                          devices: isInThisRoom ? (msg.devices ?? member.devices) : [],
+                        }
                       : member,
                   ),
                 };
@@ -2431,8 +2553,27 @@ function MainApp() {
                 msg.message.id,
                 computeChatOverlayTtlMs(msg.message),
               );
-              if (isTauri) {
+              if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
                 void nativeBridge.pushChatOverlayMessage(msg.message);
+              } else if (isAndroid) {
+                void nativeBridge.postMobileNotification({
+                  id: `chat:${msg.message.id}`,
+                  channel: "chat",
+                  title: msg.message.sender.username,
+                  body: msg.message.audio
+                    ? `Głosówka: ${msg.message.audio.title || "wiadomość głosowa"}`
+                    : msg.message.text,
+                  silent: true,
+                });
+                if (msg.message.audio?.mediaUrl) {
+                  playBackgroundVoiceNote({
+                    serverBaseUrl: serverBaseUrlRef.current,
+                    mediaUrl: msg.message.audio.mediaUrl,
+                    token: tokenRef.current ?? "",
+                    volume: audioRef.current.volume,
+                    muted: audioRef.current.muted,
+                  });
+                }
               } else {
                 pushBrowserChatOverlay(msg.message);
               }
@@ -2448,8 +2589,23 @@ function MainApp() {
           ) {
             break;
           }
-          const isOwnStream = msg.sender.id === userRef.current?.id;
+          const isOwnLocalStream =
+            ownLiveVideoStreamIdsRef.current.has(msg.streamId) ||
+            ownLiveVoiceStreamIdsRef.current.has(msg.streamId);
           if (msg.kind === "video") {
+            if (isAndroid && isOwnLocalStream) {
+              break;
+            }
+            if (isAndroid && !canRenderAndroidOverlay()) {
+              void nativeBridge.postMobileNotification({
+                id: `live-video:${msg.streamId}`,
+                channel: "media",
+                title: msg.sender.username,
+                body: msg.title ?? "Transmisja wideo na żywo",
+                silent: true,
+              });
+              break;
+            }
             const roomName =
               joinedRoomIdsRef.current.size > 1
                 ? resolveRoomNameById(msg.roomId)
@@ -2459,7 +2615,7 @@ function MainApp() {
               ...(roomName ? { roomName } : {}),
               queueEntryId: msg.streamId,
               clipId: msg.streamId,
-              mediaUrl: `live://${encodeURIComponent(msg.mimeType)}${isOwnStream ? "?muted=1" : ""}`,
+              mediaUrl: `live://${encodeURIComponent(msg.mimeType)}${isOwnLocalStream ? "?muted=1" : ""}`,
               mediaType: "video",
               title: msg.title ?? "Transmisja na żywo",
               durationMs: Math.min(MAX_VIDEO_DURATION_SEC * 1000, Math.max(MIN_VIDEO_DURATION_SEC * 1000, msg.maxDurationMs)),
@@ -2474,7 +2630,7 @@ function MainApp() {
             enqueueOverlayTask(async () => {
               await nativeBridge.showOverlay(payload);
             });
-          } else if (!isOwnStream) {
+          } else if (!isOwnLocalStream) {
             const existing = liveAudioReceiversRef.current.get(msg.streamId);
             if (existing) {
               existing.radioFilter?.dispose();
@@ -2521,7 +2677,7 @@ function MainApp() {
                 attached?.setNoiseActive(true);
               },
             );
-            if (isTauri) {
+            if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "start",
                 streamId: msg.streamId,
@@ -2530,6 +2686,14 @@ function MainApp() {
                 senderAvatarOpenUrl: msg.sender.avatarOpenUrl ?? null,
                 startedAtMs: msg.startedAtMs,
                 micLevel: 0,
+              });
+            } else if (isAndroid) {
+              void nativeBridge.postMobileNotification({
+                id: `live-voice:${msg.streamId}`,
+                channel: "chat",
+                title: msg.sender.username,
+                body: "Nadaje na żywo (PTT)...",
+                silent: true,
               });
             } else {
               setBrowserLiveVoices((prev) => [
@@ -2556,13 +2720,13 @@ function MainApp() {
           if (audioEntry) {
             audioEntry.player.appendBase64Chunk(msg.seq, msg.data);
             if (msg.micLevel !== undefined) {
-              if (isTauri) {
+              if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
                 void nativeBridge.pushChatOverlayLiveVoice({
                   action: "level",
                   streamId: msg.streamId,
                   micLevel: msg.micLevel,
                 });
-              } else {
+              } else if (!isAndroid) {
                 setBrowserLiveVoices((prev) =>
                   prev.map((item) =>
                     item.streamId === msg.streamId
@@ -2600,12 +2764,12 @@ function MainApp() {
               audioEntry.player.destroy();
               audioEntry.audioEl.remove();
             }, 600);
-            if (isTauri) {
+            if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "stop",
                 streamId: msg.streamId,
               });
-            } else {
+            } else if (!isAndroid) {
               setBrowserLiveVoices((prev) =>
                 prev.filter((item) => item.streamId !== msg.streamId),
               );
@@ -2628,11 +2792,13 @@ function MainApp() {
             }, 250);
             const targetHistoryRoomId = streamRoomId ?? msg.roomId;
             if (targetHistoryRoomId) {
-              window.setTimeout(() => {
-                if (joinedRoomIdsRef.current.has(targetHistoryRoomId)) {
-                  void fetchRoomHistory(targetHistoryRoomId);
-                }
-              }, 450);
+              for (const delayMs of [600, 2800]) {
+                window.setTimeout(() => {
+                  if (joinedRoomIdsRef.current.has(targetHistoryRoomId)) {
+                    void fetchRoomHistory(targetHistoryRoomId);
+                  }
+                }, delayMs);
+              }
             }
           }
           break;
@@ -2756,6 +2922,9 @@ function MainApp() {
         }
 
         case "client:update_available": {
+          if (isAndroid) {
+            break;
+          }
           setPendingUpdate({
             version: msg.version,
             notes: msg.notes,
@@ -2811,9 +2980,11 @@ function MainApp() {
       clearAllOverlayTimers();
     };
   }, [
+    androidRadioActive,
     user?.id,
     token,
     serverBaseUrl,
+    isAndroid,
     isTauri,
     clearAllChatOverlays,
     clearAllLiveReceivers,
@@ -3102,9 +3273,8 @@ function MainApp() {
   }
 
   function handlePreviewHistoryItem(entry: QueueEntry) {
-    const prevPreviewId = activeLocalPreviewEntryIdRef.current;
     const previewEntryId = `preview:${entry.id}:${Date.now()}`;
-    activeLocalPreviewEntryIdRef.current = previewEntryId;
+    activeLocalPreviewEntryIdsRef.current.add(previewEntryId);
 
     const mediaType: PlaybackPayload["mediaType"] =
       entry.media.kind === "video"
@@ -3136,9 +3306,6 @@ function MainApp() {
     }
 
     enqueueOverlayTask(async () => {
-      if (prevPreviewId) {
-        await nativeBridge.hideOverlay(prevPreviewId);
-      }
       await nativeBridge.showOverlay(authedPayload);
       await nativeBridge.sendOverlayCommand({
         type: "set_audio",
@@ -3146,7 +3313,7 @@ function MainApp() {
         muted: audioRef.current.muted,
         videoVolume: videoVolumeRef.current,
         mutedClipIds: Array.from(mutedClipIdsRef.current),
-      tone: audioToneRef.current,
+        tone: audioToneRef.current,
       });
       await nativeBridge.sendOverlayCommand({
         type: "start",
@@ -3252,7 +3419,7 @@ function MainApp() {
   ): void {
     const nextId = (subscribeTriggerSeqRef.current += 1);
     void retroSounds.playSubscribe();
-    if (isTauri) {
+    if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
       void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch((err: unknown) => {
         const message =
           err instanceof Error ? err.message : typeof err === "string" ? err : "";
@@ -3286,6 +3453,9 @@ function MainApp() {
         // Fallback to the in-window effect if the native window cannot open.
         setSubscribeEffects((prev) => [...prev, nextId]);
       });
+      return;
+    }
+    if (isAndroid) {
       return;
     }
     setSubscribeEffects((prev) => [...prev, nextId]);
@@ -3506,6 +3676,292 @@ function MainApp() {
     }, effectiveMs);
   }, []);
 
+  const handleToggleAndroidOverlay = useCallback(() => {
+    if (!isAndroid) {
+      return;
+    }
+    const next = !androidOverlayEnabledRef.current;
+    if (next && !androidOverlayPermittedRef.current) {
+      setAndroidOverlayEnabled(true);
+      androidOverlayEnabledRef.current = true;
+      saveAndroidOverlayEnabled(true);
+      showTransientNotice(
+        "Przyznaj zgodę „Wyświetlanie nad innymi aplikacjami”, aby włączyć HUD.",
+        4000,
+      );
+      void nativeBridge.requestAndroidOverlayPermission();
+      return;
+    }
+    setAndroidOverlayEnabled(next);
+    androidOverlayEnabledRef.current = next;
+    saveAndroidOverlayEnabled(next);
+    if (!next) {
+      stopOverlayNow();
+      clearAllChatOverlays();
+      showTransientNotice("Tryb TŁO (Zello): powiadomienia + audio PTT.", 2600);
+    } else {
+      showTransientNotice("Tryb HUD: nakładki nad innymi aplikacjami ON.", 2400);
+    }
+  }, [clearAllChatOverlays, isAndroid, showTransientNotice, stopOverlayNow]);
+
+  const handleToggleAndroidRadioPower = useCallback(() => {
+    if (!isAndroid) {
+      return;
+    }
+    const nextActive = !androidRadioActiveRef.current;
+    setAndroidRadioActive(nextActive);
+    androidRadioActiveRef.current = nextActive;
+    saveAndroidRadioActive(nextActive);
+    if (!nextActive) {
+      stopOverlayNow();
+      clearAllChatOverlays();
+      clearAllLiveReceivers();
+      wsClientRef.current?.disconnect();
+      wsClientRef.current = null;
+      void nativeBridge.stopAndroidRadioService();
+      showTransientNotice("Radio wyłączone (oszczędzanie baterii).", 2600);
+    } else {
+      showTransientNotice("Radio włączone — łączenie z serwerem...", 2200);
+    }
+  }, [
+    clearAllChatOverlays,
+    clearAllLiveReceivers,
+    isAndroid,
+    showTransientNotice,
+    stopOverlayNow,
+  ]);
+
+  // Poll Android overlay permission and request runtime perms after login
+  useEffect(() => {
+    if (!isAndroid) {
+      return;
+    }
+    let cancelled = false;
+    const refreshPermission = () => {
+      void nativeBridge.getAndroidOverlayPermission().then((granted) => {
+        if (!cancelled) {
+          setAndroidOverlayPermitted(granted);
+        }
+      });
+    };
+    refreshPermission();
+    const onVisibility = () => {
+      if (!document.hidden) {
+        refreshPermission();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (user) {
+      void nativeBridge.requestAndroidRuntimePermissions();
+    }
+    void nativeBridge.setAndroidHudScale(loadAndroidHudScale());
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isAndroid, user]);
+
+  // Sync Zello-style persistent foreground service state
+  useEffect(() => {
+    if (!isAndroid || !user || !token) {
+      return;
+    }
+    if (!androidRadioActive) {
+      void nativeBridge.stopAndroidRadioService();
+      return;
+    }
+    void nativeBridge.setAndroidRadioServiceState({
+      active: true,
+      roomName: activeRoom?.name ?? "Media Share",
+      presence,
+      overlayEnabled: androidOverlayEnabled && androidOverlayPermitted,
+      mode: androidRadioMode,
+    });
+  }, [
+    activeRoom?.name,
+    androidOverlayEnabled,
+    androidOverlayPermitted,
+    androidRadioActive,
+    androidRadioMode,
+    isAndroid,
+    presence,
+    token,
+    user,
+  ]);
+
+  // Handle Zello notification buttons (HUD / DND / POWER OFF)
+  useEffect(() => {
+    if (!isAndroid) {
+      return;
+    }
+    return nativeBridge.onAndroidRadioAction((action) => {
+      switch (action.type) {
+        case "toggle_overlay":
+          handleToggleAndroidOverlay();
+          break;
+        case "toggle_dnd":
+          applyPresence(presenceRef.current === "online" ? "afk" : "online");
+          break;
+        case "power_off":
+          if (androidRadioActiveRef.current) {
+            handleToggleAndroidRadioPower();
+          }
+          break;
+        case "overlay_dismissed":
+          if (action.queueEntryId) {
+            activeOverlayEntryIdsRef.current.delete(action.queueEntryId);
+            activeLocalPreviewEntryIdsRef.current.delete(action.queueEntryId);
+          }
+          break;
+        case "overlay_permission_changed":
+          setAndroidOverlayPermitted(action.granted);
+          androidOverlayPermittedRef.current = action.granted;
+          break;
+        case "screen_state_changed":
+          androidScreenVisibleRef.current = action.interactive;
+          break;
+        case "focus_main":
+          break;
+      }
+    });
+  }, [
+    applyPresence,
+    handleToggleAndroidOverlay,
+    handleToggleAndroidRadioPower,
+    isAndroid,
+  ]);
+
+  // Handle tapping a rich media notification → open clip preview
+  useEffect(() => {
+    if (!isAndroid || !user) {
+      return;
+    }
+    return nativeBridge.onAndroidPreviewRequest((payload) => {
+      setActiveTab("media");
+      setChannelsModeOpen(false);
+      if (androidOverlayPermittedRef.current) {
+        const previewEntryId = `preview:${payload.clipId}:${Date.now()}`;
+        activeLocalPreviewEntryIdsRef.current.add(previewEntryId);
+        const nowMs = Date.now();
+        const authedPayload = buildAuthenticatedPayload({
+          ...payload,
+          queueEntryId: previewEntryId,
+          roomName: "PODGLĄD",
+          startAtMs: nowMs,
+          serverTimeMs: nowMs,
+        });
+        playHologramInOnce(previewEntryId);
+        enqueueOverlayTask(async () => {
+          await nativeBridge.showOverlay(authedPayload);
+          await nativeBridge.sendOverlayCommand({
+            type: "set_audio",
+            volume: audioRef.current.volume,
+            muted: audioRef.current.muted,
+            videoVolume: videoVolumeRef.current,
+            mutedClipIds: Array.from(mutedClipIdsRef.current),
+            tone: audioToneRef.current,
+          });
+          await nativeBridge.sendOverlayCommand({
+            type: "start",
+            payload: authedPayload,
+            clockOffsetMs: 0,
+          });
+        });
+        return;
+      }
+      if (payload.roomId) {
+        void fetchRoomHistory(payload.roomId);
+      }
+      showTransientNotice(
+        `Otwarto: ${payload.title} (znajdziesz w historii kanału).`,
+        3000,
+      );
+    });
+  }, [
+    buildAuthenticatedPayload,
+    enqueueOverlayTask,
+    fetchRoomHistory,
+    isAndroid,
+    playHologramInOnce,
+    showTransientNotice,
+    user,
+  ]);
+
+  const handleToggleAndroidShareAutoSend = useCallback(() => {
+    setAndroidShareAutoSend((prev) => {
+      const next = !prev;
+      saveAndroidShareAutoSend(next);
+      androidShareAutoSendRef.current = next;
+      return next;
+    });
+  }, []);
+
+  // Handle Android Share Sheet (ACTION_SEND links & media files)
+  useEffect(() => {
+    if (!isAndroid || !user) {
+      return;
+    }
+    return nativeBridge.onIncomingAndroidShare((share) => {
+      const currentRoom = activeRoomRef.current;
+      const canAutoSend =
+        androidShareAutoSendRef.current &&
+        Boolean(currentRoom) &&
+        Boolean(tokenRef.current);
+
+      if (share.kind === "text") {
+        const extractedUrl = extractShareUrl(share.text) ?? share.text.trim();
+        if (!extractedUrl) {
+          return;
+        }
+        const isHttpUrl = /^https?:\/\//i.test(extractedUrl);
+        if (canAutoSend && isHttpUrl && currentRoom && handleSubmitLinkRef.current) {
+          void handleSubmitLinkRef
+            .current({
+              url: extractedUrl,
+              startSec: 0,
+              endSec: currentRoom.maxClipSec,
+            })
+            .then((ok) => {
+              if (ok) {
+                showTransientNotice(`Wysłano link na kanał ${currentRoom.name}.`, 2600);
+              }
+            });
+          return;
+        }
+        setActiveTab("media");
+        setChannelsModeOpen(false);
+        shareLinkSeqRef.current += 1;
+        setIncomingShareLink({ id: shareLinkSeqRef.current, url: extractedUrl });
+        showTransientNotice("Wstawiono link z Udostępnij.", 2600);
+        return;
+      }
+      try {
+        const file = sharedFileToBrowserFile(share);
+        if (canAutoSend && currentRoom && handleUploadFileRef.current) {
+          void handleUploadFileRef
+            .current({ file, source: "upload" })
+            .then((ok) => {
+              if (ok) {
+                showTransientNotice(
+                  `Wysłano ${file.name} na kanał ${currentRoom.name}.`,
+                  2600,
+                );
+              }
+            });
+          return;
+        }
+        setActiveTab("media");
+        setChannelsModeOpen(false);
+        dropFileSeqRef.current += 1;
+        setIncomingDropFile({ id: dropFileSeqRef.current, file });
+        showTransientNotice(`Wstawiono plik: ${file.name}`, 2600);
+      } catch {
+        retroSounds.playErrorBonk();
+        setBannerError("Nie udało się odczytać udostępnionego pliku.");
+      }
+    });
+  }, [isAndroid, showTransientNotice, user]);
+
   const handlePreviewLink = useCallback(
     async (rawUrl: string): Promise<LinkPreviewResponse> => {
       const currentToken = tokenRef.current;
@@ -3609,6 +4065,10 @@ function MainApp() {
       setMediaSubmitting(false);
     }
   }
+
+  activeRoomRef.current = activeRoom;
+  handleSubmitLinkRef.current = handleSubmitLink;
+  handleUploadFileRef.current = handleUploadFile;
 
   async function handleSendVoiceMessage(
     payload: SubmitVoicePayload,
@@ -3796,6 +4256,11 @@ function MainApp() {
           retroSounds.playClick();
           applyPresence(presence === "online" ? "afk" : "online");
         }}
+        androidOverlayEnabled={androidOverlayEnabled}
+        androidOverlayPermitted={androidOverlayPermitted}
+        androidRadioActive={androidRadioActive}
+        onToggleAndroidOverlay={handleToggleAndroidOverlay}
+        onToggleAndroidRadioPower={handleToggleAndroidRadioPower}
         onKnobOsd={(text) => showTransientNotice(text, 1200)}
         modalOverlay={
           <>
@@ -4310,7 +4775,8 @@ function MainApp() {
                     </div>
                   </div>
 
-                  {/* Skala interfejsu */}
+                  {/* Skala interfejsu (desktop/web only; Android uses independent HUD overlay scale) */}
+                  {!isAndroid && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
                       Skala interfejsu
@@ -4390,6 +4856,7 @@ function MainApp() {
                       </span>
                     </div>
                   </div>
+                  )}
 
                   {/* Aktualizacje */}
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -4406,19 +4873,44 @@ function MainApp() {
                         gap: 8,
                       }}
                     >
-                      <span style={{ fontSize: 10.5, color: "#8b939c" }}>
-                        {updateFeedback ?? `Wersja: ${appVersion}`}
-                      </span>
-                      <TactileKey
-                        disabled={checkingUpdate}
-                        onClick={() => {
-                          retroSounds.playClick();
-                          void handleCheckForUpdates();
-                        }}
-                        style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5, whiteSpace: "nowrap" }}
-                      >
-                        {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
-                      </TactileKey>
+                      {isAndroid ? (
+                        <>
+                          <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                            Wersja: {appVersion} · Aktualizacje przez Google Play
+                          </span>
+                          <span
+                            style={{
+                              fontFamily: "var(--hw-font-mono)",
+                              fontSize: 9,
+                              fontWeight: 700,
+                              color: "#f5a623",
+                              border: "1px solid rgba(245, 166, 35, 0.35)",
+                              borderRadius: 3,
+                              padding: "1px 6px",
+                              whiteSpace: "nowrap",
+                              flexShrink: 0,
+                            }}
+                          >
+                            Google Play (wkrótce)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                            {updateFeedback ?? `Wersja: ${appVersion}`}
+                          </span>
+                          <TactileKey
+                            disabled={checkingUpdate}
+                            onClick={() => {
+                              retroSounds.playClick();
+                              void handleCheckForUpdates();
+                            }}
+                            style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5, whiteSpace: "nowrap" }}
+                          >
+                            {checkingUpdate ? "Sprawdzanie..." : "Sprawdź aktualizacje"}
+                          </TactileKey>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -4442,12 +4934,33 @@ function MainApp() {
                       <span>Status: {wsStatus}</span>
                       <span>Ping: {clockRttMs}ms</span>
                       <span>Offset: {clockOffsetMs}ms</span>
-                      <span>Tryb: {isTauri ? "Desktop" : "Web"}</span>
+                      <span>Tryb: {isTauri ? "Desktop" : isAndroid ? "Android" : "Web"}</span>
                       <span style={{ gridColumn: "1 / -1", color: "#8b939c" }}>
                         Serwer: {serverBaseUrl}
                       </span>
                     </div>
                   </div>
+
+                  {isAndroid && (
+                    <AndroidSettingsSection
+                      radioMode={androidRadioMode}
+                      radioActive={androidRadioActive}
+                      overlayEnabled={androidOverlayEnabled}
+                      overlayPermitted={androidOverlayPermitted}
+                      hudScale={androidHudScale}
+                      shareAutoSend={androidShareAutoSend}
+                      onHudScaleChange={handleAndroidHudScaleChange}
+                      onToggleShareAutoSend={handleToggleAndroidShareAutoSend}
+                      onToggleOverlay={handleToggleAndroidOverlay}
+                      onToggleRadioPower={handleToggleAndroidRadioPower}
+                      onRequestOverlayPermission={() => {
+                        void nativeBridge.requestAndroidOverlayPermission();
+                      }}
+                      onOpenBatterySettings={() => {
+                        void nativeBridge.openAndroidBatterySettings();
+                      }}
+                    />
+                  )}
 
                   {canModerate && activeRoom && (
                     <>
@@ -4523,7 +5036,7 @@ function MainApp() {
               />
             )}
 
-            {pendingUpdate && (
+            {!isAndroid && pendingUpdate && (
               <UpdateAvailableModal
                 update={pendingUpdate}
                 onClose={() => setPendingUpdate(null)}
@@ -4637,6 +5150,7 @@ function MainApp() {
           voiceSubmitting={voiceSubmitting}
           notice={lcdNotice}
           incomingDropFile={incomingDropFile}
+          incomingShareLink={incomingShareLink}
           batchItems={batchItems}
           onRemoveBatchItem={removeBatchItem}
           onRetryBatchItem={retryBatchItem}
@@ -4692,7 +5206,7 @@ function MainApp() {
         />
       </WalkieTalkieShell>
 
-      {!isTauri && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
+      {!isTauri && !isAndroid && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
         <WalkieTalkieOverlayStack
           messages={browserChatOverlayItems}
           liveVoices={browserLiveVoices}
@@ -4719,7 +5233,7 @@ function MainApp() {
         />
       )}
 
-      {!isTauri && (
+      {!isTauri && !isAndroid && (
         <PresenceToastStack
           toasts={toasts}
           onDismiss={(id) =>
@@ -4729,6 +5243,7 @@ function MainApp() {
       )}
 
       {!isTauri &&
+        !isAndroid &&
         subscribeEffects.map((effectId) => (
           <SubscribeEffectOverlay
             key={effectId}

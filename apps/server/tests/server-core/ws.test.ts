@@ -1372,6 +1372,58 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     ]);
   });
 
+  it("does not send desktop client:update_available notifications to mobile clients", async () => {
+    vi.useFakeTimers();
+    const T0 = 1_797_454_850_000;
+    vi.setSystemTime(T0);
+
+    const { hub, createUserWithToken } = await setupWsEnv({
+      latestClientVersion: "0.2.0",
+    });
+    const mobileUser = await createUserWithToken("mob_user");
+    const desktopUser = await createUserWithToken("pc_user");
+
+    const mobileSock = new FakeWsSocket();
+    hub.handleConnection(mobileSock);
+    mobileSock.receive({
+      type: "auth",
+      token: mobileUser.token,
+      clientVersion: "0.1.0",
+      deviceKind: "mobile",
+    });
+    await flushMicrotasks();
+
+    const desktopSock = new FakeWsSocket();
+    hub.handleConnection(desktopSock);
+    desktopSock.receive({
+      type: "auth",
+      token: desktopUser.token,
+      clientVersion: "0.1.0",
+      deviceKind: "desktop",
+    });
+    await flushMicrotasks();
+
+    expect(
+      mobileSock.messages().some((m) => m.type === "client:update_available"),
+    ).toBe(false);
+    expect(
+      desktopSock.messages().some((m) => m.type === "client:update_available"),
+    ).toBe(true);
+
+    mobileSock.clearMessages();
+    desktopSock.clearMessages();
+    const result = hub.broadcastClientUpdate({
+      version: "0.3.0",
+      notes: "Desktop release",
+      mandatory: false,
+    });
+    expect(result.notifiedClients).toBe(1);
+    expect(mobileSock.messages()).toEqual([]);
+    expect(desktopSock.messages().map((m) => m.type)).toEqual([
+      "client:update_available",
+    ]);
+  });
+
   it("relays live:start, live:chunk, and live:stop excluding sender, replays initChunk to late joiner, and stops on disconnect", async () => {
     vi.useFakeTimers();
     const T0 = 1_797_454_900_000;
