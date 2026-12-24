@@ -101,6 +101,7 @@ import {
 import { nativeBridge } from "./services/nativeBridge";
 import type { TrayActionEvent } from "./services/nativeBridge";
 import { computeAndroidRadioMode } from "./services/androidBridge";
+import { androidOverlayAudioMixer } from "./services/androidOverlayAudioMixer";
 import { playBackgroundVoiceNote } from "./services/androidBackgroundAudio";
 import {
   extractShareUrl,
@@ -3809,6 +3810,7 @@ function MainApp() {
           break;
         case "overlay_dismissed":
           if (action.queueEntryId) {
+            androidOverlayAudioMixer.stop(action.queueEntryId);
             activeOverlayEntryIdsRef.current.delete(action.queueEntryId);
             activeLocalPreviewEntryIdsRef.current.delete(action.queueEntryId);
           }

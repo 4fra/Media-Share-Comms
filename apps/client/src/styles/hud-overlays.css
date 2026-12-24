@@ -307,6 +307,20 @@ html.msc-android .hud-preview-close-btn {
   font-size: 14px;
 }
 
+html.msc-android .hud-media-frame,
+html.msc-android .hud-media-stage,
+html.msc-android .hud-media-element {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html.msc-android .hud-preview-close-btn,
+html.msc-android .hud-unlock-btn {
+  touch-action: manipulation;
+}
+
 /* Media stage — 100% opaque #0d110e, zero filters or scanlines over media */
 .hud-media-stage {
   position: relative;
