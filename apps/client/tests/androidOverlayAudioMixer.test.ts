@@ -1,0 +1,174 @@
+import { describe, expect, it, vi } from "vitest";
+import type { PlaybackPayload } from "@media-share/shared";
+import {
+  createAndroidOverlayAudioMixer,
+  type MixerAudioElement,
+} from "../src/services/androidOverlayAudioMixer";
+
+function makePayload(overrides: Partial<PlaybackPayload> & { queueEntryId: string; clipId: string }): PlaybackPayload {
+  return {
+    roomId: "room-1",
+    mediaType: "video",
+    mediaSource: "upload",
+    mediaUrl: `https://example.com/${overrides.clipId}.mp4`,
+    title: overrides.clipId,
+    durationMs: 15_000,
+    startAtMs: 1_000,
+    serverTimeMs: 1_000,
+    sender: { id: "u1", username: "fra" },
+    ...overrides,
+  };
+}
+
+function createFakeAudio(): MixerAudioElement & {
+  playCount: number;
+  pauseCount: number;
+  removedSrc: boolean;
+} {
+  const el = {
+    src: "",
+    preload: "",
+    volume: 1,
+    muted: false,
+    currentTime: 0,
+    playbackRate: 1,
+    readyState: 4,
+    paused: true,
+    ended: false,
+    onended: null as (() => void) | null,
+    playCount: 0,
+    pauseCount: 0,
+    removedSrc: false,
+    async play() {
+      el.paused = false;
+      el.playCount += 1;
+    },
+    pause() {
+      el.paused = true;
+      el.pauseCount += 1;
+    },
+    removeAttribute(name: string) {
+      if (name === "src") {
+        el.src = "";
+        el.removedSrc = true;
+      }
+    },
+    load() {
+      // no-op
+    },
+  };
+  return el;
+}
+
+describe("androidOverlayAudioMixer", () => {
+  it("plays up to 3 concurrent videos unmuted simultaneously", () => {
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 1_000,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({ volume: 0.8, muted: false, videoVolume: 0.5, mutedClipIds: [] }),
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e1", clipId: "c1" }), 0);
+    mixer.start(makePayload({ queueEntryId: "e2", clipId: "c2" }), 0);
+    mixer.start(makePayload({ queueEntryId: "e3", clipId: "c3" }), 0);
+
+    expect(mixer.getActiveCount()).toBe(3);
+    expect(created).toHaveLength(3);
+    for (const audio of created) {
+      expect(audio.muted).toBe(false);
+      expect(audio.volume).toBeCloseTo(0.4);
+      expect(audio.paused).toBe(false);
+      expect(audio.playCount).toBe(1);
+    }
+    mixer.stop();
+  });
+
+  it("ignores images and live streams", () => {
+    const createAudioElement = vi.fn(() => createFakeAudio());
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 1_000,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] }),
+      createAudioElement,
+    });
+
+    mixer.start(makePayload({ queueEntryId: "img", clipId: "img", mediaType: "image" }), 0);
+    mixer.start(makePayload({ queueEntryId: "live", clipId: "live", mediaUrl: "live://video/webm" }), 0);
+    expect(mixer.getActiveCount()).toBe(0);
+    expect(createAudioElement).not.toHaveBeenCalled();
+  });
+
+  it("applies live volume, global mute, and per-clip mute across all tracks", () => {
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 1_000,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] }),
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e1", clipId: "c1" }), 0);
+    mixer.start(makePayload({ queueEntryId: "e2", clipId: "c2" }), 0);
+
+    mixer.setAudio({ volume: 0.5, muted: false, videoVolume: 0.6, mutedClipIds: ["c1"] });
+    expect(created[0].muted).toBe(true);
+    expect(created[1].muted).toBe(false);
+    expect(created[0].volume).toBeCloseTo(0.3);
+    expect(created[1].volume).toBeCloseTo(0.3);
+
+    mixer.setAudio({ volume: 0.5, muted: true, videoVolume: 0.6, mutedClipIds: [] });
+    expect(created[0].muted).toBe(true);
+    expect(created[1].muted).toBe(true);
+    mixer.stop();
+  });
+
+  it("stops single track without affecting others and evicts oldest on 4th video", () => {
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 1_000,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] }),
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e1", clipId: "c1" }), 0);
+    mixer.start(makePayload({ queueEntryId: "e2", clipId: "c2" }), 0);
+    mixer.start(makePayload({ queueEntryId: "e3", clipId: "c3" }), 0);
+    mixer.start(makePayload({ queueEntryId: "e4", clipId: "c4" }), 0);
+
+    expect(mixer.getActiveCount()).toBe(3);
+    expect(created[0].removedSrc).toBe(true);
+    expect(created[1].paused).toBe(false);
+    expect(created[2].paused).toBe(false);
+    expect(created[3].paused).toBe(false);
+
+    mixer.stop("e2");
+    expect(mixer.getActiveCount()).toBe(2);
+    expect(created[1].removedSrc).toBe(true);
+    expect(created[2].paused).toBe(false);
+    expect(created[3].paused).toBe(false);
+
+    mixer.stop();
+    expect(mixer.getActiveCount()).toBe(0);
+    expect(created[2].removedSrc).toBe(true);
+    expect(created[3].removedSrc).toBe(true);
+  });
+});

@@ -10,7 +10,9 @@ import type {
   RadioBridgeNativePlugin,
 } from "./androidTypes";
 import { subscribeAndroidEvent } from "./androidEvents";
+import { androidOverlayAudioMixer } from "./androidOverlayAudioMixer";
 import { computeAndroidRadioMode } from "./androidTypes";
+import type { OverlayCommandEvent } from "./nativeBridge";
 
 export type {
   AndroidPlayUpdateStatus,
@@ -111,6 +113,7 @@ export const androidBridge = {
   },
 
   async showOverlay(payload: PlaybackPayload): Promise<void> {
+    androidOverlayAudioMixer.prepare(payload);
     await getPlugin()?.showOverlay({ payload });
   },
 
@@ -120,6 +123,7 @@ export const androidBridge = {
       host.hideOverlay(expectedQueueEntryId ?? "");
       return;
     }
+    androidOverlayAudioMixer.stop(expectedQueueEntryId);
     await getPlugin()?.hideOverlay({
       expectedQueueEntryId: expectedQueueEntryId ?? null,
     });
@@ -144,6 +148,16 @@ export const androidBridge = {
   },
 
   async sendOverlayCommand(command: unknown): Promise<void> {
+    if (command && typeof command === "object" && "type" in command) {
+      const cmd = command as OverlayCommandEvent;
+      if (cmd.type === "set_audio") {
+        androidOverlayAudioMixer.setAudio(cmd);
+      } else if (cmd.type === "start") {
+        androidOverlayAudioMixer.start(cmd.payload, cmd.clockOffsetMs);
+      } else if (cmd.type === "stop") {
+        androidOverlayAudioMixer.stop();
+      }
+    }
     await getPlugin()?.sendOverlayCommand({ command });
   },
 

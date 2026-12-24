@@ -278,6 +278,16 @@ export function OverlayWindow() {
     if (!video) {
       return;
     }
+    if (
+      isAndroidOverlay &&
+      clipRef.current &&
+      !clipRef.current.isLive &&
+      clipRef.current.payload.mediaType === "video"
+    ) {
+      radioFilterRef.current?.setVolume(0, true);
+      video.muted = true;
+      return;
+    }
     if (audioFocusYieldedRef.current) {
       radioFilterRef.current?.setVolume(0, true);
       video.muted = true;
@@ -480,7 +490,12 @@ export function OverlayWindow() {
           return;
         }
         if (isAndroidOverlay && video.paused && !video.ended) {
-          yieldAudioFocusAndResume(video);
+          if (!clipRef.current?.isLive) {
+            video.muted = true;
+            void video.play().catch(() => undefined);
+          } else {
+            yieldAudioFocusAndResume(video);
+          }
           return;
         }
 
@@ -936,6 +951,7 @@ export function OverlayWindow() {
     );
     const shouldFilter =
       Boolean(isHologramVideo) &&
+      !isAndroidOverlay &&
       !isCorsFallback &&
       phase === "playing" &&
       !filterAudio.muted &&
@@ -1340,6 +1356,7 @@ export function OverlayWindow() {
                   preload="auto"
                   playsInline
                   muted={
+                    (isAndroidOverlay && !activeClip.isLive) ||
                     Boolean(activeClip.forceMuted) ||
                     activeClipMuted ||
                     phase !== "playing" ||
@@ -1354,7 +1371,8 @@ export function OverlayWindow() {
                       !activeClip.isLive &&
                       !e.currentTarget.ended
                     ) {
-                      yieldAudioFocusAndResume(e.currentTarget);
+                      e.currentTarget.muted = true;
+                      void e.currentTarget.play().catch(() => undefined);
                     }
                   }}
                   onLoadedMetadata={(e) => {

@@ -169,6 +169,7 @@ class MediaOverlayPool(
         val toEvict = evictOverflowKeys(entries.keys.toList(), MAX_MEDIA_OVERLAYS - 1)
         for (oldId in toEvict) {
             entries.remove(oldId)?.slot?.destroy()
+            RadioBridgePlugin.emitRawEvent("radio:action", JSONObject().put("type", "overlay_dismissed").put("queueEntryId", oldId).toString())
         }
 
         val usedIndices = entries.values.map { it.slotIndex }.toSet()
