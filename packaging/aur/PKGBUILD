@@ -1,0 +1,57 @@
+# Maintainer: 4fra <https://github.com/4fra>
+pkgname=media-share-comms
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Synchronized retro media-share walkie-talkie communicator (native system WebKitGTK)"
+arch=('x86_64')
+url="https://github.com/Danrejk/Media-Share-Comms"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'gtk-layer-shell'
+  'libayatana-appindicator'
+  'librsvg'
+  'openssl'
+  'gst-plugins-base'
+  'gst-plugins-good'
+  'gst-plugins-bad'
+  'gst-libav'
+)
+makedepends=(
+  'cargo'
+  'nodejs'
+  'pnpm'
+  'pkgconf'
+  'patchelf'
+  'file'
+)
+options=('!lto')
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://github.com/Danrejk/Media-Share-Comms/archive/refs/tags/v${pkgver}.tar.gz"
+)
+sha256sums=('b9f49b250630daa892557ffc12d7056172ea2168ba1a2c44e97e957a1c6203d7')
+
+build() {
+  cd "${srcdir}/Media-Share-Comms-${pkgver}"
+  export PNPM_HOME="${srcdir}/.pnpm"
+  export CARGO_TARGET_DIR="${srcdir}/cargo-target"
+  pnpm install --frozen-lockfile
+  pnpm --filter @media-share/shared build
+  node scripts/bump-version.mjs "${pkgver}"
+  pnpm --filter client tauri build --no-bundle
+}
+
+package() {
+  cd "${srcdir}/Media-Share-Comms-${pkgver}"
+  install -Dm755 "${srcdir}/cargo-target/release/media-share-comms-client" \
+    "${pkgdir}/usr/bin/media-share-comms-client"
+  install -Dm644 "packaging/aur/media-share-comms.desktop" \
+    "${pkgdir}/usr/share/applications/media-share-comms.desktop"
+  install -Dm644 "apps/client/src-tauri/icons/128x128@2x.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/media-share-comms.png"
+  install -Dm644 "apps/client/src-tauri/icons/128x128.png" \
+    "${pkgdir}/usr/share/icons/hicolor/128x128/apps/media-share-comms.png"
+  install -Dm644 "apps/client/src-tauri/icons/32x32.png" \
+    "${pkgdir}/usr/share/icons/hicolor/32x32/apps/media-share-comms.png"
+}
