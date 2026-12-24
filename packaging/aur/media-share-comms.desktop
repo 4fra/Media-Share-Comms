@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Media Share Comms
+Comment=Synchronized retro media-share walkie-talkie communicator
+Exec=media-share-comms-client
+Icon=media-share-comms
+Terminal=false
+Type=Application
+Categories=Network;AudioVideo;Chat;
+StartupWMClass=media-share-comms-client

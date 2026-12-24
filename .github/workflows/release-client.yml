@@ -34,8 +34,8 @@ jobs:
         include:
           - platform: windows-latest
             args: "--bundles nsis"
-          - platform: ubuntu-22.04
-            args: "--bundles appimage"
+          - platform: ubuntu-24.04
+            args: "--bundles appimage,deb"
 
     runs-on: ${{ matrix.platform }}
 
@@ -71,7 +71,7 @@ jobs:
           workspaces: "./apps/client/src-tauri -> target"
 
       - name: Install Linux Tauri v2 dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
