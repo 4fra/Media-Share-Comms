@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter client build",
+    "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "lint": "eslint capacitor.config.ts",
-    "sync": "pnpm --filter client build && cap sync android",
+    "sync": "pnpm --filter @media-share/shared build && pnpm --filter client build && cap sync android",
     "apk:debug": "pnpm sync && cd android && ./gradlew assembleDebug",
     "aab:release": "pnpm sync && cd android && ./gradlew bundleRelease"
   },
