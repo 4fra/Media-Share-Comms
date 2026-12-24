@@ -51,10 +51,19 @@ object OverlayBounds {
             scale.coerceIn(MIN_HUD_SCALE, MAX_HUD_SCALE)
         }
 
-    fun clampCoordinate(value: Int, size: Int, screenSize: Int, minPadding: Int = 0): Int {
-        val maxPos = (screenSize - size - minPadding).coerceAtLeast(minPadding)
-        return value.coerceIn(minPadding, maxPos)
+    fun clampRange(
+        value: Int,
+        size: Int,
+        screenSize: Int,
+        minPaddingStart: Int = 0,
+        minPaddingEnd: Int = minPaddingStart,
+    ): Int {
+        val maxPos = (screenSize - size - minPaddingEnd).coerceAtLeast(minPaddingStart)
+        return value.coerceIn(minPaddingStart, maxPos)
     }
+
+    fun clampCoordinate(value: Int, size: Int, screenSize: Int, minPadding: Int = 0): Int =
+        clampRange(value, size, screenSize, minPadding, minPadding)
 
     fun computeFittedSize(
         contentWidth: Int,
